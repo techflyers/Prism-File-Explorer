@@ -554,6 +554,38 @@ class PreferencesManager {
             pinnedFileNamesJson = value.toJson()
         }
 
+    // Pinned home tiles: path -> icon key (see TileIcons) and path -> ARGB color int as a string.
+    private var pinnedFileIconsJson by prefMutableState(
+        keyName = "pinnedFileIconsJson",
+        defaultValue = "",
+        getPreferencesKey = { stringPreferencesKey(it) }
+    )
+    var pinnedFileIcons: Map<String, String>
+        get() = fromJson<Map<String, String>>(pinnedFileIconsJson) ?: emptyMap()
+        set(value) {
+            pinnedFileIconsJson = value.toJson()
+        }
+
+    private var pinnedFileColorsJson by prefMutableState(
+        keyName = "pinnedFileColorsJson",
+        defaultValue = "",
+        getPreferencesKey = { stringPreferencesKey(it) }
+    )
+    var pinnedFileColors: Map<String, String>
+        get() = fromJson<Map<String, String>>(pinnedFileColorsJson) ?: emptyMap()
+        set(value) {
+            pinnedFileColorsJson = value.toJson()
+        }
+
+    /** Unpins from the home tab and drops each item's custom name, icon and color. */
+    fun unpinFiles(paths: Collection<String>) {
+        val set = paths.toSet()
+        pinnedFiles = pinnedFiles - set
+        pinnedFileNames = pinnedFileNames - set
+        pinnedFileIcons = pinnedFileIcons - set
+        pinnedFileColors = pinnedFileColors - set
+    }
+
     var hideRootStorage by prefMutableState(
         keyName = "hideRootStorage",
         defaultValue = false,

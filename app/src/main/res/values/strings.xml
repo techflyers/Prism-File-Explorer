@@ -43,6 +43,10 @@
     <string name="navigation_drawer">Navigation Drawer</string>
     <string name="more_options">More Options</string>
     <string name="name">Name</string>
+    <string name="icon">Icon</string>
+    <string name="color">Color</string>
+    <string name="default_text">Default</string>
+    <string name="customize_pinned_item">Customize pinned item</string>
     <string name="invalid_file_name">Invalid file name</string>
     <string name="file">File</string>
     <string name="failed_to_create_file">Failed to create file</string>
