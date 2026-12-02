@@ -461,4 +461,8 @@
     <string name="close_tab_on_back_nav">Nawigacja wsteczna do zamykania kart</string>
     <string name="remember_last_session">Zapamiętaj ostatnią sesję</string>
     <string name="confirm_before_exit">Potwierdź przed wyjściem z aplikacji</string>
+    <string name="icon">Ikona</string>
+    <string name="color">Kolor</string>
+    <string name="default_text">Domyślny</string>
+    <string name="customize_pinned_item">Dostosuj przypięty element</string>
 </resources>

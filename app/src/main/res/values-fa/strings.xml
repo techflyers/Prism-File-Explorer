@@ -461,4 +461,8 @@
     <string name="close_tab_on_back_nav">ناوبری بازگشت برای بستن تب‌ها</string>
     <string name="remember_last_session">به خاطر سپردن آخرین جلسه</string>
     <string name="confirm_before_exit">تأیید قبل از خروج از برنامه</string>
+    <string name="icon">نماد</string>
+    <string name="color">رنگ</string>
+    <string name="default_text">پیش‌فرض</string>
+    <string name="customize_pinned_item">سفارشی‌سازی مورد سنجاق‌شده</string>
 </resources>

@@ -480,4 +480,8 @@
     <string name="files_progress_format">%1$d / %2$d archivos</string>
     <string name="media_playback">Reproducción de medios</string>
     <string name="video_playback">Reproducción de video</string>
+    <string name="icon">Icono</string>
+    <string name="color">Color</string>
+    <string name="default_text">Predeterminado</string>
+    <string name="customize_pinned_item">Personalizar elemento fijado</string>
 </resources>
