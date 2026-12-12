@@ -631,10 +631,7 @@ fun FileOptionsMenuDialog(
                         stringResource(R.string.unpin_from_home_tab)
                     ) {
                         onDismissRequest()
-                        val oldList = globalClass.preferencesManager.pinnedFiles
-                        globalClass.preferencesManager.pinnedFiles = oldList - targetFiles.map { it.uniquePath }.toSet()
-                        globalClass.preferencesManager.pinnedFileNames =
-                            globalClass.preferencesManager.pinnedFileNames - targetFiles.map { it.uniquePath }.toSet()
+                        globalClass.preferencesManager.unpinFiles(targetFiles.map { it.uniquePath })
                         globalClass.showMsg(R.string.done)
                         tab.unselectAllFiles()
                     }

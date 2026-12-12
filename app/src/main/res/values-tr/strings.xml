@@ -462,4 +462,8 @@
     <string name="close_tab_on_back_nav">Sekmeleri kapatmak için geri gitme</string>
     <string name="remember_last_session">Son oturumu hatırla</string>
     <string name="confirm_before_exit">Uygulamadan çıkmadan önce onayla</string>
+    <string name="icon">Simge</string>
+    <string name="color">Renk</string>
+    <string name="default_text">Varsayılan</string>
+    <string name="customize_pinned_item">Sabitlenmiş öğeyi özelleştir</string>
 </resources>

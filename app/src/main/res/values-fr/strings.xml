@@ -464,4 +464,8 @@
     <string name="folders">Dossiers</string>
     <string name="apk">APK</string>
     <string name="no_results_found">Aucun résultat trouvé</string>
+    <string name="icon">Icône</string>
+    <string name="color">Couleur</string>
+    <string name="default_text">Par défaut</string>
+    <string name="customize_pinned_item">Personnaliser l\'élément épinglé</string>
 </resources>

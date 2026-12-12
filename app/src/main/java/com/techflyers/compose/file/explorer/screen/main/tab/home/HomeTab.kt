@@ -383,8 +383,6 @@ class HomeTab : Tab() {
 
     fun removePinnedFile(file: LocalFileHolder) {
         pinnedFiles.remove(file)
-        globalClass.preferencesManager.pinnedFiles = pinnedFiles.map { it.uniquePath }
-        globalClass.preferencesManager.pinnedFileNames =
-            globalClass.preferencesManager.pinnedFileNames - file.uniquePath
+        globalClass.preferencesManager.unpinFiles(listOf(file.uniquePath))
     }
 }

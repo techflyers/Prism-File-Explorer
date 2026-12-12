@@ -495,4 +495,8 @@
     <string name="files_progress_format">%1$d / %2$d 个文件</string>
     <string name="media_playback">媒体播放</string>
     <string name="video_playback">视频播放</string>
+    <string name="icon">图标</string>
+    <string name="color">颜色</string>
+    <string name="default_text">默认</string>
+    <string name="customize_pinned_item">自定义固定项</string>
 </resources>

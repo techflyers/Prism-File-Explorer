@@ -461,4 +461,8 @@
     <string name="close_tab_on_back_nav">Navegação para trás para fechar guias</string>
     <string name="remember_last_session">Lembrar última sessão</string>
     <string name="confirm_before_exit">Confirmar antes de sair do aplicativo</string>
+    <string name="icon">Ícone</string>
+    <string name="color">Cor</string>
+    <string name="default_text">Padrão</string>
+    <string name="customize_pinned_item">Personalizar item fixado</string>
 </resources>

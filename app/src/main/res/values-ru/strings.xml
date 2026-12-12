@@ -461,4 +461,8 @@
     <string name="close_tab_on_back_nav">Навигация назад для закрытия вкладок</string>
     <string name="remember_last_session">Запомнить последнюю сессию</string>
     <string name="confirm_before_exit">Подтвердить перед выходом из приложения</string>
+    <string name="icon">Значок</string>
+    <string name="color">Цвет</string>
+    <string name="default_text">По умолчанию</string>
+    <string name="customize_pinned_item">Настроить закреплённый элемент</string>
 </resources>
