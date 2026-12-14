@@ -7,6 +7,7 @@ import android.os.Environment
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -19,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -30,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
+import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.common.toFormattedSize
 import com.techflyers.compose.file.explorer.screen.main.tab.files.service.WebSharingForegroundService
 import com.techflyers.compose.file.explorer.screen.main.tab.files.service.WebSharingServer
@@ -52,11 +55,34 @@ private data class SharedFolderMediaSummary(
 fun WebSharingTabContentView(tab: WebSharingTab) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
+    val prefs = globalClass.preferencesManager
 
     var isLocalRunning by remember { mutableStateOf(WebSharingServer.isLocalActive()) }
     var isInternetRunning by remember { mutableStateOf(WebSharingServer.isInternetActive()) }
     var localUrl by remember { mutableStateOf(WebSharingServer.getLocalUrl()) }
     var internetUrl by remember { mutableStateOf(WebSharingServer.getInternetUrl()) }
+
+    LaunchedEffect(prefs.disableKeyForOfflineWebSharing, isLocalRunning) {
+        if (isLocalRunning) {
+            localUrl = WebSharingServer.getLocalUrl()
+        }
+    }
+
+    val applyOfflineKeySetting: (Boolean) -> Unit = { disableKey ->
+        prefs.disableKeyForOfflineWebSharing = disableKey
+        if (isLocalRunning) {
+            localUrl = WebSharingServer.getLocalUrl()
+            if (!isInternetRunning) {
+                runCatching {
+                    val serviceIntent = Intent(context, WebSharingForegroundService::class.java).apply {
+                        putExtra("url", localUrl)
+                        putExtra("isInternet", false)
+                    }
+                    ContextCompat.startForegroundService(context, serviceIntent)
+                }
+            }
+        }
+    }
 
     var sharedPath by remember(tab.id) {
         mutableStateOf(
@@ -105,7 +131,7 @@ fun WebSharingTabContentView(tab: WebSharingTab) {
                         "mp4", "mkv", "webm", "avi", "mov", "m4v", "3gp", "ts", "flv" -> videos++
                         "srt", "vtt", "ass", "ssa", "sub" -> subs++
                         "mp3", "wav", "flac", "m4a", "aac", "ogg", "opus" -> audios++
-                        "jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "heic" -> images++
+                        "jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "heic", "heif", "avif", "jxl" -> images++
                     }
                 }
             }
@@ -366,6 +392,42 @@ fun WebSharingTabContentView(tab: WebSharingTab) {
                     }
                 }
 
+                // Offline key toggle
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { applyOfflineKeySetting(!prefs.disableKeyForOfflineWebSharing) }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp)
+                    ) {
+                        Text(
+                            text = "Disable key for offline web sharing",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = if (prefs.disableKeyForOfflineWebSharing) {
+                                "Local Wi-Fi link works without an access key"
+                            } else {
+                                "Require an access key (?k=…) on Local Wi-Fi too"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = prefs.disableKeyForOfflineWebSharing,
+                        onCheckedChange = applyOfflineKeySetting
+                    )
+                }
+
                 // Toggle Button inside Card
                 Button(
                     onClick = {
@@ -539,6 +601,42 @@ fun WebSharingTabContentView(tab: WebSharingTab) {
                             )
                         }
                     }
+                }
+
+                // Offline key toggle
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { applyOfflineKeySetting(!prefs.disableKeyForOfflineWebSharing) }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp)
+                    ) {
+                        Text(
+                            text = "Disable key for offline web sharing",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = if (prefs.disableKeyForOfflineWebSharing) {
+                                "Local Wi-Fi link works without an access key"
+                            } else {
+                                "Require an access key (?k=…) on Local Wi-Fi too"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = prefs.disableKeyForOfflineWebSharing,
+                        onCheckedChange = applyOfflineKeySetting
+                    )
                 }
 
                 // Toggle Button inside Card

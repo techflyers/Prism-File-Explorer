@@ -1,5 +1,6 @@
 package com.techflyers.compose.file.explorer.saf
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -1062,5 +1063,130 @@ object SafStorageManager {
             cur = cur.parentFile
         }
         return cur
+    }
+
+    /**
+     * Returns true on Android 11+ (API 30+) when [path] targets `Android/data` or `Android/obb`
+     * (or any non-self subdirectory inside them), which Scoped Storage restricts from direct access.
+     */
+    fun isRestrictedAndroidFolder(path: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        val normalized = normalizePath(path).replace('\\', '/')
+        if (isAppPrivateExternalPath(normalized)) return false
+        val lower = normalized.lowercase()
+        return lower.endsWith("/android/data") ||
+                lower.contains("/android/data/") ||
+                lower.endsWith("/android/obb") ||
+                lower.contains("/android/obb/")
+    }
+
+    private fun buildExternalStorageDocUri(path: String): Uri? {
+        val normalized = normalizePath(path).replace('\\', '/')
+        val primaryRoot = runCatching {
+            Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+        }.getOrDefault("/storage/emulated/0")
+
+        val docId = when {
+            normalized == primaryRoot -> "primary:"
+            normalized.startsWith("$primaryRoot/") -> {
+                "primary:" + normalized.removePrefix("$primaryRoot/")
+            }
+            normalized.startsWith("/storage/emulated/") -> {
+                val remainder = normalized.removePrefix("/storage/emulated/")
+                val rel = remainder.substringAfter('/', "")
+                "primary:$rel"
+            }
+            else -> {
+                val vol = getRemovableVolumeInfo(normalized) ?: return null
+                "${vol.volumeId}:${vol.relativePath}"
+            }
+        }
+        return runCatching {
+            DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_AUTHORITY, docId)
+        }.getOrNull()
+    }
+
+    /**
+     * Launches the system DocumentsUI Files activity (`com.android.documentsui.files.FilesActivity`)
+     * pre-targeted to [folderPath] when supported by the device.
+     */
+    fun launchSystemFilesActivity(context: Context, folderPath: String): Boolean {
+        val docUri = buildExternalStorageDocUri(folderPath)
+        val pm = context.packageManager
+
+        val treeProbe = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        val resolvedPkgs = runCatching {
+            pm.queryIntentActivities(treeProbe, 0)
+                .mapNotNull { it.activityInfo?.packageName }
+                .filter { it != context.packageName }
+        }.getOrDefault(emptyList())
+
+        val candidatePkgs = linkedSetOf(
+            "com.google.android.documentsui",
+            "com.android.documentsui"
+        ).apply { addAll(resolvedPkgs) }
+
+        val filesActivityClass = "com.android.documentsui.files.FilesActivity"
+
+        for (pkg in candidatePkgs) {
+            val component = ComponentName(pkg, filesActivityClass)
+            val candidates = buildList {
+                if (docUri != null) {
+                    add(
+                        Intent(Intent.ACTION_VIEW).apply {
+                            this.component = component
+                            setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
+                            putExtra(DocumentsContract.EXTRA_INITIAL_URI, docUri)
+                            addFlags(
+                                Intent.FLAG_ACTIVITY_NEW_TASK or
+                                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                            )
+                        }
+                    )
+                    add(
+                        Intent(Intent.ACTION_VIEW).apply {
+                            this.component = component
+                            data = docUri
+                            addFlags(
+                                Intent.FLAG_ACTIVITY_NEW_TASK or
+                                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            )
+                        }
+                    )
+                }
+                add(
+                    Intent(Intent.ACTION_MAIN).apply {
+                        this.component = component
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+            }
+
+            for (intent in candidates) {
+                val launched = runCatching {
+                    context.startActivity(intent)
+                    true
+                }.getOrDefault(false)
+                if (launched) return true
+            }
+        }
+
+        // Last resort: launch system DocumentsUI package launcher activity
+        for (pkg in candidatePkgs) {
+            val launchIntent = runCatching {
+                pm.getLaunchIntentForPackage(pkg)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }.getOrNull()
+            if (launchIntent != null) {
+                val launched = runCatching {
+                    context.startActivity(launchIntent)
+                    true
+                }.getOrDefault(false)
+                if (launched) return true
+            }
+        }
+        return false
     }
 }

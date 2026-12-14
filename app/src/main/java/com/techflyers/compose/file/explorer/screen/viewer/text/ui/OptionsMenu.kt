@@ -6,8 +6,10 @@ import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.rounded.FormatIndentIncrease
 import androidx.compose.material.icons.automirrored.rounded.WrapText
 import androidx.compose.material.icons.rounded.AirlineStops
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Code
+import com.techflyers.compose.file.explorer.screen.textEditor.ui.executePrettyPrintOrPrompt
 import androidx.compose.material.icons.rounded.Numbers
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.RemoveRedEye
@@ -55,12 +57,34 @@ fun OptionsMenu(
             androidx.compose.material3.DropdownMenuItem(
                 text = { Text(text = stringResource(R.string.format)) },
                 onClick = {
-                    codeEditor.formatCodeAsync()
-                    onDismissRequest()
+                    executePrettyPrintOrPrompt(
+                        codeEditor = codeEditor,
+                        isReadOnly = preferences.readOnly,
+                        onPromptUnlock = { textViewerInstance.showPrettyPrintUnlockDialog = true },
+                        onDismissMenu = onDismissRequest
+                    )
                 },
                 leadingIcon = { Icon(Icons.AutoMirrored.Rounded.FormatAlignLeft, null) }
             )
         }
+
+        androidx.compose.material3.DropdownMenuItem(
+            text = { Text(text = stringResource(R.string.auto_detect_language)) },
+            onClick = {
+                textViewerInstance.autoDetectLanguageForEditor(codeEditor)
+                onDismissRequest()
+            },
+            leadingIcon = { Icon(Icons.Rounded.AutoFixHigh, null) }
+        )
+
+        androidx.compose.material3.DropdownMenuItem(
+            text = { Text(text = stringResource(R.string.select_language)) },
+            onClick = {
+                textViewerInstance.showLanguageSelectorDialog = true
+                onDismissRequest()
+            },
+            leadingIcon = { Icon(Icons.Rounded.Code, null) }
+        )
 
         androidx.compose.material3.DropdownMenuItem(
             text = { Text(text = stringResource(R.string.word_wrap)) },

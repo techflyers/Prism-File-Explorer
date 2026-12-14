@@ -73,23 +73,82 @@ fun Modifier.fastScrollbar(state: LazyGridState): Modifier = scrollbar(state)
 
 @Composable
 fun Modifier.scrollbar(state: LazyListState): Modifier {
+    val observedSizes = remember(state) { HashMap<Int, Int>() }
     val metrics by remember(state) {
         derivedStateOf {
             val info = state.layoutInfo
             val total = info.totalItemsCount
-            val visible = max(info.visibleItemsInfo.size, 1)
-            val maxIdx = (total - visible).coerceAtLeast(0)
             val canScroll = total > 0 && (state.canScrollForward || state.canScrollBackward)
-            val fraction = if (maxIdx == 0) 0f else state.firstVisibleItemIndex.toFloat() / maxIdx
-            val sizeFraction = if (total == 0) 1f
-            else (visible.toFloat() / total.toFloat()).coerceIn(0.06f, 1f)
-            ScrollMetrics(canScroll, fraction.coerceIn(0f, 1f), sizeFraction, maxIdx)
+            if (observedSizes.size > total + 16) {
+                observedSizes.keys.retainAll { it in 0 until total }
+            }
+            for (item in info.visibleItemsInfo) {
+                if (item.size > 0) {
+                    observedSizes[item.index] = item.size
+                }
+            }
+            val avgSize = if (observedSizes.isNotEmpty()) {
+                observedSizes.values.sum().toFloat() / observedSizes.size.toFloat()
+            } else {
+                val visible = info.visibleItemsInfo
+                if (visible.isNotEmpty()) visible.sumOf { it.size }.toFloat() / visible.size else 1f
+            }
+            var estimatedTotalPx = 0f
+            for (i in 0 until total) {
+                estimatedTotalPx += (observedSizes[i]?.toFloat() ?: avgSize)
+            }
+            val viewportPx = (info.viewportEndOffset - info.viewportStartOffset).toFloat().coerceAtLeast(1f)
+            val maxScrollPx = (estimatedTotalPx - viewportPx).coerceAtLeast(1f)
+
+            val firstIdx = state.firstVisibleItemIndex.coerceIn(0, (total - 1).coerceAtLeast(0))
+            var currentTopPx = state.firstVisibleItemScrollOffset.toFloat()
+            for (i in 0 until firstIdx) {
+                currentTopPx += (observedSizes[i]?.toFloat() ?: avgSize)
+            }
+
+            val fraction = when {
+                !canScroll -> 0f
+                !state.canScrollBackward -> 0f
+                !state.canScrollForward -> 1f
+                else -> (currentTopPx / maxScrollPx).coerceIn(0f, 1f)
+            }
+            val sizeFraction = if (!canScroll || estimatedTotalPx <= 0f) {
+                1f
+            } else {
+                (viewportPx / estimatedTotalPx).coerceIn(0.06f, 1f)
+            }
+            ScrollMetrics(canScroll, fraction, sizeFraction, (total - 1).coerceAtLeast(0))
         }
     }
     return soraScrollbarImpl(
         metrics = metrics,
-        onSeekFraction = { fraction, maxIdx ->
-            state.scrollToItem((fraction * maxIdx).roundToInt().coerceIn(0, maxIdx))
+        onSeekFraction = { fraction, _ ->
+            val info = state.layoutInfo
+            val total = info.totalItemsCount
+            if (total > 0) {
+                val avgSize = if (observedSizes.isNotEmpty()) {
+                    observedSizes.values.sum().toFloat() / observedSizes.size.toFloat()
+                } else 1f
+                var estimatedTotalPx = 0f
+                for (i in 0 until total) {
+                    estimatedTotalPx += (observedSizes[i]?.toFloat() ?: avgSize)
+                }
+                val viewportPx = (info.viewportEndOffset - info.viewportStartOffset).toFloat().coerceAtLeast(1f)
+                val targetPx = (fraction * (estimatedTotalPx - viewportPx)).coerceAtLeast(0f)
+                var accumulated = 0f
+                var targetIndex = total - 1
+                var targetOffset = 0
+                for (i in 0 until total) {
+                    val itemHeight = observedSizes[i]?.toFloat() ?: avgSize
+                    if (accumulated + itemHeight > targetPx || i == total - 1) {
+                        targetIndex = i
+                        targetOffset = (targetPx - accumulated).roundToInt().coerceAtLeast(0)
+                        break
+                    }
+                    accumulated += itemHeight
+                }
+                state.scrollToItem(targetIndex, targetOffset)
+            }
         },
         scrollTick = state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset
     )

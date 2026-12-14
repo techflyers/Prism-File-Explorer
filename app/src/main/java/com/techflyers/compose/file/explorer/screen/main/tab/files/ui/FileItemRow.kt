@@ -108,6 +108,7 @@ fun ItemRow(
                 MiddleEllipsisText(
                     text = title,
                     isFolder = isFolder,
+                    maxLines = globalClass.preferencesManager.filenameMaxLines,
                     fontSize = fontSize.sp,
                     lineHeight = (fontSize + 2).sp
                 )
@@ -202,7 +203,8 @@ fun FileIcon(
             .then(if (onClickListener != null) Modifier.clickable { onClickListener() } else Modifier)
             .graphicsLayer { alpha = if (contentHolder.isHidden()) 0.4f else 1f },
     ) {
-        var useCoil by remember(contentHolder.uniquePath) {
+        val remoteThumbs = (contentHolder as? com.techflyers.compose.file.explorer.screen.main.tab.files.holder.RemoteFileHolder)?.connection?.effectiveShowThumbnails
+        var useCoil by remember(contentHolder.uniquePath, contentHolder.size, contentHolder.lastModified, remoteThumbs) {
             mutableStateOf(canUseCoil(contentHolder))
         }
 

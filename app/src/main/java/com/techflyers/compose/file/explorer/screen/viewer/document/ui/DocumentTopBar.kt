@@ -1,5 +1,7 @@
 package com.techflyers.compose.file.explorer.screen.viewer.document.ui
 
+import com.techflyers.compose.file.explorer.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,6 +28,9 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Bookmarks
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.Pin
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
@@ -93,8 +98,13 @@ fun DocumentTopBar(
     onAddImageClick: (() -> Unit)? = null,
     onCompressClick: (() -> Unit)? = null,
     onConvertToImagesClick: (() -> Unit)? = null,
+    onExportMarkdownClick: (() -> Unit)? = null,
     onOrganizePagesClick: (() -> Unit)? = null,
     onWatermarkClick: (() -> Unit)? = null,
+    onPageNumbersClick: (() -> Unit)? = null,
+    onSplitClick: (() -> Unit)? = null,
+    onProtectClick: (() -> Unit)? = null,
+    onContentsClick: (() -> Unit)? = null,
     onInfoClick: () -> Unit,
     onPrintClick: () -> Unit,
     onMenuVisibilityChange: ((Boolean) -> Unit)? = null,
@@ -240,18 +250,6 @@ fun DocumentTopBar(
                     )
                 }
 
-                // Open with Action
-                IconButton(
-                    onClick = onOpenWithClick,
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                        contentDescription = "Open with",
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-
                 // Share Action
                 IconButton(
                     onClick = onShareClick,
@@ -337,6 +335,17 @@ fun DocumentTopBar(
                                 }
                             )
                         }
+                        if (onExportMarkdownClick != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.export_to_markdown)) },
+                                leadingIcon = { Icon(Icons.Rounded.Description, null) },
+                                onClick = {
+                                    showMenu = false
+                                    onMenuVisibilityChange?.invoke(false)
+                                    onExportMarkdownClick()
+                                }
+                            )
+                        }
                         if (onOrganizePagesClick != null) {
                             DropdownMenuItem(
                                 text = { Text("Organize Pages") },
@@ -356,6 +365,39 @@ fun DocumentTopBar(
                                     showMenu = false
                                     onMenuVisibilityChange?.invoke(false)
                                     onWatermarkClick()
+                                }
+                            )
+                        }
+                        if (onPageNumbersClick != null) {
+                            DropdownMenuItem(
+                                text = { Text("Add Page Numbers") },
+                                leadingIcon = { Icon(Icons.Rounded.Pin, null) },
+                                onClick = {
+                                    showMenu = false
+                                    onMenuVisibilityChange?.invoke(false)
+                                    onPageNumbersClick()
+                                }
+                            )
+                        }
+                        if (onSplitClick != null) {
+                            DropdownMenuItem(
+                                text = { Text("Split / Extract Pages") },
+                                leadingIcon = { Icon(Icons.Rounded.ContentCut, null) },
+                                onClick = {
+                                    showMenu = false
+                                    onMenuVisibilityChange?.invoke(false)
+                                    onSplitClick()
+                                }
+                            )
+                        }
+                        if (onProtectClick != null) {
+                            DropdownMenuItem(
+                                text = { Text("Protect with Password") },
+                                leadingIcon = { Icon(Icons.Rounded.Lock, null) },
+                                onClick = {
+                                    showMenu = false
+                                    onMenuVisibilityChange?.invoke(false)
+                                    onProtectClick()
                                 }
                             )
                         }
@@ -462,7 +504,27 @@ fun DocumentTopBar(
                                 onBookmarkToggle()
                             }
                         )
+                        if (onContentsClick != null) {
+                            DropdownMenuItem(
+                                text = { Text("Contents & Bookmarks") },
+                                leadingIcon = { Icon(Icons.Rounded.Bookmarks, null) },
+                                onClick = {
+                                    showMenu = false
+                                    onMenuVisibilityChange?.invoke(false)
+                                    onContentsClick()
+                                }
+                            )
+                        }
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.open_with)) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, null) },
+                            onClick = {
+                                showMenu = false
+                                onMenuVisibilityChange?.invoke(false)
+                                onOpenWithClick()
+                            }
+                        )
                         DropdownMenuItem(
                             text = { Text("Document Info") },
                             leadingIcon = { Icon(Icons.Rounded.Info, null) },

@@ -483,7 +483,7 @@ private fun rememberSlides(): List<OnboardingSlide> {
                     "Image viewer + merger (stitch images vertically/horizontally)",
                     "Audio player with directory scanning and track queue",
                     "Video player with PiP, speed control, gesture brightness/volume",
-                    "Markdown, HTML live preview, LaTeX offline compiler (Tectonic)"
+                    "Markdown, HTML live preview, LaTeX compiler (Tectonic; downloads packages on first use)"
                 )
             ),
 

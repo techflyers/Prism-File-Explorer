@@ -40,7 +40,14 @@ object RemoteConnectionPool {
         }
     }
 
+    private const val THUMBNAIL_SUFFIX = "#thumbnails"
+
+    /** Separate session so thumbnail downloads don't block browsing on the main session's lock. */
+    fun thumbnailClientFor(connection: NetworkConnectionModel): RemoteClient =
+        clientFor(connection.copy(id = connection.id + THUMBNAIL_SUFFIX))
+
     fun release(connectionId: String) {
+        if (!connectionId.endsWith(THUMBNAIL_SUFFIX)) release(connectionId + THUMBNAIL_SUFFIX)
         val removed = synchronized(lock) {
             sessions.remove(connectionId)
         }
@@ -60,19 +67,7 @@ object RemoteConnectionPool {
         private var connected: Boolean = false
 
         fun matchesConfig(other: NetworkConnectionModel): Boolean {
-            return connection.type == other.type &&
-                connection.host == other.host &&
-                connection.port == other.port &&
-                connection.username == other.username &&
-                connection.password == other.password &&
-                connection.protocol == other.protocol &&
-                connection.rootPath == other.rootPath &&
-                connection.authMethod == other.authMethod &&
-                connection.smbDomain == other.smbDomain &&
-                connection.smbEnableSmb2 == other.smbEnableSmb2 &&
-                connection.ftpSecurityMode == other.ftpSecurityMode &&
-                connection.ftpConnectionMode == other.ftpConnectionMode &&
-                connection.privateKeyPath == other.privateKeyPath
+            return connection.copy(id = other.id) == other
         }
 
         @Synchronized
@@ -127,14 +122,39 @@ object RemoteConnectionPool {
             onProgress: (Double) -> Unit
         ) = withReconnect { uploadFile(localPath, remotePath, onProgress) }
 
+        @Synchronized
+        override fun openRandomAccess(
+            remotePath: String,
+            knownSize: Long
+        ): RemoteRandomAccess? = withReconnect { openRandomAccess(remotePath, knownSize) }
+
+        private fun isNonRetryableError(error: Throwable): Boolean {
+            if (error is java.io.FileNotFoundException || error is SecurityException) return true
+            val msg = error.message?.lowercase() ?: ""
+            return msg.contains("access denied") ||
+                msg.contains("status_access_denied") ||
+                msg.contains("permission denied") ||
+                msg.contains("authentication failed") ||
+                msg.contains("login failed") ||
+                msg.contains("401 unauthorized") ||
+                msg.contains("403 forbidden") ||
+                msg.contains("404 not found") ||
+                msg.contains("not found") ||
+                msg.contains("already exists") ||
+                msg.contains("host key")
+        }
+
         private fun <T> withReconnect(block: RemoteClient.() -> T): T {
+            if (!connected) {
+                // Fresh connection: don't immediately retry a failed connect() or operation.
+                inner.connect()
+                connected = true
+                return inner.block()
+            }
             return try {
-                if (!connected) {
-                    inner.connect()
-                    connected = true
-                }
                 inner.block()
             } catch (first: Exception) {
+                if (isNonRetryableError(first)) throw first
                 try {
                     reconnect()
                     inner.block()

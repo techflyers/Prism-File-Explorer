@@ -60,6 +60,7 @@ import com.techflyers.compose.file.explorer.common.toFormattedSize
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.INTERNAL_STORAGE
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.REMOTE_STORAGE
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.ROOT
+import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.USB_OTG
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.unit.sp
 import android.content.Intent
@@ -165,7 +166,8 @@ fun NFileDrawerContent(
                 if (preferencesManager.showTabsInDrawer) {
                     val tabs = mainActivityState.tabs
                     val tabsTitle = stringResource(R.string.tabs)
-                    var isReorderingTabs by remember { mutableStateOf(false) }
+                    val alwaysShowHandles = preferencesManager.alwaysShowDrawerTabDragHandles
+                    var isReorderingTabs by remember { mutableStateOf(alwaysShowHandles) }
 
                     CollapsibleDrawerSection(
                         sectionId = "tabs",
@@ -178,51 +180,73 @@ fun NFileDrawerContent(
                         onMoveSectionDown = if (canMoveDown) ({ moveSection("tabs", 1) }) else null,
                         action = if (tabs.size > 1) {
                             {
-                                IconButton(
-                                    onClick = { isReorderingTabs = !isReorderingTabs },
-                                    modifier = Modifier.size(24.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.SwapVert,
-                                        contentDescription = stringResource(R.string.rearrange_tabs),
-                                        modifier = Modifier.size(18.dp),
-                                        tint = if (isReorderingTabs) MaterialTheme.colorScheme.primary
-                                               else MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                                    )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            val next = !alwaysShowHandles
+                                            preferencesManager.alwaysShowDrawerTabDragHandles = next
+                                            isReorderingTabs = next
+                                        },
+                                        modifier = Modifier.size(24.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (alwaysShowHandles) Icons.Rounded.DragIndicator else Icons.Rounded.DragHandle,
+                                            contentDescription = "Always show tab drag handles",
+                                            modifier = Modifier.size(16.dp),
+                                            tint = if (alwaysShowHandles) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(2.dp))
+                                    IconButton(
+                                        onClick = { isReorderingTabs = !isReorderingTabs },
+                                        modifier = Modifier.size(24.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SwapVert,
+                                            contentDescription = stringResource(R.string.rearrange_tabs),
+                                            modifier = Modifier.size(18.dp),
+                                            tint = if (isReorderingTabs) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                                        )
+                                    }
                                 }
                             }
                         } else null
                     ) {
                         tabs.forEachIndexed { index, tab ->
-                            val label = (tab as? FilesTab)?.tabViewLabel ?: tab.header
-                            val isCopyHereActive = (tab as? FilesTab)?.copyHereTargetFolder != null
-                            val isActive = index == mainActivityState.selectedTabIndex
-                            DrawerTabItem(
-                                label = label,
-                                isActive = isActive,
-                                isPinned = tab.isPinned,
-                                isCopyHereDestination = isCopyHereActive,
-                                index = index,
-                                totalTabs = tabs.size,
-                                isReorderMode = isReorderingTabs,
-                                onSelect = {
-                                    manager.selectTabAt(index, true)
-                                    onNavigate()
-                                },
-                                onClose = {
-                                    manager.removeTabAt(index)
-                                },
-                                onMoveUp = {
-                                    if (index > 0) {
-                                        manager.reorderTabs(index, index - 1)
+                            key(tab.id) {
+                                val label = (tab as? FilesTab)?.tabViewLabel ?: tab.header
+                                val isCopyHereActive = (tab as? FilesTab)?.copyHereTargetFolder != null
+                                val isActive = index == mainActivityState.selectedTabIndex
+                                DrawerTabItem(
+                                    tabKey = tab.id,
+                                    label = label,
+                                    isActive = isActive,
+                                    isPinned = tab.isPinned,
+                                    isCopyHereDestination = isCopyHereActive,
+                                    index = index,
+                                    totalTabs = tabs.size,
+                                    isReorderMode = isReorderingTabs || alwaysShowHandles,
+                                    onSelect = {
+                                        manager.selectTabAt(index, true)
+                                        onNavigate()
+                                    },
+                                    onClose = {
+                                        manager.removeTabAt(index)
+                                    },
+                                    onMoveUp = {
+                                        if (index > 0) {
+                                            manager.reorderTabs(index, index - 1)
+                                        }
+                                    },
+                                    onMoveDown = {
+                                        if (index < tabs.size - 1) {
+                                            manager.reorderTabs(index, index + 1)
+                                        }
                                     }
-                                },
-                                onMoveDown = {
-                                    if (index < tabs.size - 1) {
-                                        manager.reorderTabs(index, index + 1)
-                                    }
-                                }
-                            )
+                                )
+                            }
                         }
                         val newTabItemId = "tabs_new_tab"
                         val isNewTabHidden = newTabItemId in hiddenItems
@@ -308,7 +332,7 @@ fun NFileDrawerContent(
                                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
                             )
                         } else {
-                            bookmarks.forEach { path ->
+                            bookmarks.forEachIndexed { index, path ->
                                 val itemId = "bookmark_$path"
                                 val isHidden = itemId in hiddenItems
                                 if (isEditMode || !isHidden) {
@@ -322,6 +346,8 @@ fun NFileDrawerContent(
                                         isHiddenItem = isHidden,
                                         onToggleVisibility = { toggleItemHidden(itemId) },
                                         onEdit = { bookmarkToRename = path to label },
+                                        onMoveUp = if (index > 0) ({ preferencesManager.moveBookmark(index, index - 1) }) else null,
+                                        onMoveDown = if (index < bookmarks.lastIndex) ({ preferencesManager.moveBookmark(index, index + 1) }) else null,
                                         onLongClick = { bookmarkToRename = path to label }
                                     ) {
                                         val holder = LocalFileHolder(file, cachedName = customTitle)
@@ -498,13 +524,14 @@ fun NFileDrawerContent(
                                     isHiddenItem = isHidden,
                                     isCompact = preferencesManager.drawerCompactStorageView,
                                     showLabel = shouldShowLabel,
+                                    onEject = device.usbVolumeId?.let { volId ->
+                                        { manager.ejectUsbStorageDevice(volId) }
+                                    },
                                     onToggleVisibility = { toggleItemHidden(itemId) }
                                 ) {
-                                    manager.replaceCurrentTabWith(
-                                        FilesTab(device.contentHolder),
-                                        keepCurrentTabAsParent = true
-                                    )
-                                    onNavigate()
+                                    manager.openStorageDevice(context, device) {
+                                        onNavigate()
+                                    }
                                 }
                             }
                         }
@@ -976,6 +1003,7 @@ private fun CollapsibleDrawerSection(
 
 @Composable
 private fun DrawerTabItem(
+    tabKey: Int,
     label: String,
     isActive: Boolean,
     isPinned: Boolean = false,
@@ -988,8 +1016,12 @@ private fun DrawerTabItem(
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit
 ) {
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
-    var isDragging by remember { mutableStateOf(false) }
+    var dragOffsetY by remember(tabKey) { mutableFloatStateOf(0f) }
+    var isDragging by remember(tabKey) { mutableStateOf(false) }
+    val currentIndex by rememberUpdatedState(index)
+    val currentTotalTabs by rememberUpdatedState(totalTabs)
+    val currentOnMoveUp by rememberUpdatedState(onMoveUp)
+    val currentOnMoveDown by rememberUpdatedState(onMoveDown)
     val density = LocalDensity.current
     val itemHeightPx = with(density) { 44.dp.toPx() }
 
@@ -1039,7 +1071,7 @@ private fun DrawerTabItem(
             Box(
                 modifier = Modifier
                     .size(28.dp)
-                    .pointerInput(index, totalTabs) {
+                    .pointerInput(tabKey) {
                         detectVerticalDragGestures(
                             onDragStart = {
                                 isDragging = true
@@ -1056,11 +1088,11 @@ private fun DrawerTabItem(
                             onVerticalDrag = { change, dragAmount ->
                                 change.consume()
                                 dragOffsetY += dragAmount
-                                if (dragOffsetY > itemHeightPx * 0.6f && index < totalTabs - 1) {
-                                    onMoveDown()
+                                if (dragOffsetY > itemHeightPx * 0.55f && currentIndex < currentTotalTabs - 1) {
+                                    currentOnMoveDown()
                                     dragOffsetY -= itemHeightPx
-                                } else if (dragOffsetY < -itemHeightPx * 0.6f && index > 0) {
-                                    onMoveUp()
+                                } else if (dragOffsetY < -itemHeightPx * 0.55f && currentIndex > 0) {
+                                    currentOnMoveUp()
                                     dragOffsetY += itemHeightPx
                                 }
                             }
@@ -1119,6 +1151,8 @@ private fun DrawerItem(
     isHiddenItem: Boolean = false,
     onToggleVisibility: (() -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
+    onMoveUp: (() -> Unit)? = null,
+    onMoveDown: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
@@ -1157,6 +1191,34 @@ private fun DrawerItem(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
+        if (isEditMode && onMoveUp != null) {
+            IconButton(
+                onClick = onMoveUp,
+                modifier = Modifier.size(24.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                    contentDescription = "Move up",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(4.dp))
+        }
+        if (isEditMode && onMoveDown != null) {
+            IconButton(
+                onClick = onMoveDown,
+                modifier = Modifier.size(24.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Move down",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(4.dp))
+        }
         if (isEditMode && onEdit != null) {
             IconButton(
                 onClick = onEdit,
@@ -1194,6 +1256,7 @@ private fun StorageDrawerItem(
     isHiddenItem: Boolean = false,
     isCompact: Boolean = false,
     showLabel: Boolean = false,
+    onEject: (() -> Unit)? = null,
     onToggleVisibility: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
@@ -1211,6 +1274,7 @@ private fun StorageDrawerItem(
         INTERNAL_STORAGE -> Icons.Rounded.Smartphone
         ROOT -> Icons.Rounded.Dns
         REMOTE_STORAGE -> Icons.Rounded.Cloud
+        USB_OTG -> Icons.Rounded.Usb
         else -> Icons.Rounded.SdStorage
     }
 
@@ -1254,36 +1318,47 @@ private fun StorageDrawerItem(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                 }
+                val barAccentColor = if (progress > 0.85f) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.primary
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (showLabel) 18.dp else 20.dp)
+                        .height(if (showLabel) 19.dp else 21.dp)
                         .clip(RoundedCornerShape(if (showLabel) 9.dp else 10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .border(
+                            width = 1.dp,
+                            color = barAccentColor.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(if (showLabel) 9.dp else 10.dp)
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     if (device.totalSize > 0) {
-                        LinearProgressIndicator(
-                            progress = { animatedProgress },
-                            modifier = Modifier.fillMaxSize(),
-                            strokeCap = StrokeCap.Round,
-                            color = if (progress > 0.85f) MaterialTheme.colorScheme.error
-                                   else MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(animatedProgress)
+                                .align(Alignment.CenterStart)
+                                .background(barAccentColor.copy(alpha = 0.22f))
                         )
+                        val usedStr = device.usedSize.toFormattedSize()
+                        val totalStr = device.totalSize.toFormattedSize()
+                        val usedCompact = if (usedStr.substringAfterLast(' ', "") == totalStr.substringAfterLast(' ', "")) {
+                            usedStr.substringBeforeLast(' ')
+                        } else usedStr
                         Text(
-                            text = "${device.usedSize.toFormattedSize()} / ${device.totalSize.toFormattedSize()} • ${freeSize.toFormattedSize()} free",
+                            text = "$usedCompact / $totalStr • ${freeSize.toFormattedSize()} free",
                             style = MaterialTheme.typography.labelSmall,
-                            fontSize = if (showLabel) 9.5.sp else 10.sp,
+                            fontSize = if (showLabel) 10.sp else 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (progress > 0.5f) Color.White else MaterialTheme.colorScheme.onSurface,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 6.dp)
                         )
                     } else {
                         Text(
-                            text = if (showLabel) "Unavailable" else device.title,
+                            text = device.subtitle ?: if (showLabel) "Unavailable" else device.title,
                             style = MaterialTheme.typography.labelSmall,
                             fontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
@@ -1292,6 +1367,20 @@ private fun StorageDrawerItem(
                             modifier = Modifier.padding(horizontal = 6.dp)
                         )
                     }
+                }
+            }
+            if (!isEditMode && onEject != null) {
+                Spacer(modifier = Modifier.width(4.dp))
+                IconButton(
+                    onClick = onEject,
+                    modifier = Modifier.size(24.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Eject,
+                        contentDescription = "Eject USB drive",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
             if (isEditMode && onToggleVisibility != null) {
@@ -1335,9 +1424,11 @@ private fun StorageDrawerItem(
             Spacer(modifier = Modifier.width(16.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = device.title,
+                    text = if (!device.subtitle.isNullOrBlank()) "${device.title} (${device.subtitle})" else device.title,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (device.totalSize > 0) {
                     Spacer(modifier = Modifier.height(4.dp))
@@ -1359,6 +1450,20 @@ private fun StorageDrawerItem(
                         style = MaterialTheme.typography.bodySmall,
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (!isEditMode && onEject != null) {
+                Spacer(modifier = Modifier.width(4.dp))
+                IconButton(
+                    onClick = onEject,
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Eject,
+                        contentDescription = "Eject USB drive",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }

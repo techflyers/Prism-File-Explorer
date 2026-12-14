@@ -554,7 +554,11 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                     val editIntent = Intent(context, ImageEditorActivity::class.java).apply {
                         data = currentUri
                         putExtra("extra_file_path", imageInfo?.path)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                        addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_DOCUMENT or
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        )
                     }
                     context.startActivity(editIntent)
                 },

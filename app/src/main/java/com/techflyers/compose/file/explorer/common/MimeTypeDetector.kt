@@ -29,6 +29,11 @@ object MimeTypeDetector {
                     bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
         }),
         MagicSignature(byteArrayOf(0x42, 0x4D), "image/bmp"),
+        MagicSignature(byteArrayOf(0xFF.toByte(), 0x0A), "image/jxl"),
+        MagicSignature(
+            byteArrayOf(0x00, 0x00, 0x00, 0x0C, 0x4A, 0x58, 0x4C, 0x20, 0x0D, 0x0A, 0x87.toByte(), 0x0A),
+            "image/jxl"
+        ),
 
         // Documents
         MagicSignature(byteArrayOf(0x25, 0x50, 0x44, 0x46), "application/pdf"),
@@ -166,7 +171,19 @@ object MimeTypeDetector {
                 val boxType = String(headerBytes, 4, 4, Charsets.US_ASCII)
                 if (boxType == "ftyp") {
                     val majorBrand = String(headerBytes, 8, 4, Charsets.US_ASCII)
+                    val boxSize = ((headerBytes[0].toInt() and 0xFF) shl 24) or
+                            ((headerBytes[1].toInt() and 0xFF) shl 16) or
+                            ((headerBytes[2].toInt() and 0xFF) shl 8) or
+                            (headerBytes[3].toInt() and 0xFF)
+                    val compatibleBrands = if (boxSize in 16..256 && headerBytes.size >= boxSize) {
+                        (16 until boxSize step 4).mapNotNull { off ->
+                            if (off + 4 <= headerBytes.size) String(headerBytes, off, 4, Charsets.US_ASCII) else null
+                        }
+                    } else emptyList()
+                    val allBrands = listOf(majorBrand) + compatibleBrands
                     val detectedMime = when {
+                        allBrands.any { it == "avif" || it == "avis" } -> "image/avif"
+                        allBrands.any { it in setOf("heic", "heix", "hevc", "hevx", "mif1", "msf1") } -> "image/heic"
                         majorBrand == "qt  " || majorBrand.startsWith("qt") -> "video/quicktime"
                         majorBrand == "M4A " || majorBrand == "M4B " || majorBrand == "M4P " -> "audio/mp4"
                         majorBrand.startsWith("3gp") || majorBrand.startsWith("3g2") -> "video/3gpp"

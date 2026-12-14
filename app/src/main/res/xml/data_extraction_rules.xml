@@ -4,7 +4,9 @@
    for details.
 -->
 <data-extraction-rules>
+    <!-- saved remote connections hold plaintext passwords -->
     <cloud-backup>
+        <exclude domain="sharedpref" path="network_connections_prefs.xml"/>
         <!--
         <include .../>
         <exclude .../>
@@ -16,4 +18,7 @@
         <exclude .../>
     </device-transfer>
     -->
+    <device-transfer>
+        <exclude domain="sharedpref" path="network_connections_prefs.xml"/>
+    </device-transfer>
 </data-extraction-rules>

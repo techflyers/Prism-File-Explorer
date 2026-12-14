@@ -8,6 +8,7 @@ import com.techflyers.compose.file.explorer.common.toFormattedDate
 import com.techflyers.compose.file.explorer.screen.main.tab.files.FilesTab
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.ContentHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
+import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.UsbFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.zip.ArchiveManager
 import java.io.File
@@ -177,6 +178,102 @@ class ExtractTask(
                         File(destDirPath)
                     )
                     progressMonitor.remainingContent = resolvedArchives.size - (index + 1)
+                } else if (archive is UsbFileHolder) {
+                    if (!archive.volume.isMounted) {
+                        throw Exception("USB drive is disconnected")
+                    }
+                    if (archive.volume.isReadOnly) {
+                        throw Exception("USB volume is mounted read-only")
+                    }
+                    val tempRoot = File(globalClass.cleanOnExitDir.file, "extract_usb_${java.util.UUID.randomUUID()}")
+                    val tempArchive = File(tempRoot, archive.displayName)
+                    val tempExtractDir = File(tempRoot, "out").apply { mkdirs() }
+                    try {
+                        val copiedArchive = archive.volume.copyToLocalFile(archive.usbPath, tempArchive, isAborted = { aborted })
+                        if (aborted) {
+                            progressMonitor.apply {
+                                status = TaskStatus.PAUSED
+                                summary = globalClass.getString(R.string.task_aborted)
+                            }
+                            return
+                        }
+                        if (!copiedArchive) {
+                            throw Exception("Failed to read archive from USB drive")
+                        }
+                        val destParentUsb = archive.usbPath.substringBeforeLast('/', "").ifEmpty { "/" }
+                        val targetUsbDir = if (parameters?.extractInParentDirect == true) {
+                            destParentUsb
+                        } else {
+                            val cleanName = ArchiveManager.getCleanArchiveBaseName(archive.displayName)
+                            if (destParentUsb == "/") "/$cleanName" else "$destParentUsb/$cleanName"
+                        }
+                        ArchiveManager.extractAll(
+                            archivePath = tempArchive.absolutePath,
+                            destinationDir = tempExtractDir.absolutePath,
+                            password = parameters?.password,
+                            isAborted = { aborted },
+                            onProgress = { subPercent, currentFile ->
+                                if (aborted) return@extractAll
+                                val currentOverall = if (subPercent >= 0f) {
+                                    (archiveBaseProgress + (subPercent * archiveWeight * 0.6f)).coerceIn(0.01f, 0.99f)
+                                } else progressMonitor.progress
+                                progressMonitor.apply {
+                                    progress = currentOverall
+                                    if (currentFile.isNotEmpty()) contentName = currentFile
+                                    processName = "Extracting (${(currentOverall * 100).toInt()}%)"
+                                }
+                            }
+                        )
+                        if (aborted) {
+                            progressMonitor.apply {
+                                status = TaskStatus.PAUSED
+                                summary = globalClass.getString(R.string.task_aborted)
+                            }
+                            return
+                        }
+                        archive.volume.mkdirs(targetUsbDir)
+                        val extractedFiles = tempExtractDir.walkTopDown().toList()
+                        extractedFiles.forEachIndexed { idx, f ->
+                            if (aborted) {
+                                progressMonitor.apply {
+                                    status = TaskStatus.PAUSED
+                                    summary = globalClass.getString(R.string.task_aborted)
+                                }
+                                return
+                            }
+                            if (f == tempExtractDir) return@forEachIndexed
+                            val rel = f.relativeTo(tempExtractDir).path.replace('\\', '/')
+                            val usbDest = if (targetUsbDir == "/") "/$rel" else "$targetUsbDir/$rel"
+                            if (f.isDirectory) {
+                                if (!archive.volume.mkdirs(usbDest)) {
+                                    throw Exception("Failed to create folder on USB drive: $usbDest")
+                                }
+                            } else {
+                                progressMonitor.contentName = f.name
+                                val written = f.inputStream().use { inp ->
+                                    archive.volume.writeFromStream(usbDest, inp, overwrite = true, isAborted = { aborted })
+                                }
+                                if (aborted) {
+                                    progressMonitor.apply {
+                                        status = TaskStatus.PAUSED
+                                        summary = globalClass.getString(R.string.task_aborted)
+                                    }
+                                    return
+                                }
+                                if (!written) {
+                                    throw Exception("Failed to write file to USB drive: ${f.name}")
+                                }
+                            }
+                            val writeFrac = (idx + 1).toFloat() / extractedFiles.size.coerceAtLeast(1)
+                            val currentOverall = (archiveBaseProgress + archiveWeight * (0.6f + 0.4f * writeFrac)).coerceIn(0.01f, 0.99f)
+                            progressMonitor.progress = currentOverall
+                            progressMonitor.processName = "Writing to USB (${(currentOverall * 100).toInt()}%)"
+                        }
+                        archive.volume.sync()
+                        progressMonitor.remainingContent = resolvedArchives.size - (index + 1)
+                    } finally {
+                        tempRoot.deleteRecursively()
+                    }
                 }
             }
 

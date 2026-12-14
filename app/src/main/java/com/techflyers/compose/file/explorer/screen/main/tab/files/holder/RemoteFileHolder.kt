@@ -209,8 +209,13 @@ class RemoteFileHolder(
 
     fun downloadToCache(): LocalFileHolder {
         val destDir = File(globalClass.cleanOnExitDir.file, "remote/${connection.id}")
-        destDir.mkdirs()
-        val dest = File(destDir, displayName)
+        // Mirror the server path so the viewer's "same folder" swipe list only holds files from this folder,
+        // and same-named files from different folders don't overwrite each other.
+        val dest = File(destDir, remotePath.trimStart('/')).canonicalFile
+        if (!dest.path.startsWith(destDir.canonicalPath + File.separator)) {
+            throw SecurityException("Remote path escapes the cache folder: $remotePath")
+        }
+        dest.parentFile?.mkdirs()
         client.downloadFile(remotePath, dest.absolutePath) {}
         return LocalFileHolder(dest)
     }

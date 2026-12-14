@@ -36,7 +36,8 @@ object NativeBinaryExecutor {
         arguments: List<String>,
         workingDir: String? = null,
         isAborted: (() -> Boolean)? = null,
-        onProgressUpdate: ((progressPercent: Float, statusText: String) -> Unit)? = null
+        onProgressUpdate: ((progressPercent: Float, statusText: String) -> Unit)? = null,
+        onOutputLine: ((line: String) -> Unit)? = null
     ): NativeBinaryResult = withContext(Dispatchers.IO) {
         val nativeLibDir = context.applicationInfo.nativeLibraryDir
         val binaryFile = File(nativeLibDir, binaryName)
@@ -121,7 +122,7 @@ object NativeBinaryExecutor {
 
                 outputBuilder.append(charBuffer, 0, read)
 
-                if (onProgressUpdate != null) {
+                if (onProgressUpdate != null || onOutputLine != null) {
                     for (i in 0 until read) {
                         val c = charBuffer[i]
                         when (c) {
@@ -135,7 +136,8 @@ object NativeBinaryExecutor {
                                 val line = lineBuffer.toString().trim()
                                 lineBuffer.clear()
                                 if (line.isNotEmpty()) {
-                                    evaluateProgress(line)
+                                    onOutputLine?.invoke(line)
+                                    if (onProgressUpdate != null) evaluateProgress(line)
                                 }
                             }
                             else -> {
@@ -146,7 +148,7 @@ object NativeBinaryExecutor {
 
                     // 7-Zip flushes after printing progress without emitting \r or \n.
                     // If lineBuffer contains a complete progress string, evaluate it immediately.
-                    if (lineBuffer.isNotEmpty()) {
+                    if (onProgressUpdate != null && lineBuffer.isNotEmpty()) {
                         evaluateProgress(lineBuffer.toString().trim())
                     }
                 }

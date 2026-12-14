@@ -57,6 +57,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.techflyers.compose.file.explorer.screen.share.ShareReceiverActivity
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.operations.PdfOperations
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.operations.TargetImageFormat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -293,16 +294,22 @@ fun ConvertPdfToImagesDialog(
                                 isProcessing = true
                                 errorMessage = null
                                 scope.launch {
-                                    val files = PdfOperations.rasterizePdf(
-                                        context = context,
-                                        sourceUri = sourceUri,
-                                        format = selectedFormat,
-                                        dpi = dpi,
-                                        quality = quality.toInt(),
-                                        onProgress = { done, total ->
-                                            if (total > 0) progress = done.toFloat() / total
-                                        }
-                                    )
+                                    val files = try {
+                                        PdfOperations.rasterizePdf(
+                                            context = context,
+                                            sourceUri = sourceUri,
+                                            format = selectedFormat,
+                                            dpi = dpi,
+                                            quality = quality.toInt(),
+                                            onProgress = { done, total ->
+                                                if (total > 0) progress = done.toFloat() / total
+                                            }
+                                        )
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        emptyList()
+                                    }
                                     isProcessing = false
                                     if (files.isNotEmpty()) {
                                         val uris = files.map { file ->

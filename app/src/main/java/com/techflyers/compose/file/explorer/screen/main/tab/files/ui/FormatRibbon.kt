@@ -111,6 +111,8 @@ fun FormatRibbon(tab: FilesTab, compact: Boolean = false) {
                     tab.selectedTimeFilter = TimeFilterOption.ALL
                     (tab.activeFolder as? VirtualFileHolder)?.selectedFormats = emptySet()
                     tab.updateContentSnapshot()
+                    tab.pruneSelectionToVisible()
+                    tab.requestHomeToolbarUpdate()
                     tab.reloadFiles()
                 },
                 onLongClick = { showCustomizeDialog = true }
@@ -155,6 +157,8 @@ fun FormatRibbon(tab: FilesTab, compact: Boolean = false) {
                             onClick = {
                                 tab.selectedTimeFilter = option
                                 tab.updateContentSnapshot()
+                                tab.pruneSelectionToVisible()
+                                tab.requestHomeToolbarUpdate()
                                 tab.reloadFiles()
                                 showTimeMenu = false
                             }

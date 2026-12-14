@@ -8,7 +8,6 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.media.AudioManager
 import android.net.Uri
-import android.os.Build
 import android.util.TypedValue
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -79,7 +78,9 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.rounded.AutoMode
+import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.DeveloperBoard
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
@@ -152,8 +153,11 @@ import com.techflyers.compose.file.explorer.common.toFormattedTime
 import com.techflyers.compose.file.explorer.screen.main.tab.files.ui.dialog.ExtendedMetadataSheet
 import com.techflyers.compose.file.explorer.screen.main.tab.nfile_tools.ui.FileSelectionDialog
 import com.techflyers.compose.file.explorer.screen.preferences.constant.VideoDecoderMode
+import com.techflyers.compose.file.explorer.screen.viewer.media.vlc.LibVlcDownloadDialog
+import com.techflyers.compose.file.explorer.screen.viewer.media.vlc.VlcEngine
 import com.techflyers.compose.file.explorer.screen.viewer.video.VideoPlayerActivity
 import com.techflyers.compose.file.explorer.screen.viewer.video.VideoPlayerInstance
+import com.techflyers.compose.file.explorer.screen.viewer.video.model.MediaTrackOption
 import com.techflyers.compose.file.explorer.screen.viewer.video.model.SubtitleItem
 import com.techflyers.compose.file.explorer.screen.viewer.video.model.VideoPlayerState
 import kotlinx.coroutines.delay
@@ -367,7 +371,29 @@ fun VideoPlayerScreen(
                 }
         ) {
             val activeVideoUri = playerState.playlist.getOrNull(playerState.currentPlaylistIndex) ?: videoUri
-            if (playerState.usePlatformPlayerFallback) {
+            if (playerState.isUsingLibVlc) {
+                AndroidView(
+                    factory = { ctx ->
+                        org.videolan.libvlc.util.VLCVideoLayout(ctx).also { layout ->
+                            videoPlayerInstance.attachVlcVideoLayout(layout)
+                        }
+                    },
+                    update = { layout ->
+                        videoPlayerInstance.attachVlcVideoLayout(layout)
+                    },
+                    onRelease = { layout ->
+                        videoPlayerInstance.detachVlcVideoLayout(layout)
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = videoZoomScale
+                            scaleY = videoZoomScale
+                            translationX = videoZoomOffsetX
+                            translationY = videoZoomOffsetY
+                        }
+                )
+            } else if (playerState.usePlatformPlayerFallback) {
                 AndroidView(
                     factory = { ctx ->
                         android.widget.VideoView(ctx).apply {
@@ -574,6 +600,10 @@ fun VideoPlayerScreen(
                         videoPlayerInstance.setDecoderMode(context, mode)
                         interactionCount++
                     },
+                    onSelectLibVlc = {
+                        videoPlayerInstance.promptOrSwitchToLibVlc(context)
+                        interactionCount++
+                    },
                     onRotateScreen = {
                         val act = context as? Activity
                         act?.let {
@@ -590,7 +620,7 @@ fun VideoPlayerScreen(
                         val videoActivity = context as? VideoPlayerActivity
                         if (videoActivity != null) {
                             videoActivity.enterPipMode()
-                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        } else {
                             try {
                                 val isPlayingNow = videoPlayerInstance.playerState.value.isPlaying
                                 val iconId = if (isPlayingNow) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
@@ -811,6 +841,12 @@ fun VideoPlayerScreen(
                     onChangeTextSize = { sizeSp ->
                         videoPlayerInstance.setSubtitleTextSize(sizeSp)
                     },
+                    onSelectAudioTrack = { track -> videoPlayerInstance.selectAudioTrack(track) },
+                    onSelectEmbeddedSubtitle = { track ->
+                        videoPlayerInstance.selectEmbeddedSubtitle(track)
+                        showSubtitleSheet = false
+                    },
+                    onChangeSubtitleDelay = { ms -> videoPlayerInstance.setSubtitleDelay(context, ms) },
                     onDismiss = { showSubtitleSheet = false }
                 )
             }
@@ -931,8 +967,26 @@ fun VideoPlayerScreen(
                 }
             }
 
+            if (playerState.showLibVlcDownloadDialog) {
+                LibVlcDownloadDialog(
+                    hwErrorSummary = playerState.libVlcHwErrorReason,
+                    secondaryFallbackLabel = if (playerState.decoderMode == VideoDecoderMode.HARDWARE) {
+                        "Try Built-in FFmpeg"
+                    } else null,
+                    onSecondaryFallback = {
+                        videoPlayerInstance.tryBuiltInFfmpegFallback(context)
+                    },
+                    onInstalledReady = {
+                        videoPlayerInstance.switchToLibVlc(context)
+                    },
+                    onDismiss = {
+                        videoPlayerInstance.dismissLibVlcPrompt()
+                    }
+                )
+            }
+
             // Codec / Playback Error Overlay (fixed button overflow with FlowRow & bounded scrollable diagnostics)
-            if (playerState.playbackErrorTitle != null && !playerState.isInPictureInPicture) {
+            if (playerState.playbackErrorTitle != null && !playerState.isInPictureInPicture && !playerState.showLibVlcDownloadDialog) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1028,6 +1082,24 @@ fun VideoPlayerScreen(
                                         maxLines = 1,
                                         softWrap = false
                                     )
+                                }
+                                if (!playerState.isUsingLibVlc) {
+                                    val vlcReady = VlcEngine.isInstalled(context)
+                                    OutlinedButton(
+                                        onClick = {
+                                            videoPlayerInstance.promptOrSwitchToLibVlc(
+                                                context = context,
+                                                hwReason = playerState.libVlcHwErrorReason
+                                                    ?: playerState.playbackErrorDetails
+                                            )
+                                        }
+                                    ) {
+                                        Text(
+                                            text = if (vlcReady) "Play with LibVLC" else "Download LibVLC…",
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                                 if (!playerState.usePlatformPlayerFallback) {
                                     OutlinedButton(
@@ -1209,6 +1281,7 @@ fun VideoControls(
     onSpeedChange: (Float) -> Unit,
     onToggleDecoderMode: () -> Unit = {},
     onSelectDecoderMode: (VideoDecoderMode) -> Unit = {},
+    onSelectLibVlc: () -> Unit = {},
     onRotateScreen: () -> Unit,
     onEnterPiP: () -> Unit,
     onPlaylistClick: () -> Unit,
@@ -1281,6 +1354,7 @@ fun VideoControls(
                 onSpeedChange = onSpeedChange,
                 onToggleDecoderMode = onToggleDecoderMode,
                 onSelectDecoderMode = onSelectDecoderMode,
+                onSelectLibVlc = onSelectLibVlc,
                 onSpeedMenuExpandedChanged = onSpeedMenuExpandedChanged,
                 onRotateScreen = onRotateScreen,
                 onEnterPiP = onEnterPiP,
@@ -1381,6 +1455,7 @@ fun TopBar(
     onSpeedChange: (Float) -> Unit,
     onToggleDecoderMode: () -> Unit = {},
     onSelectDecoderMode: (VideoDecoderMode) -> Unit = {},
+    onSelectLibVlc: () -> Unit = {},
     onSpeedMenuExpandedChanged: (Boolean) -> Unit = {},
     onRotateScreen: () -> Unit,
     onEnterPiP: () -> Unit,
@@ -1405,7 +1480,8 @@ fun TopBar(
         "${playerState.playbackSpeed}\u00d7"
     }
 
-    val hasActiveSub = playerState.subtitlesEnabled && playerState.selectedSubtitleUri != null
+    val hasActiveSub = playerState.subtitlesEnabled &&
+        (playerState.selectedSubtitleUri != null || playerState.embeddedSubtitleTracks.any { it.isSelected })
     val repeatIcon = if (playerState.repeatMode == Player.REPEAT_MODE_ONE) {
         Icons.Rounded.RepeatOne
     } else {
@@ -1419,15 +1495,17 @@ fun TopBar(
     val lockDesc = stringResource(R.string.lock_controls)
     val metadataDesc = stringResource(R.string.extended_metadata)
 
-    val decoderBadge = when (playerState.decoderMode) {
-        VideoDecoderMode.AUTO -> if (playerState.preferSoftwareDecoder) "AUTO•SW" else "AUTO"
-        VideoDecoderMode.SOFTWARE -> "SW"
-        VideoDecoderMode.HARDWARE -> "HW"
+    val decoderBadge = when {
+        playerState.isUsingLibVlc -> "VLC"
+        playerState.decoderMode == VideoDecoderMode.AUTO -> if (playerState.preferSoftwareDecoder) "AUTO•SW" else "AUTO"
+        playerState.decoderMode == VideoDecoderMode.SOFTWARE -> "SW"
+        else -> "HW"
     }
-    val decoderLabel = when (playerState.decoderMode) {
-        VideoDecoderMode.AUTO -> "Decoder: Auto (${if (playerState.preferSoftwareDecoder) "SW Fallback" else "HW Priority"})"
-        VideoDecoderMode.SOFTWARE -> "Decoder: Software (FFmpeg)"
-        VideoDecoderMode.HARDWARE -> "Decoder: Hardware (MediaCodec)"
+    val decoderLabel = when {
+        playerState.isUsingLibVlc -> "Decoder: LibVLC (Software)"
+        playerState.decoderMode == VideoDecoderMode.AUTO -> "Decoder: Auto (${if (playerState.preferSoftwareDecoder) "SW Fallback" else "HW Priority"})"
+        playerState.decoderMode == VideoDecoderMode.SOFTWARE -> "Decoder: Software (FFmpeg)"
+        else -> "Decoder: Hardware (MediaCodec)"
     }
     val decoderIcon = when (playerState.decoderMode) {
         VideoDecoderMode.AUTO -> Icons.Rounded.AutoMode
@@ -1453,7 +1531,7 @@ fun TopBar(
         add(
             VideoTopBarAction(
                 id = "subtitles",
-                label = "Subtitles & Captions",
+                label = "Audio & Subtitles",
                 badgeText = if (hasActiveSub) "ON" else if (playerState.availableSubtitles.isNotEmpty()) "${playerState.availableSubtitles.size}" else null,
                 icon = if (playerState.subtitlesEnabled) Icons.Rounded.Subtitles else Icons.Rounded.SubtitlesOff,
                 tint = if (hasActiveSub) colorScheme.primary else Color.White,
@@ -1488,19 +1566,17 @@ fun TopBar(
                 }
             )
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            add(
-                VideoTopBarAction(
-                    id = "pip",
-                    label = "Picture in Picture",
-                    icon = Icons.Default.PictureInPicture,
-                    onClick = {
-                        onEnterPiP()
-                        onUserInteraction()
-                    }
-                )
+        add(
+            VideoTopBarAction(
+                id = "pip",
+                label = "Picture in Picture",
+                icon = Icons.Default.PictureInPicture,
+                onClick = {
+                    onEnterPiP()
+                    onUserInteraction()
+                }
             )
-        }
+        )
         if (playerState.playlist.size > 1) {
             add(
                 VideoTopBarAction(
@@ -1718,6 +1794,7 @@ fun TopBar(
                         DecoderModeDropdownMenu(
                             expanded = decoderMenuExpanded,
                             currentMode = playerState.decoderMode,
+                            isUsingLibVlc = playerState.isUsingLibVlc,
                             onDismiss = {
                                 decoderMenuExpanded = false
                                 onSpeedMenuExpandedChanged(false)
@@ -1726,6 +1803,11 @@ fun TopBar(
                                 decoderMenuExpanded = false
                                 onSpeedMenuExpandedChanged(false)
                                 onSelectDecoderMode(selectedMode)
+                            },
+                            onSelectLibVlc = {
+                                decoderMenuExpanded = false
+                                onSpeedMenuExpandedChanged(false)
+                                onSelectLibVlc()
                             }
                         )
                     }
@@ -1826,6 +1908,7 @@ fun TopBar(
                         DecoderModeDropdownMenu(
                             expanded = decoderMenuExpanded,
                             currentMode = playerState.decoderMode,
+                            isUsingLibVlc = playerState.isUsingLibVlc,
                             onDismiss = {
                                 decoderMenuExpanded = false
                                 onSpeedMenuExpandedChanged(false)
@@ -1834,6 +1917,11 @@ fun TopBar(
                                 decoderMenuExpanded = false
                                 onSpeedMenuExpandedChanged(false)
                                 onSelectDecoderMode(selectedMode)
+                            },
+                            onSelectLibVlc = {
+                                decoderMenuExpanded = false
+                                onSpeedMenuExpandedChanged(false)
+                                onSelectLibVlc()
                             }
                         )
                     }
@@ -1847,9 +1935,13 @@ fun TopBar(
 private fun DecoderModeDropdownMenu(
     expanded: Boolean,
     currentMode: VideoDecoderMode,
+    isUsingLibVlc: Boolean = false,
     onDismiss: () -> Unit,
-    onModeSelected: (VideoDecoderMode) -> Unit
+    onModeSelected: (VideoDecoderMode) -> Unit,
+    onSelectLibVlc: () -> Unit = {}
 ) {
+    val ctx = LocalContext.current
+    val vlcInstalled = VlcEngine.isInstalled(ctx)
     val options = listOf(
         Triple(VideoDecoderMode.AUTO, "Auto (HW first, SW fallback)", Icons.Rounded.AutoMode),
         Triple(VideoDecoderMode.SOFTWARE, "Software (FFmpeg)", Icons.Rounded.Memory),
@@ -1860,7 +1952,7 @@ private fun DecoderModeDropdownMenu(
         onDismissRequest = onDismiss
     ) {
         options.forEach { (mode, label, icon) ->
-            val isSelected = currentMode == mode
+            val isSelected = !isUsingLibVlc && currentMode == mode
             DropdownMenuItem(
                 leadingIcon = {
                     Icon(
@@ -1890,6 +1982,35 @@ private fun DecoderModeDropdownMenu(
                 onClick = { onModeSelected(mode) }
             )
         }
+        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+        DropdownMenuItem(
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.Memory,
+                    contentDescription = null,
+                    tint = if (isUsingLibVlc) colorScheme.primary else colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            text = {
+                Text(
+                    text = if (vlcInstalled) "LibVLC (SW)" else "LibVLC (On-Demand…)",
+                    fontWeight = if (isUsingLibVlc) FontWeight.Bold else FontWeight.Normal,
+                    color = if (isUsingLibVlc) colorScheme.primary else colorScheme.onSurface
+                )
+            },
+            trailingIcon = if (isUsingLibVlc) {
+                {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        tint = colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            } else null,
+            onClick = onSelectLibVlc
+        )
     }
 }
 
@@ -2260,8 +2381,13 @@ fun VideoSubtitleSheet(
     onSelectSubtitle: (SubtitleItem?) -> Unit,
     onBrowseExternalSubtitle: () -> Unit,
     onChangeTextSize: (Float) -> Unit,
+    onSelectAudioTrack: (MediaTrackOption) -> Unit,
+    onSelectEmbeddedSubtitle: (MediaTrackOption) -> Unit,
+    onChangeSubtitleDelay: (Long) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val embeddedSelected = state.subtitlesEnabled && state.selectedSubtitleUri == null &&
+        state.embeddedSubtitleTracks.any { it.isSelected }
     val textSizes = listOf(
         "Small" to 16f,
         "Normal" to 20f,
@@ -2295,7 +2421,7 @@ fun VideoSubtitleSheet(
                     Spacer(modifier = Modifier.width(8.dp))
                     Column {
                         Text(
-                            text = "Subtitles & Captions",
+                            text = "Audio & Subtitles",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -2354,6 +2480,65 @@ fun VideoSubtitleSheet(
                 }
             }
 
+            if (state.subtitlesEnabled && state.selectedSubtitleUri != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                ) {
+                    val delay = state.subtitleDelayMs
+                    Text(
+                        text = "Subtitle Timing: " + when {
+                            delay == 0L -> "in sync"
+                            delay > 0 -> "%.1f s later".format(delay / 1000f)
+                            else -> "%.1f s earlier".format(-delay / 1000f)
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf("−1 s" to -1000L, "−0.1 s" to -100L, "+0.1 s" to 100L, "+1 s" to 1000L).forEach { (label, step) ->
+                            FilterChip(
+                                selected = false,
+                                onClick = { onChangeSubtitleDelay(delay + step) },
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                        if (delay != 0L) {
+                            FilterChip(
+                                selected = true,
+                                onClick = { onChangeSubtitleDelay(0L) },
+                                label = { Text("Reset", style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (state.audioTracks.size > 1) {
+                Text(
+                    text = "Audio Track",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 2.dp)
+                )
+                state.audioTracks.forEach { track ->
+                    TrackOptionRow(
+                        label = track.label,
+                        selected = track.isSelected,
+                        icon = Icons.Rounded.Audiotrack,
+                        onClick = { onSelectAudioTrack(track) }
+                    )
+                }
+                HorizontalDivider(color = colorScheme.onSurface.copy(alpha = 0.1f))
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2383,7 +2568,7 @@ fun VideoSubtitleSheet(
                     .padding(vertical = 4.dp)
             ) {
                 item {
-                    val isOff = !state.subtitlesEnabled || state.selectedSubtitleUri == null
+                    val isOff = !state.subtitlesEnabled || (state.selectedSubtitleUri == null && !embeddedSelected)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2418,6 +2603,15 @@ fun VideoSubtitleSheet(
                             )
                         }
                     }
+                }
+
+                itemsIndexed(state.embeddedSubtitleTracks) { _, track ->
+                    TrackOptionRow(
+                        label = "Embedded: ${track.label}",
+                        selected = embeddedSelected && track.isSelected,
+                        icon = Icons.Rounded.ClosedCaption,
+                        onClick = { onSelectEmbeddedSubtitle(track) }
+                    )
                 }
 
                 itemsIndexed(state.availableSubtitles) { _, subItem ->
@@ -2468,6 +2662,48 @@ fun VideoSubtitleSheet(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TrackOptionRow(
+    label: String,
+    selected: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .background(if (selected) colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (selected) colorScheme.primary else colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) colorScheme.primary else colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (selected) {
+            Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = null,
+                tint = colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

@@ -44,7 +44,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build pre-release APK
+    name: Build pre-release APKs
     runs-on: ubuntu-24.04
 
     steps:
@@ -62,8 +62,8 @@ jobs:
         uses: android-actions/setup-android@v4
         with:
           packages: >-
-            platforms;android-36
-            build-tools;36.0.0
+            platforms;android-37.1
+            build-tools;37.0.0
             ndk;28.2.13676358
 
       - name: Grant execute permission for Gradle wrapper
@@ -114,20 +114,18 @@ jobs:
               raise SystemExit("Could not find the expected buildTypes insertion point")
           path.write_text(source.replace(marker, pre_release, 1))
           PY
-          sed -i 's#android:authorities="com.techflyers.compose.file.explorer.provider"#android:authorities="${applicationId}.provider"#' app/src/main/AndroidManifest.xml
-          sed -i 's#"com.techflyers.compose.file.explorer.provider"#"${globalClass.packageName}.provider"#' app/src/main/java/com/techflyers/compose/file/explorer/screen/main/tab/files/holder/LocalFileHolder.kt
-          sed -i 's#"com.techflyers.compose.file.explorer.provider"#"${context.packageName}.provider"#g' app/src/main/java/com/techflyers/compose/file/explorer/screen/viewer/latex/LatexViewerActivity.kt
 
       # The preRelease build type is minified and uses release signing, while
       # its application ID suffix allows it to be installed beside production.
-      - name: Build pre-release APK
-        run: ./gradlew --no-daemon --stacktrace assemblePreRelease
+      - name: Build pre-release APKs
+        run: ./gradlew --no-daemon --stacktrace assemblePreRelease -Pabis=all
 
-      - name: Upload universal APK
+      # Same APK set as a tagged release: arm64-v8a, armeabi-v7a, x86_64 and universal.
+      - name: Upload pre-release APKs
         uses: actions/upload-artifact@v7
         with:
-          name: prism-universal-pre-release
-          path: app/build/outputs/apk/preRelease/app-universal-preRelease.apk
+          name: prism-pre-release-apks
+          path: app/build/outputs/apk/preRelease/app-*-preRelease.apk
           if-no-files-found: error
 
       - name: Clean up signing material

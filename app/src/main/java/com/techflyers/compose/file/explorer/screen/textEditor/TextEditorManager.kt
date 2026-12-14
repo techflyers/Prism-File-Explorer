@@ -16,18 +16,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import com.google.gson.Gson
-import com.google.gson.GsonBuilder
-import com.google.gson.reflect.TypeToken
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.App.Companion.logger
 import com.techflyers.compose.file.explorer.R
+import com.techflyers.compose.file.explorer.common.appJson
+import com.techflyers.compose.file.explorer.common.appJsonPretty
 import com.techflyers.compose.file.explorer.common.emptyString
 import com.techflyers.compose.file.explorer.common.isDarkTheme
 import com.techflyers.compose.file.explorer.common.isNot
 import com.techflyers.compose.file.explorer.common.whiteSpace
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
+import com.techflyers.compose.file.explorer.screen.textEditor.detection.CodeLanguageDetector
 import com.techflyers.compose.file.explorer.screen.textEditor.filetype.BuiltinFileType
+import com.techflyers.compose.file.explorer.screen.textEditor.filetype.FileType
 import com.techflyers.compose.file.explorer.screen.textEditor.filetype.FileTypeManager
 import com.techflyers.compose.file.explorer.screen.textEditor.holder.SymbolHolder
 import com.techflyers.compose.file.explorer.screen.textEditor.intelligent.AutoCloseTag
@@ -83,6 +84,11 @@ class TextEditorManager {
     var activitySubtitle by mutableStateOf(emptyString)
     var canFormatFile by mutableStateOf(false)
     var showJumpToPositionDialog by mutableStateOf(false)
+    var showLanguageSelectorDialog by mutableStateOf(false)
+    var showPrettyPrintUnlockDialog by mutableStateOf(false)
+    var activeLanguageType by mutableStateOf<FileType>(BuiltinFileType.TEXT)
+    var isAutoDetectedLanguage by mutableStateOf(false)
+    var languageBadgeText by mutableStateOf("Plain text")
     var canUndo by mutableStateOf(false)
     var canRedo by mutableStateOf(false)
     private var isReading by mutableStateOf(false)
@@ -111,15 +117,12 @@ class TextEditorManager {
     fun updateSymbols() {
         if (!customSymbolsFile.exists()) {
             customSymbolsFile.writeText(
-                GsonBuilder().setPrettyPrinting().create().toJson(defaultSymbolHolders)
+                appJsonPretty.encodeToString<List<SymbolHolder>>(defaultSymbolHolders)
             )
         }
 
         try {
-            customSymbolHolders = Gson().fromJson(
-                customSymbolsFile.readText(),
-                object : TypeToken<ArrayList<SymbolHolder>>() {}.type
-            )
+            customSymbolHolders = appJson.decodeFromString<ArrayList<SymbolHolder>>(customSymbolsFile.readText())
         } catch (e: Exception) {
             logger.logError(e)
             globalClass.showMsg(R.string.failed_to_load_symbols_file)
@@ -308,22 +311,68 @@ class TextEditorManager {
         resetColorScheme(codeEditor, false)
     }
 
-    private fun analyseFile() {
-        val fileType = FileTypeManager.fromFileName(activeFile.displayName)
-        activityTitle = activeFile.displayName
-        activitySubtitle = if (fileType != BuiltinFileType.UNKNOWN && fileType.textmateScope != null) {
+    private fun updateLanguageMetadata(fileType: FileType, autoDetected: Boolean, manual: Boolean = false) {
+        activeLanguageType = fileType
+        isAutoDetectedLanguage = autoDetected
+        languageBadgeText = when {
+            autoDetected -> "Auto: ${fileType.title}"
+            else -> fileType.title
+        }
+        val scope = fileType.textmateScope
+        canFormatFile = FileTypeManager.isFormattableScope(scope)
+        activitySubtitle = if (fileType != BuiltinFileType.UNKNOWN && scope != null) {
             "${fileType.title} • ${activeFile.basePath}"
         } else {
             activeFile.basePath
         }
+        getFileInstance()?.let { instance ->
+            instance.resolvedLanguage = fileType
+            if (manual) instance.manualLanguage = fileType
+        }
+    }
 
-        val scope = fileType.textmateScope
-        canFormatFile = scope in setOf("source.json", "text.xml", "source.java", "source.kotlin")
+    fun applyFileType(codeEditor: CodeEditor, fileType: FileType, autoDetected: Boolean = false, manual: Boolean = false) {
+        updateLanguageMetadata(fileType, autoDetected, manual)
+        setCodeEditorLanguage(codeEditor, fileType.textmateScope)
+    }
+
+    fun autoDetectLanguageForEditor(codeEditor: CodeEditor, notifyUser: Boolean = true) {
+        val text = codeEditor.text.toString()
+        scope.launch {
+            val detected = CodeLanguageDetector.detect(
+                fileName = activeFile.displayName,
+                content = text,
+                forceContentAnalysis = true,
+                useMagika = true
+            )
+            withContext(Dispatchers.Main) {
+                getFileInstance()?.manualLanguage = detected.fileType
+                applyFileType(codeEditor, detected.fileType, autoDetected = detected.isAutoDetected, manual = true)
+                if (notifyUser) {
+                    globalClass.showMsg("Detected: ${detected.fileType.title}")
+                }
+            }
+        }
+    }
+
+    private fun analyseFile() {
+        val existing = getFileInstance()
+        val fileType = existing?.manualLanguage
+            ?: existing?.resolvedLanguage
+            ?: FileTypeManager.fromFileName(activeFile.displayName)
+        activityTitle = activeFile.displayName
+        updateLanguageMetadata(
+            fileType = fileType,
+            autoDetected = existing?.manualLanguage == null && existing?.resolvedLanguage != null
+        )
     }
 
     private fun setLanguage(codeEditor: CodeEditor) {
-        val fileType = FileTypeManager.fromFileName(activeFile.displayName)
-        setCodeEditorLanguage(codeEditor, fileType.textmateScope)
+        val existing = getFileInstance()
+        val fileType = existing?.manualLanguage
+            ?: existing?.resolvedLanguage
+            ?: FileTypeManager.fromFileName(activeFile.displayName)
+        applyFileType(codeEditor, fileType, autoDetected = false)
     }
 
     fun switchActiveFileTo(
@@ -375,6 +424,14 @@ class TextEditorManager {
             }
 
             val fileInstance = getFileInstance(bringToTop = true)
+            val manualType = fileInstance?.manualLanguage
+            val detected = if (manualType == null && globalClass.preferencesManager.autoDetectCodeLanguage) {
+                CodeLanguageDetector.detect(
+                    fileName = activeFile.displayName,
+                    content = text,
+                    useMagika = true
+                )
+            } else null
 
             if (fileInstance isNot null) {
                 val isSourceChanged = fileInstance!!.lastModified isNot activeFile.lastModified
@@ -382,17 +439,30 @@ class TextEditorManager {
 
                 fileInstance.requireSave = isSourceChanged || isUnsaved
                 requireSaveCurrentFile = fileInstance.requireSave
+                if (detected != null) {
+                    fileInstance.resolvedLanguage = detected.fileType
+                }
 
                 withContext(Dispatchers.Main) {
+                    if (detected != null) {
+                        updateLanguageMetadata(detected.fileType, autoDetected = detected.isAutoDetected)
+                    }
                     onContentReady(fileInstance.content, text, isSourceChanged)
                 }
             } else {
                 val content = Content(text)
-                val newFileInstance =
-                    FileInstance(activeFile, content, activeFile.lastModified)
+                val newFileInstance = FileInstance(
+                    file = activeFile,
+                    content = content,
+                    lastModified = activeFile.lastModified,
+                    resolvedLanguage = detected?.fileType
+                )
                 fileInstanceList.add(0, newFileInstance)
 
                 withContext(Dispatchers.Main) {
+                    if (detected != null) {
+                        updateLanguageMetadata(detected.fileType, autoDetected = detected.isAutoDetected)
+                    }
                     onContentReady(content, text, false)
                 }
             }
@@ -422,7 +492,7 @@ class TextEditorManager {
         if (isVaultTemp) {
             fileInstanceList.removeAll { it.file.uniquePath == localFileHolder.uniquePath }
         }
-        globalClass.preferencesManager.readOnly = false
+        globalClass.preferencesManager.readOnly = globalClass.preferencesManager.openReadOnlyByDefault
         activeFile = getFileInstance(localFileHolder)?.file ?: localFileHolder
 
         val intent = Intent(context, TextEditorActivity::class.java).apply {
@@ -519,11 +589,13 @@ class TextEditorManager {
             subscribeAlways<SelectionChangeEvent> { selectionChangeListener(this) }
             subscribeAlways<PublishSearchResultEvent> { selectionChangeListener(this) }
             subscribeAlways<EditorKeyEvent> { event ->
-                BulletContinuation.handleKeyEvent(event, this, activeFile.extension)
+                val ext = activeLanguageType.extensions.firstOrNull() ?: activeFile.extension
+                BulletContinuation.handleKeyEvent(event, this, ext)
             }
             subscribeAlways<ContentChangeEvent> {
                 if (it.changedText.length == 1) {
-                    AutoCloseTag.handleInsertChar(it.changedText[0], this, activeFile.extension)
+                    val ext = activeLanguageType.extensions.firstOrNull() ?: activeFile.extension
+                    AutoCloseTag.handleInsertChar(it.changedText[0], this, ext)
                 }
                 getFileInstance()?.let { instance ->
                     if (!instance.requireSave && !isReading) {
@@ -559,6 +631,8 @@ class TextEditorManager {
         var content: Content,
         var lastModified: Long,
         var requireSave: Boolean = false,
-        val searcher: Searcher = Searcher()
+        val searcher: Searcher = Searcher(),
+        var manualLanguage: FileType? = null,
+        var resolvedLanguage: FileType? = null
     )
 }

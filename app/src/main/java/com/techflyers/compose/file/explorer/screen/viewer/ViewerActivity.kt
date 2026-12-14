@@ -60,6 +60,11 @@ abstract class ViewerActivity : BaseActivity() {
         checkPermissions()
     }
 
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("uid", uid)

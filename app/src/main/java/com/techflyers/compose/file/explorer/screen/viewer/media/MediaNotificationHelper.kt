@@ -13,7 +13,6 @@ import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.Uri
-import android.os.Build
 import androidx.core.content.ContextCompat
 import com.techflyers.compose.file.explorer.R
 
@@ -64,18 +63,16 @@ class MediaNotificationHelper(
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                context.getString(R.string.media_playback),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Media playback controls"
-                setShowBadge(false)
-            }
-            notificationManager.createNotificationChannel(channel)
+        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            context.getString(R.string.media_playback),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Media playback controls"
+            setShowBadge(false)
         }
+        notificationManager.createNotificationChannel(channel)
     }
 
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -169,12 +166,7 @@ class MediaNotificationHelper(
         session.setMetadata(metaBuilder.build())
 
         // 3. Build Notification
-        val notificationBuilder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(context, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(context)
-        }
+        val notificationBuilder = Notification.Builder(context, CHANNEL_ID)
 
         val contentIntent = Intent(context, targetActivityClass).apply {
             action = Intent.ACTION_VIEW
@@ -259,15 +251,18 @@ class MediaNotificationHelper(
             .setShowActionsInCompactView(*actionIndices.toIntArray())
         notificationBuilder.style = mediaStyle
 
+        val notification = notificationBuilder.build()
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         try {
-            notificationManager.notify(notificationId, notificationBuilder.build())
+            notificationManager.notify(notificationId, notification)
         } catch (_: SecurityException) {
             // POST_NOTIFICATIONS permission check
         }
+        if (isPlaying) MediaPlaybackService.start(context, notificationId, notification) else MediaPlaybackService.stop()
     }
 
     fun release() {
+        MediaPlaybackService.stop()
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         try {
             notificationManager.cancel(notificationId)

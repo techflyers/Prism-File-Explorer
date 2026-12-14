@@ -1,13 +1,24 @@
 <resources>
-    <string name="app_name">Prism File Explorer +</string>
-    <string name="title_activity_comic_viewer">Comic Viewer</string>
-    <string name="title_activity_epub_viewer">E-Book Reader</string>
-    <string name="title_activity_djvu_viewer">DjVu Viewer</string>
+    <string name="app_name">Prism +</string>
+    <string name="launcher_name_prism">Prism</string>
+    <string name="launcher_name_files">Files</string>
+    <string name="launcher_name_explorer">File Explorer</string>
+    <string name="launcher_name_full">Prism File Explorer</string>
+    <string name="title_activity_comic_viewer">Prism+ Comic Viewer</string>
+    <string name="title_activity_epub_viewer">Prism+ E-Book Reader</string>
+    <string name="title_activity_djvu_viewer">Prism+ DjVu Viewer</string>
+    <string name="title_activity_image_editor">Prism+ Image Editor</string>
+    <string name="title_activity_latex_viewer">Prism+ LaTeX Viewer</string>
+    <string name="title_activity_markdown_viewer">Prism+ Markdown Viewer</string>
+    <string name="title_activity_html_viewer">Prism+ HTML Viewer</string>
+    <string name="title_activity_document_viewer">Prism+ Document Viewer</string>
+    <string name="title_activity_archive_viewer">Prism+ Archive Viewer</string>
+    <string name="title_activity_3d_viewer">Prism+ 3D Viewer</string>
     <string name="root_dir">Root</string>
     <string name="internal_storage">Internal Storage</string>
     <string name="storage_permission_required">Storage access permission is required</string>
     <string name="title_activity_text_editor">TextEditorActivity</string>
-    <string name="main_activity_title">Prism File Explorer +</string>
+    <string name="main_activity_title">Prism +</string>
     <string name="jump_to_path">Jump to path</string>
     <string name="destination_path">Destination path</string>
     <string name="open">Open</string>
@@ -67,6 +78,19 @@
     <string name="recycle_bin_retention_desc">Files older than this retention period will be permanently deleted</string>
     <string name="recycle_bin_retention_days_format">%d days</string>
     <string name="empty_recycle_bin">Empty Recycle Bin</string>
+    <string name="export_to_markdown">Export to Markdown</string>
+    <string name="convert_to_markdown">Convert to Markdown</string>
+    <string name="export_to_markdown_desc">Headings, lists, paragraphs, code and tables are kept; images are left out. Scanned pages are read with text recognition.</string>
+    <string name="save_here">Save here</string>
+    <string name="choose_location">Choose location</string>
+    <string name="page_of">Page %1$d of %2$d</string>
+    <string name="markdown_saved">Saved %1$s</string>
+    <string name="markdown_export_locked">This PDF is password protected. Open it in the viewer, unlock it, and export from there.</string>
+    <string name="markdown_export_failed">Couldn\'t convert the PDF: %1$s</string>
+    <string name="dynamic_color">Dynamic color (Material You)</string>
+    <string name="dynamic_color_desc">Use your wallpaper colors. Off uses the Prism blue palette</string>
+    <string name="disable_recycle_bin">Disable Recycle Bin</string>
+    <string name="disable_recycle_bin_desc">Delete files permanently instead of moving them to the Recycle Bin, and hide it from the home screen</string>
     <string name="empty_recycle_bin_warning">Permanently delete all files currently in the Recycle Bin? This action cannot be undone.</string>
     <string name="recycle_bin_empty">Recycle Bin is empty</string>
     <string name="recycle_bin_already_empty">Recycle Bin is already empty</string>
@@ -143,9 +167,14 @@
     <string name="jump_to_position_label">Line:Column (e.g. 23:11)</string>
     <string name="go">Go</string>
     <string name="invalid_position">Invalid position</string>
-    <string name="format">Format</string>
+    <string name="format">Pretty print</string>
+    <string name="auto_detect_language">Auto-detect language</string>
+    <string name="select_language">Language…</string>
+    <string name="auto_detect_code_language">Auto-detect code language</string>
+    <string name="indent_size">Pretty print indent</string>
     <string name="word_wrap">Word wrap</string>
     <string name="read_only">Read only</string>
+    <string name="always_open_read_only">Always open read-only</string>
     <string name="lock_editor">Lock editor</string>
     <string name="unlock_editor">Unlock editor</string>
     <string name="jump_to_line">Jump to line</string>
@@ -211,10 +240,10 @@
     <string name="maximum_number_of_files_search_desc">Limit the number of results shown when search</string>
     <string name="files_list_column_count">Files list column count</string>
     <string name="choose_number_of_columns">Choose number of columns</string>
-    <string name="title_activity_pdf_viewer">PDF Viewer</string>
+    <string name="title_activity_pdf_viewer">Prism+ PDF Viewer</string>
     <string name="unknown">Unknown</string>
     <string name="page_count">Page Count</string>
-    <string name="title_activity_image_viewer">Image Viewer</string>
+    <string name="title_activity_image_viewer">Prism+ Image Viewer</string>
     <string name="title_activity_media_viewer">Media Viewer</string>
     <string name="invalid_media_file">Invalid media file</string>
     <string name="unknown_artist">Unknown Artist</string>
@@ -222,7 +251,7 @@
     <string name="show_hidden_files">Show hidden files</string>
     <string name="show_directory_type_filter_ribbon">Show directory type filters</string>
     <string name="show_directory_type_filter_ribbon_desc">Show optional Images, Videos, Audio, Docs and Archives filters in folders</string>
-    <string name="delete_confirmation_message">Do you really want to delete the selected files?</string>
+    <string name="delete_confirmation_message">Do you really want to delete the selected items?</string>
     <string name="task_subtitle">Content: %1$d</string>
     <string name="cursor_position">%1$d:%2$d</string>
     <string name="text_editor_search_result">"search result: "</string>
@@ -310,7 +339,7 @@
     <string name="file_operation">File Operation</string>
     <string name="appearance">Appearance</string>
     <string name="disable_pull_down_to_refresh">Disable pull down to refresh</string>
-    <string name="skip_home_when_tab_closed">Skip home screen when closing tabs</string>
+    <string name="skip_home_when_tab_closed">Skip Home tab on Back</string>
     <string name="file_list">File List</string>
     <string name="behavior">Behavior</string>
     <string name="unlimited">Unlimited</string>
@@ -340,7 +369,7 @@
     <string name="error">Error</string>
     <string name="go_back">Go Back</string>
     <string name="pdf_info">PDF Info</string>
-    <string name="text_viewer">Text Viewer</string>
+    <string name="text_viewer">Prism+ Text Viewer</string>
     <string name="edit_with">Edit with…</string>
     <string name="no_app_found_to_edit_this_image">No app found to edit this image</string>
     <string name="loading_image">Loading image…</string>
@@ -349,7 +378,7 @@
     <string name="retry">Retry</string>
     <string name="dimensions">Dimensions</string>
     <string name="no_information_available">No information available</string>
-    <string name="title_activity_audio_player">Audio Player</string>
+    <string name="title_activity_audio_player">Prism+ Audio Player</string>
     <string name="unknown_title">Unknown Title</string>
     <string name="unknown_album">Unknown Album</string>
     <string name="volume">Volume</string>
@@ -462,8 +491,11 @@
     <string name="expand">Expand</string>
     <string name="something_went_wrong">Something went wrong, check logs</string>
     <string name="line">Line %1$d</string>
+    <string name="show_all_matches">Show all %1$d matches</string>
+    <string name="showing_first_matches">Showing the first %1$d of %2$d matches</string>
+    <string name="show_less">Show less</string>
     <string name="file_too_large_to_edit">File too large, consider using a dedicated text editor instead.</string>
-    <string name="title_activity_video_player">Video Player</string>
+    <string name="title_activity_video_player">Prism+ Video Player</string>
     <string name="set_as_default_for_this_type">Set as default for this type</string>
     <string name="remove_default_opening_method">Remove default opening method</string>
     <string name="clear_default">Clear default</string>
@@ -609,7 +641,7 @@
     <string name="share_files_saved">Files saved successfully</string>
     <string name="share_failed_to_save">Failed to save files</string>
     <string name="share_no_files_found">No shareable files found</string>
-    <string name="share_to_prism">Prism File Explorer +</string>
+    <string name="share_to_prism">Save to Prism</string>
 
     <string name="hide_root_storage">Hide root storage</string>
     <string name="hide_root_storage_desc">Hide the root storage directory from the storage devices list</string>
@@ -844,7 +876,7 @@
     <string name="move_or_copy_message_single">Do you want to move or copy \"%1$s\" to %2$s?</string>
 
     <!-- Spreadsheet Viewer -->
-    <string name="title_activity_spreadsheet_viewer">Spreadsheet Viewer</string>
+    <string name="title_activity_spreadsheet_viewer">Prism+ Spreadsheet Viewer</string>
     <string name="sheet_edit">Edit</string>
     <string name="sheet_done">Done</string>
     <string name="sheet_save">Save</string>
@@ -887,4 +919,13 @@
     <string name="sheet_next">Next sheet</string>
     <string name="sheet_selection_copied">Copied to clipboard</string>
     <string name="sheet_more_colors">More colours…</string>
+    <string name="qs_tile_ftp">FTP server</string>
+    <string name="qs_tile_web_share">Web share</string>
+    <string name="auto_open_system_files_restricted">Auto-open System Files for restricted folders</string>
+    <string name="auto_open_system_files_restricted_desc">Automatically open the system Files app when opening Android/data or Android/obb without Shizuku</string>
+    <string name="auto_start_comparison">Auto-start directory comparison</string>
+    <string name="auto_start_comparison_desc">Start scanning and hashing immediately when opening directory comparison</string>
+    <string name="app_language">Language</string>
+    <string name="app_language_desc">Select the display language for Prism File Explorer</string>
+    <string name="language_system_default">System default</string>
 </resources>

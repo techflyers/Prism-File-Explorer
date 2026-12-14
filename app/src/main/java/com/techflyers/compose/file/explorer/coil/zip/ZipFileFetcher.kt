@@ -71,7 +71,9 @@ class ZipFileFetcher(
             "bmp" -> "image/bmp"
             "svg" -> "image/svg+xml"
             "tiff" -> "image/tiff"
-            "heic" -> "image/heic"
+            "heic", "heif" -> "image/heic"
+            "avif" -> "image/avif"
+            "jxl" -> "image/jxl"
             else -> null
         }
     }

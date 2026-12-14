@@ -48,6 +48,10 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.Content
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.RemoteFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.StorageDevice
+import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.UsbFileHolder
+import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.USB_OTG
+import com.techflyers.compose.file.explorer.usb.UsbOtgManager
+import com.techflyers.compose.file.explorer.usb.UsbPartitionVolume
 import com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider
 import com.techflyers.compose.file.explorer.screen.main.tab.files.service.remote.NetworkConnectionsService
 import com.techflyers.compose.file.explorer.screen.main.tab.files.service.remote.RemotePaths
@@ -365,11 +369,13 @@ class ShareReceiverActivity : BaseActivity() {
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            items(storageDevices) { device ->
+                            items(storageDevices.filter { it.pendingUsbDeviceKey == null }) { device ->
                                 val deviceHolder = device.contentHolder
                                 val isSelected = when {
                                     currentHolder is RemoteFileHolder && deviceHolder is RemoteFileHolder ->
                                         (currentHolder as RemoteFileHolder).connection.id == deviceHolder.connection.id
+                                    currentHolder is UsbFileHolder && deviceHolder is UsbFileHolder ->
+                                        (currentHolder as UsbFileHolder).volume.volumeId == deviceHolder.volume.volumeId
                                     currentHolder is LocalFileHolder && deviceHolder is LocalFileHolder ->
                                         currentHolder.uniquePath.startsWith(deviceHolder.uniquePath)
                                     else -> currentHolder.uniquePath == deviceHolder.uniquePath
@@ -382,6 +388,7 @@ class ShareReceiverActivity : BaseActivity() {
                                     leadingIcon = {
                                         Icon(
                                             imageVector = when {
+                                                device.type == USB_OTG -> Icons.Rounded.Usb
                                                 device.title.contains("SD", ignoreCase = true) -> Icons.Rounded.SdCard
                                                 deviceHolder is RemoteFileHolder -> Icons.Rounded.Cloud
                                                 else -> Icons.Rounded.Storage
@@ -563,7 +570,9 @@ class ShareReceiverActivity : BaseActivity() {
                             onClick = {
                                 isSaving = true
                                 val names = buildIncomingNames(fileNames, textFileName.value, sharedText)
-                                saveSharedContent(currentHolder, names)
+                                saveSharedContent(currentHolder, names) {
+                                    isSaving = false
+                                }
                             },
                             enabled = (sharedUris.isNotEmpty() || !sharedText.isNullOrEmpty()) && !isSaving,
                             colors = ButtonDefaults.buttonColors(
@@ -697,6 +706,14 @@ class ShareReceiverActivity : BaseActivity() {
                         val subPath = historyItem.path.removePrefix("remote://${conn.id}").ifEmpty { conn.rootPath }
                         RemoteFileHolder(conn, RemotePaths.normalize(subPath))
                     } else null
+                } else if (historyItem.path.startsWith("usb://")) {
+                    val rest = historyItem.path.removePrefix("usb://")
+                    val volId = rest.substringBefore('/')
+                    val usbPath = if (rest.contains('/')) "/${rest.substringAfter('/')}" else "/"
+                    val vol = UsbOtgManager.getVolume(volId)
+                    if (vol != null && vol.isMounted && (usbPath == "/" || vol.stat(usbPath)?.isDirectory == true)) {
+                        UsbFileHolder(vol, usbPath, cachedIsDir = true)
+                    } else null
                 } else {
                     val file = File(historyItem.path)
                     if (file.exists() && file.isDirectory) LocalFileHolder(file) else null
@@ -787,7 +804,7 @@ class ShareReceiverActivity : BaseActivity() {
         fileNames.values.toList()
     }
 
-    private fun saveSharedContent(destHolder: ContentHolder, names: List<String>) {
+    private fun saveSharedContent(destHolder: ContentHolder, names: List<String>, onFinished: () -> Unit = {}) {
         lifecycleScope.launch {
             val success = withContext(Dispatchers.IO) {
                 var allSuccess = true
@@ -899,6 +916,51 @@ class ShareReceiverActivity : BaseActivity() {
                             allSuccess = false
                         }
                     }
+                    is UsbFileHolder -> {
+                        val destVol = destHolder.volume
+                        if (destVol.isReadOnly || !destVol.isMounted) {
+                            allSuccess = false
+                        } else if (sharedUris.isNotEmpty()) {
+                            sharedUris.forEachIndexed { idx, uri ->
+                                try {
+                                    val customName = names.getOrNull(idx)?.trim()?.ifBlank { null }
+                                    val fallback = uri.getUriInfo(this@ShareReceiverActivity).name
+                                        ?: "shared_file_${System.currentTimeMillis()}"
+                                    val targetName = customName ?: fallback
+                                    val rawDest = if (destHolder.usbPath == "/") "/$targetName" else "${destHolder.usbPath}/$targetName"
+                                    val usbTarget = getUniqueUsbFile(destVol, rawDest)
+                                    contentResolver.openInputStream(uri)?.use { input ->
+                                        if (!destVol.writeFromStream(usbTarget, input, overwrite = true)) {
+                                            allSuccess = false
+                                        }
+                                    } ?: run { allSuccess = false }
+                                } catch (e: Exception) {
+                                    allSuccess = false
+                                    e.printStackTrace()
+                                }
+                            }
+                        } else if (!sharedText.isNullOrEmpty()) {
+                            try {
+                                val name = names.firstOrNull()?.trim()?.ifBlank { null }
+                                    ?: "shared_text_${System.currentTimeMillis()}.txt"
+                                val rawDest = if (destHolder.usbPath == "/") "/$name" else "${destHolder.usbPath}/$name"
+                                val usbTarget = getUniqueUsbFile(destVol, rawDest)
+                                sharedText!!.byteInputStream().use { input ->
+                                    if (!destVol.writeFromStream(usbTarget, input, overwrite = true)) {
+                                        allSuccess = false
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                allSuccess = false
+                                e.printStackTrace()
+                            }
+                        } else {
+                            allSuccess = false
+                        }
+                        if (allSuccess) {
+                            destVol.sync()
+                        }
+                    }
                     else -> {
                         allSuccess = false
                     }
@@ -915,6 +977,7 @@ class ShareReceiverActivity : BaseActivity() {
                 showMsg(getString(R.string.share_files_saved))
                 finish()
             } else {
+                onFinished()
                 showMsg(getString(R.string.share_failed_to_save))
             }
         }
@@ -965,6 +1028,22 @@ class ShareReceiverActivity : BaseActivity() {
         while (client.exists(candidate)) {
             count++
             candidate = RemotePaths.join(parent, "$baseName ($count)$extSuffix")
+        }
+        return candidate
+    }
+
+    private fun getUniqueUsbFile(vol: UsbPartitionVolume, usbPath: String): String {
+        if (!vol.exists(usbPath)) return usbPath
+        val parent = usbPath.substringBeforeLast('/', "").ifEmpty { "/" }
+        val name = usbPath.substringAfterLast('/')
+        val baseName = name.substringBeforeLast('.')
+        val extension = name.substringAfterLast('.', "")
+        val extSuffix = if (extension.isNotEmpty() && extension != name) ".$extension" else ""
+        var count = 1
+        var candidate = if (parent == "/") "/$baseName ($count)$extSuffix" else "$parent/$baseName ($count)$extSuffix"
+        while (vol.exists(candidate)) {
+            count++
+            candidate = if (parent == "/") "/$baseName ($count)$extSuffix" else "$parent/$baseName ($count)$extSuffix"
         }
         return candidate
     }

@@ -11,10 +11,11 @@ import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.ui.graphics.vector.ImageVector
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import com.techflyers.compose.file.explorer.R
+import com.techflyers.compose.file.explorer.common.appJson
+import kotlinx.serialization.Serializable
 
+@Serializable
 data class BottomBarActionConfig(
     val id: String,
     val isEnabled: Boolean = true
@@ -53,12 +54,9 @@ enum class BottomBarSelectionAction(
 }
 
 object BottomBarConfigUtils {
-    private val gson = Gson()
-    private val listType = object : TypeToken<List<BottomBarActionConfig>>() {}.type
-
     fun parseSelectionActions(json: String): List<BottomBarActionConfig> {
         return try {
-            val parsed: List<BottomBarActionConfig>? = gson.fromJson(json, listType)
+            val parsed: List<BottomBarActionConfig>? = appJson.decodeFromString(json)
             if (parsed.isNullOrEmpty()) {
                 BottomBarSelectionAction.defaultConfigs()
             } else {
@@ -72,6 +70,6 @@ object BottomBarConfigUtils {
     }
 
     fun serialize(configs: List<BottomBarActionConfig>): String {
-        return gson.toJson(configs)
+        return appJson.encodeToString(configs)
     }
 }

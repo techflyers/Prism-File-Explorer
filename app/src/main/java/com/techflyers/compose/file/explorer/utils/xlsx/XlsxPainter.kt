@@ -21,7 +21,7 @@ import com.techflyers.compose.file.explorer.utils.ExcelCellFormat
  * prefix sums, hidden lines at zero size. Built once per sheet version; everything that maps a touch
  * or a scroll offset to a cell goes through here.
  */
-class SheetLayout(val sheet: XlsxSheet, extraRows: Int = 40, extraCols: Int = 8) {
+class SheetLayout(val sheet: XlsxSheet, extraRows: Int = 40, extraCols: Int = 8, painter: XlsxPainter? = null) {
     val nRows: Int = maxOf(sheet.maxRow + 1 + extraRows, 60, sheet.frozenRows + 1).coerceAtMost(XlsxReader.MaxRows + extraRows)
     val nCols: Int = maxOf(sheet.maxCol + 1 + extraCols, 12, sheet.frozenCols + 1).coerceAtMost(XlsxReader.MaxColumns)
     val colX = FloatArray(nCols + 1)
@@ -29,9 +29,18 @@ class SheetLayout(val sheet: XlsxSheet, extraRows: Int = 40, extraCols: Int = 8)
     /** Rows the scrolling list shows (not frozen, not hidden), in order. */
     val scrollRows: IntArray
 
+    // no auto-fit on sheets with over 5000 rows, so opening stays fast; raise if big wrapped sheets look cramped.
+    private val fitRows = painter != null && sheet.rows.size <= 5000
+
     init {
         for (c in 0 until nCols) colX[c + 1] = colX[c] + colWidthPx(sheet.colWidthChars(c))
-        for (r in 0 until nRows) rowY[r + 1] = rowY[r] + sheet.rowHeightPt(r) * 4f / 3f
+        for (r in 0 until nRows) {
+            val saved = sheet.rowHeightPt(r) * 4f / 3f
+            val row = sheet.rows[r]
+            // Auto-height rows grow to fit wrapped text, as in Excel; the saved height was measured with other fonts.
+            val fit = if (fitRows && row != null && !row.customHeight && !row.hidden) painter!!.fitRowHeightPx(sheet, r, this) else 0f
+            rowY[r + 1] = rowY[r] + maxOf(saved, fit)
+        }
         scrollRows = (sheet.frozenRows until nRows).filter { !sheet.isRowHidden(it) }.toIntArray()
     }
 
@@ -107,6 +116,27 @@ class XlsxPainter(private val wb: XlsxWorkbook, val theme: PaintTheme) {
     private data class LayoutKey(val cell: CellData, val width: Int, val scale: Float, val wrap: Boolean)
 
     fun invalidate() { displayCache.clear(); layoutCache.clear() }
+
+    /** Height (Excel px) the wrapped and multi-line cells of row [r] need; merged cells don't count, as in Excel. */
+    fun fitRowHeightPx(sheet: XlsxSheet, r: Int, layout: SheetLayout): Float {
+        val row = sheet.rows[r] ?: return 0f
+        var need = 0f
+        for ((c, cell) in row.cells) {
+            if (c >= layout.nCols) break
+            val st = wb.styles.resolve(cell.style)
+            val text = display(cell)
+            if (text.isEmpty() || !(st.wrap || text.contains('\n'))) continue
+            if (sheet.merges.any { it.contains(r, c) }) continue
+            configurePaint(st, 1f, theme.ink)
+            val pad = 3f
+            val rich = wb.textOf(cell)?.takeIf { it.isRich }
+            // 6% slack: text that barely fits at 100% can wrap when zoomed, since glyph widths don't scale exactly.
+            val avail = if (st.wrap) ((layout.colW(c) - 2 * pad - st.indent * 9f) * 0.94f).toInt().coerceAtLeast(1) else 100_000
+            val h = staticLayout(cell, st, text, rich, avail, 1f, theme.ink, effectiveH(st, cell)).height + pad
+            if (h > need) need = h
+        }
+        return need
+    }
 
     fun display(cell: CellData): String {
         displayCache[cell]?.let { return it }

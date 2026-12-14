@@ -186,6 +186,27 @@
       box-shadow: 0 6px 18px rgba(59, 130, 246, 0.45);
     }
     .header-upload-btn svg { width: 15px; height: 15px; }
+    .header-secondary-btn {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 7px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      border-radius: 10px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.2s ease;
+      font-family: inherit;
+    }
+    .header-secondary-btn:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-hover);
+      transform: translateY(-1px);
+    }
+    .header-secondary-btn svg { width: 15px; height: 15px; }
 
     /* Main Container */
     .container {
@@ -1123,6 +1144,8 @@
       .modal-body { padding: 12px; }
       .modal-actions .btn span { display: none; }
       .header-actions .status-label { display: none; }
+      .header-secondary-btn span { display: none; }
+      .header-secondary-btn { padding: 7px 9px; }
     }
   </style>
 </head>
@@ -1215,6 +1238,9 @@
   <!-- Hidden File Input for Uploads -->
   <input type="file" id="fileInputElement" multiple style="display: none;" onchange="handleFileSelection(this)">
 
+  <!-- Hidden Folder Input for Folder Uploads -->
+  <input type="file" id="folderInputElement" webkitdirectory directory multiple style="display: none;" onchange="handleFolderSelection(this)">
+
   <!-- Hidden File Input for Loading Custom Local Subtitle File -->
   <input type="file" id="localSubFileInput" accept=".srt,.vtt,.ass,.ssa,.sub,.txt" style="display: none;" onchange="handleLocalSubtitleFile(this.files)">
 
@@ -1223,8 +1249,8 @@
     <div class="drag-icon-wrap">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
     </div>
-    <h2>Drop files here to upload</h2>
-    <p>Files will upload directly to this folder</p>
+    <h2>Drop files or folders here to upload</h2>
+    <p>Files and folders will upload directly to this directory</p>
   </div>
 
   <!-- Upload Progress Card Overlay -->
@@ -1896,14 +1922,51 @@
       }, 2500);
     }
 
-    // Upload trigger & file handling
+    // Download current folder as ZIP
+    function downloadCurrentFolder() {
+      const path = window.location.pathname || '/';
+      const url = path + '?download=1';
+      const rawName = path === '/' ? 'StorageRoot' : decodeURIComponent(path.replace(/\/+$/, '').split('/').pop() || 'Folder');
+      downloadFile(url, `${rawName}.zip`);
+    }
+
+    // Upload trigger & file/folder handling
     function triggerFileInput() {
       document.getElementById('fileInputElement').click();
+    }
+
+    function triggerFolderInput() {
+      document.getElementById('folderInputElement').click();
     }
 
     async function handleFileSelection(input) {
       const files = input.files;
       if (!files || files.length === 0) return;
+
+      const items = Array.from(files).map(file => ({
+        file,
+        relativePath: file.webkitRelativePath ? file.webkitRelativePath : ''
+      }));
+      await uploadBatch(items, []);
+      input.value = '';
+    }
+
+    async function handleFolderSelection(input) {
+      const files = input.files;
+      if (!files || files.length === 0) return;
+
+      const items = Array.from(files).map(file => ({
+        file,
+        relativePath: file.webkitRelativePath || file.name
+      }));
+      await uploadBatch(items, []);
+      input.value = '';
+    }
+
+    async function uploadBatch(fileItems, emptyFolders) {
+      const totalFiles = fileItems.length;
+      const totalFolders = emptyFolders.length;
+      if (totalFiles === 0 && totalFolders === 0) return;
 
       const overlay = document.getElementById('uploadOverlay');
       const title = document.getElementById('uploadTitle');
@@ -1911,35 +1974,77 @@
       const bar = document.getElementById('uploadBar');
 
       overlay.classList.add('active');
+      let failedCount = 0;
 
-      for (let i = 0; i < files.length; i++) {
-        const file = files[i];
-        title.textContent = `Uploading ${file.name} (${i + 1}/${files.length})...`;
+      for (let i = 0; i < totalFolders; i++) {
+        const folderPath = emptyFolders[i];
+        title.textContent = `Creating folder ${folderPath}...`;
+        percent.textContent = '';
+        bar.style.width = '100%';
+        try {
+          await createRemoteFolder(folderPath);
+        } catch (err) {
+          console.error(err);
+          failedCount++;
+        }
+      }
+
+      for (let i = 0; i < totalFiles; i++) {
+        const { file, relativePath } = fileItems[i];
+        const displayLabel = relativePath || file.name;
+        title.textContent = `Uploading ${displayLabel} (${i + 1}/${totalFiles})...`;
         percent.textContent = '0%';
         bar.style.width = '0%';
 
         try {
-          await uploadSingleFile(file, (p) => {
+          await uploadSingleFile(file, relativePath, (p) => {
             percent.textContent = `${p}%`;
             bar.style.width = `${p}%`;
           });
         } catch (err) {
           console.error(err);
-          showToast(`Failed uploading ${file.name}`);
+          failedCount++;
+          showToast(`Failed uploading ${displayLabel}`);
         }
       }
 
       overlay.classList.remove('active');
-      showToast("Upload completed successfully!");
+      if (failedCount === 0) {
+        showToast("Upload completed successfully!");
+      } else {
+        showToast(`Upload finished with ${failedCount} failure${failedCount === 1 ? '' : 's'}`);
+      }
       setTimeout(() => window.location.reload(), 700);
     }
 
-    function uploadSingleFile(file, onProgress) {
+    function createRemoteFolder(relativeFolderPath) {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', window.location.pathname, true);
+        xhr.setRequestHeader('X-Folder-Path', encodeURIComponent(window.location.pathname));
+        xhr.setRequestHeader('X-Mkdir-Path', encodeURIComponent(relativeFolderPath));
+
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve();
+          } else {
+            reject(new Error(xhr.responseText || 'Create folder failed'));
+          }
+        };
+        xhr.onerror = () => reject(new Error('Network error creating folder'));
+        xhr.send();
+      });
+    }
+
+    function uploadSingleFile(file, relativePath, onProgress) {
       return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', window.location.pathname, true);
         xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
         xhr.setRequestHeader('X-Folder-Path', encodeURIComponent(window.location.pathname));
+        if (relativePath) {
+          xhr.setRequestHeader('X-Relative-Path', encodeURIComponent(relativePath));
+        }
 
         xhr.upload.onprogress = (e) => {
           if (e.lengthComputable) {
@@ -1959,6 +2064,40 @@
         xhr.onerror = () => reject(new Error('Network error during upload'));
         xhr.send(file);
       });
+    }
+
+    function readAllDirectoryEntries(dirReader) {
+      return new Promise((resolve, reject) => {
+        const entries = [];
+        function readBatch() {
+          dirReader.readEntries(batch => {
+            if (batch.length === 0) {
+              resolve(entries);
+            } else {
+              entries.push(...batch);
+              readBatch();
+            }
+          }, reject);
+        }
+        readBatch();
+      });
+    }
+
+    async function collectEntryItems(entry, parentRelPath, fileItems, emptyFolders) {
+      const relPath = parentRelPath ? `${parentRelPath}/${entry.name}` : entry.name;
+      if (entry.isFile) {
+        const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+        fileItems.push({ file, relativePath: parentRelPath ? relPath : '' });
+      } else if (entry.isDirectory) {
+        const children = await readAllDirectoryEntries(entry.createReader());
+        if (children.length === 0) {
+          emptyFolders.push(relPath);
+        } else {
+          for (const child of children) {
+            await collectEntryItems(child, relPath, fileItems, emptyFolders);
+          }
+        }
+      }
     }
 
     // Fullscreen Drag & Drop
@@ -1984,16 +2123,39 @@
       e.preventDefault();
     });
 
-    window.addEventListener('drop', (e) => {
+    window.addEventListener('drop', async (e) => {
       e.preventDefault();
       dragCounter = 0;
       dragOverlay.classList.remove('active');
 
-      const files = e.dataTransfer.files;
+      const dataItems = e.dataTransfer && e.dataTransfer.items;
+      if (dataItems && dataItems.length > 0 && typeof dataItems[0].webkitGetAsEntry === 'function') {
+        const entries = [];
+        for (let i = 0; i < dataItems.length; i++) {
+          const entry = dataItems[i].webkitGetAsEntry();
+          if (entry) entries.push(entry);
+        }
+        if (entries.length > 0) {
+          const fileItems = [];
+          const emptyFolders = [];
+          for (const entry of entries) {
+            try {
+              await collectEntryItems(entry, '', fileItems, emptyFolders);
+            } catch (err) {
+              console.error('Error reading dropped entry:', err);
+            }
+          }
+          if (fileItems.length > 0 || emptyFolders.length > 0) {
+            await uploadBatch(fileItems, emptyFolders);
+            return;
+          }
+        }
+      }
+
+      const files = e.dataTransfer && e.dataTransfer.files;
       if (files && files.length > 0) {
-        const input = document.getElementById('fileInputElement');
-        input.files = files;
-        handleFileSelection(input);
+        const fileItems = Array.from(files).map(file => ({ file, relativePath: '' }));
+        await uploadBatch(fileItems, []);
       }
     });
 

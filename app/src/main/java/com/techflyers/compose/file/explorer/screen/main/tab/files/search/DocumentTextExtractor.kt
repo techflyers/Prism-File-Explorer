@@ -1,9 +1,10 @@
 package com.techflyers.compose.file.explorer.screen.main.tab.files.search
 
-import com.techflyers.compose.file.explorer.App.Companion.globalClass
+import com.artifex.mupdf.fitz.StructuredText
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType
 import com.techflyers.compose.file.explorer.screen.main.tab.files.search.ai.MlKitOcrEngine
-import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.techflyers.compose.file.explorer.screen.viewer.document.core.PlatformPdf
+import com.techflyers.compose.file.explorer.screen.viewer.pdf.core.MuPdfEngine
 import java.io.File
 import java.util.zip.ZipFile
 
@@ -79,10 +80,21 @@ object DocumentTextExtractor {
     }
 
     fun extractPdf(file: File): String {
+        PlatformPdf.text(file)?.let { return it }
         return try {
-            PDFBoxResourceLoader.init(globalClass)
-            com.tom_roush.pdfbox.pdmodel.PDDocument.load(file).use { doc ->
-                com.tom_roush.pdfbox.text.PDFTextStripper().getText(doc)
+            MuPdfEngine.useDocument(file) { doc ->
+                val count = doc.countPages()
+                (0 until count).joinToString("\u000C") { index ->
+                    val page = doc.loadPage(index)
+                    var stext: StructuredText? = null
+                    try {
+                        stext = page.toStructuredText()
+                        stext.asText().orEmpty()
+                    } finally {
+                        try { stext?.destroy() } catch (_: Throwable) {}
+                        try { page.destroy() } catch (_: Throwable) {}
+                    }
+                }
             }
         } catch (_: Exception) {
             ""

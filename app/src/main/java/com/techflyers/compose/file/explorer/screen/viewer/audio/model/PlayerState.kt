@@ -16,5 +16,10 @@ data class PlayerState(
     val sleepTimerRemainingMs: Long = 0L,
     val playbackErrorTitle: String? = null,
     val playbackErrorDetails: String? = null,
-    val codecDiagnosticLog: String? = null
+    val codecDiagnosticLog: String? = null,
+    val hwDecoderFailed: Boolean = false,
+    val isUsingLibVlc: Boolean = false,
+    val showLibVlcDownloadDialog: Boolean = false,
+    val libVlcHwErrorReason: String? = null,
+    val activeDecoderLabel: String = "Media3"
 )

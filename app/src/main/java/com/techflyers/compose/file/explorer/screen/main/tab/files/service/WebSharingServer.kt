@@ -13,6 +13,9 @@ import java.net.*
 import java.text.SimpleDateFormat
 import java.util.*
 import java.util.regex.Pattern
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.concurrent.thread
 
 object WebSharingServer {
@@ -27,9 +30,25 @@ object WebSharingServer {
     @Volatile
     private var rootDir = ""
 
+    /** Random key required on every request; a new one is made each time the server starts. */
+    @Volatile
+    private var accessKey = newAccessKey()
+    private const val KEY_COOKIE = "prism_k"
+
+    private fun newAccessKey(): String =
+        ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+
+    private fun isOfflineKeyDisabled(): Boolean =
+        runCatching {
+            com.techflyers.compose.file.explorer.App.globalClass.preferencesManager.disableKeyForOfflineWebSharing
+        }.getOrDefault(true)
+
+    private fun keyMatches(candidate: String?): Boolean =
+        candidate != null && java.security.MessageDigest.isEqual(candidate.toByteArray(), accessKey.toByteArray())
+
     private val videoExtensions = setOf("mp4", "mkv", "webm", "avi", "mov", "m4v", "3gp", "ts", "flv")
     private val audioExtensions = setOf("mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "wma")
-    private val imageExtensions = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "heic")
+    private val imageExtensions = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "heic", "heif", "avif", "jxl")
     private val subtitleExtensions = setOf("srt", "vtt", "ass", "ssa", "sub")
 
     fun start(context: Context, rootPath: String, onStatusChanged: () -> Unit) {
@@ -45,6 +64,7 @@ object WebSharingServer {
             return
         }
         localIpAddress = getLocalIpAddress()
+        accessKey = newAccessKey()
         isLocalActive = true
 
         thread(name = "WebSharingServer") {
@@ -135,7 +155,7 @@ object WebSharingServer {
                     val l = line ?: break
                     val matcher = pattern.matcher(l)
                     if (matcher.find()) {
-                        internetShareLink = "https://" + matcher.group(1)
+                        internetShareLink = "https://" + matcher.group(1) + "/?k=" + accessKey
                         onStatusChanged()
                         break
                     }
@@ -162,7 +182,11 @@ object WebSharingServer {
 
     fun isLocalActive(): Boolean = isLocalActive
     fun isInternetActive(): Boolean = isInternetActive
-    fun getLocalUrl(): String = "http://$localIpAddress:$PORT"
+    fun getLocalUrl(): String = if (isOfflineKeyDisabled()) {
+        "http://$localIpAddress:$PORT"
+    } else {
+        "http://$localIpAddress:$PORT/?k=$accessKey"
+    }
     fun getInternetUrl(): String = internetShareLink
 
     private fun getLocalIpAddress(): String {
@@ -214,13 +238,36 @@ object WebSharingServer {
 
             if (method == "OPTIONS") {
                 val pw = PrintWriter(output)
-                pw.print("HTTP/1.1 204 No Content\r\n")
-                pw.print("Access-Control-Allow-Origin: *\r\n")
-                pw.print("Access-Control-Allow-Methods: GET, POST, OPTIONS, HEAD\r\n")
-                pw.print("Access-Control-Allow-Headers: Range, Content-Type, X-File-Name, X-Folder-Path\r\n")
-                pw.print("Access-Control-Max-Age: 86400\r\n\r\n")
+                pw.print("HTTP/1.1 204 No Content\r\n\r\n")
                 pw.flush()
                 return
+            }
+
+            val hostHeader = headers["host"].orEmpty().lowercase()
+            val isTunnelHost = hostHeader.contains("localhost.run") || hostHeader.contains("lhr.life")
+            val hasForwardedHeaders = headers.containsKey("x-forwarded-for") || headers.containsKey("x-forwarded-host")
+            val isLocalRequest = !isInternetActive ||
+                    (!isTunnelHost && !hasForwardedHeaders && socket.inetAddress?.isLoopbackAddress != true)
+            val requiresKey = !isOfflineKeyDisabled() || !isLocalRequest
+
+            if (requiresKey) {
+                // The shared link carries ?k=<key>; trade it for a cookie so plain file links work afterwards.
+                if (keyMatches(queryParams["k"])) {
+                    val safeRedirectPath = "/" + rawPathPart.replace("\r", "").replace("\n", "").trimStart('/')
+                    val pw = PrintWriter(output)
+                    pw.print("HTTP/1.1 302 Found\r\n")
+                    pw.print("Set-Cookie: $KEY_COOKIE=$accessKey; Path=/; HttpOnly; SameSite=Lax\r\n")
+                    pw.print("Location: $safeRedirectPath\r\n")
+                    pw.print("Content-Length: 0\r\n\r\n")
+                    pw.flush()
+                    return
+                }
+                val cookieKey = headers["cookie"]?.split(';')?.map { it.trim() }
+                    ?.firstOrNull { it.startsWith("$KEY_COOKIE=") }?.substringAfter('=')
+                if (!keyMatches(cookieKey)) {
+                    sendErrorResponse(output, 401, "Unauthorized: open the full link shown in Prism")
+                    return
+                }
             }
 
             if (path.contains("..")) {
@@ -246,42 +293,111 @@ object WebSharingServer {
                 File(safeRootDir, cleanPath)
             }
 
-            if (!targetFile.canonicalPath.startsWith(safeRootDir.canonicalPath)) {
+            if (!isInsideRoot(safeRootDir, targetFile)) {
                 sendErrorResponse(output, 403, "Forbidden")
                 return
             }
 
             if (method == "POST") {
+                val uploadBaseDir = if (targetFile.isDirectory) targetFile else targetFile.parentFile ?: safeRootDir
+                val mkdirPathHeader = headers["x-mkdir-path"]
+                if (mkdirPathHeader != null) {
+                    val segments = sanitizeRelativeSegments(Uri.decode(mkdirPathHeader))
+                    if (segments == null) {
+                        sendErrorResponse(output, 400, "Invalid Folder Path")
+                        return
+                    }
+                    val targetDir = segments.fold(uploadBaseDir) { acc, seg -> File(acc, seg) }
+                    if (!isInsideRoot(safeRootDir, targetDir)) {
+                        sendErrorResponse(output, 403, "Forbidden")
+                        return
+                    }
+                    targetDir.mkdirs()
+                    if (!isInsideRoot(safeRootDir, targetDir)) {
+                        sendErrorResponse(output, 403, "Forbidden")
+                        return
+                    }
+                    sendStringResponse(output, 200, "OK", "Folder created", "text/plain; charset=utf-8")
+                    return
+                }
+
                 val fileNameHeader = headers["x-file-name"]
                 if (fileNameHeader != null) {
-                    val decodedFileName = File(Uri.decode(fileNameHeader)).name
+                    val rawRelativeHeader = headers["x-relative-path"]
+                    val targetUploadDir: File
+                    val decodedFileName: String
+                    if (!rawRelativeHeader.isNullOrBlank()) {
+                        val segments = sanitizeRelativeSegments(Uri.decode(rawRelativeHeader))
+                        if (segments == null) {
+                            sendErrorResponse(output, 400, "Invalid Relative Path")
+                            return
+                        }
+                        decodedFileName = File(segments.last()).name
+                        val subDirs = segments.dropLast(1)
+                        val nestedDir = subDirs.fold(uploadBaseDir) { acc, seg -> File(acc, seg) }
+                        if (!isInsideRoot(safeRootDir, nestedDir)) {
+                            sendErrorResponse(output, 403, "Forbidden")
+                            return
+                        }
+                        nestedDir.mkdirs()
+                        if (!isInsideRoot(safeRootDir, nestedDir)) {
+                            sendErrorResponse(output, 403, "Forbidden")
+                            return
+                        }
+                        targetUploadDir = nestedDir
+                    } else {
+                        decodedFileName = File(Uri.decode(fileNameHeader)).name
+                        targetUploadDir = uploadBaseDir
+                    }
+
                     if (decodedFileName.isBlank() || decodedFileName == "." || decodedFileName == "..") {
                         sendErrorResponse(output, 400, "Invalid File Name")
                         return
                     }
 
-                    val uploadDestination = if (targetFile.isDirectory) {
-                        File(targetFile, decodedFileName)
-                    } else {
-                        File(targetFile.parentFile ?: safeRootDir, decodedFileName)
+                    // Never overwrite: an existing name becomes "name (1).ext", "name (2).ext", ...
+                    var uploadDestination = File(targetUploadDir, decodedFileName)
+                    var copyNumber = 1
+                    while (uploadDestination.exists()) {
+                        val base = decodedFileName.substringBeforeLast('.')
+                        val ext = decodedFileName.substringAfterLast('.', "").let { if (it.isEmpty() || it == decodedFileName) "" else ".$it" }
+                        uploadDestination = File(targetUploadDir, "$base (${copyNumber++})$ext")
                     }
 
-                    if (!uploadDestination.canonicalPath.startsWith(safeRootDir.canonicalPath)) {
+                    if (!isInsideRoot(safeRootDir, uploadDestination)) {
                         sendErrorResponse(output, 403, "Forbidden")
                         return
                     }
 
-                    val contentLength = headers["content-length"]?.toLongOrNull() ?: 0L
-                    uploadDestination.outputStream().use { fos ->
-                        val buffer = ByteArray(64 * 1024)
-                        var totalRead = 0L
-                        while (totalRead < contentLength) {
-                            val toRead = minOf(buffer.size.toLong(), contentLength - totalRead).toInt()
-                            val read = input.read(buffer, 0, toRead)
-                            if (read == -1) break
-                            fos.write(buffer, 0, read)
-                            totalRead += read
+                    val contentLength = headers["content-length"]?.toLongOrNull()
+                    if (contentLength == null) {
+                        sendErrorResponse(output, 411, "Length Required")
+                        return
+                    }
+                    if (contentLength < 0) {
+                        sendErrorResponse(output, 400, "Invalid Content-Length")
+                        return
+                    }
+                    var totalRead = 0L
+                    try {
+                        uploadDestination.outputStream().use { fos ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (totalRead < contentLength) {
+                                val toRead = minOf(buffer.size.toLong(), contentLength - totalRead).toInt()
+                                val read = input.read(buffer, 0, toRead)
+                                if (read == -1) break
+                                fos.write(buffer, 0, read)
+                                totalRead += read
+                            }
                         }
+                        if (totalRead < contentLength) {
+                            runCatching { uploadDestination.delete() }
+                            sendErrorResponse(output, 400, "Incomplete Upload")
+                            return
+                        }
+                    } catch (e: Exception) {
+                        runCatching { uploadDestination.delete() }
+                        throw e
                     }
 
                     sendStringResponse(output, 200, "OK", "Upload successful", "text/plain; charset=utf-8")
@@ -297,7 +413,11 @@ object WebSharingServer {
             }
 
             if (targetFile.isDirectory) {
-                serveDirectoryListing(context, output, if (cleanPath.isEmpty()) "/" else "/$cleanPath", targetFile)
+                if (queryParams["download"] == "1") {
+                    serveDirectoryAsZip(output, safeRootDir, targetFile)
+                } else {
+                    serveDirectoryListing(context, output, if (cleanPath.isEmpty()) "/" else "/$cleanPath", targetFile)
+                }
             } else if (queryParams["format"] == "vtt" && targetFile.extension.lowercase() in subtitleExtensions) {
                 serveSubtitleAsWebVtt(output, targetFile)
             } else {
@@ -314,6 +434,26 @@ object WebSharingServer {
         } finally {
             try { socket.close() } catch (_: Exception) {}
         }
+    }
+
+    private fun isInsideRoot(root: File, candidate: File): Boolean {
+        val rootCanon = root.canonicalPath
+        val candCanon = candidate.canonicalPath
+        return candCanon == rootCanon ||
+                (rootCanon == File.separator && candCanon.startsWith(File.separator)) ||
+                candCanon.startsWith(rootCanon + File.separator)
+    }
+
+    private fun sanitizeRelativeSegments(rawRelativePath: String): List<String>? {
+        val normalized = rawRelativePath.replace('\\', '/').trim('/')
+        if (normalized.isEmpty()) return null
+        val segments = normalized.split('/')
+        for (seg in segments) {
+            if (seg.isEmpty() || seg == "." || seg == ".." || seg.contains('\u0000')) {
+                return null
+            }
+        }
+        return segments
     }
 
     private fun parseQueryParams(query: String): Map<String, String> {
@@ -411,12 +551,29 @@ object WebSharingServer {
         return "$h:$min:$sec.$frac"
     }
 
+    private fun escapeHtml(s: String): String =
+        s.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&#39;")
+
+    private fun escapeJsSingleQuotedAttr(s: String): String =
+        escapeHtml(
+            s.replace("\\", "\\\\")
+                .replace("'", "\\'")
+                .replace("\r", "")
+                .replace("\n", "")
+        )
+
     private fun readHttpHeaders(input: InputStream): ByteArray? {
+        val maxHeaderBytes = 64 * 1024
         val buffer = ByteArrayOutputStream()
         var prev3 = 0; var prev2 = 0; var prev1 = 0
         while (true) {
             val b = input.read()
             if (b == -1) return if (buffer.size() > 0) buffer.toByteArray() else null
+            if (buffer.size() >= maxHeaderBytes) return null
             buffer.write(b)
             if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) {
                 val full = buffer.toByteArray()
@@ -465,15 +622,18 @@ object WebSharingServer {
         val downloadSvg = """<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>"""
 
         val rootFolderName = File(rootDir).name.ifEmpty { "Storage Root" }
-        val title = if (currentPath == "/" || currentPath.isEmpty()) rootFolderName else currentPath.trimEnd('/').substringAfterLast('/')
+        val escapedRootFolderName = escapeHtml(rootFolderName)
+        val title = escapeHtml(
+            if (currentPath == "/" || currentPath.isEmpty()) rootFolderName else currentPath.trimEnd('/').substringAfterLast('/')
+        )
 
         val parts = currentPath.split("/").filter { it.isNotEmpty() }
-        var breadcrumbsHtml = """<a class="breadcrumb-item breadcrumb-root" href="/"><span class="home-icon">🏠</span> $rootFolderName</a>"""
+        var breadcrumbsHtml = """<a class="breadcrumb-item breadcrumb-root" href="/"><span class="home-icon">🏠</span> $escapedRootFolderName</a>"""
         var pathAccumulator = ""
         for (part in parts) {
             pathAccumulator += "/$part"
             val encodedAcc = encodeUrlPath(pathAccumulator)
-            val escapedPart = part.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+            val escapedPart = escapeHtml(part)
             breadcrumbsHtml += """ <span class="breadcrumb-sep">/</span> <a class="breadcrumb-item" href="$encodedAcc">$escapedPart</a>"""
         }
 
@@ -502,7 +662,7 @@ object WebSharingServer {
             val isDir = file.isDirectory
             val rawRelativeUrl = if (currentPath == "/" || currentPath.isEmpty()) "/$name" else "$currentPath/$name"
             val relativeUrl = encodeUrlPath(rawRelativeUrl)
-            val escapedName = name.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+            val escapedName = escapeHtml(name)
 
             var sizeStr = "-"
             var dateStr = "-"
@@ -551,8 +711,8 @@ object WebSharingServer {
                         if (matchingSub != null) {
                             val subRel = encodeUrlPath(if (currentPath == "/" || currentPath.isEmpty()) "/${matchingSub.name}" else "$currentPath/${matchingSub.name}")
                             matchedSubtitleVttUrl = "$subRel?format=vtt"
-                            matchedSubtitleName = matchingSub.name.replace("\"", "&quot;")
-                            matchedSubBadge = """<span class="cc-badge" title="Subtitle auto-detected: ${matchingSub.name.replace("\"", "&quot;")}">CC</span>"""
+                            matchedSubtitleName = escapeHtml(matchingSub.name)
+                            matchedSubBadge = """<span class="cc-badge" title="Subtitle auto-detected: $matchedSubtitleName">CC</span>"""
                         }
                     }
                     ext in audioExtensions -> {
@@ -600,6 +760,7 @@ object WebSharingServer {
             }
 
             if (isDir) {
+                val zipDownloadName = escapeJsSingleQuotedAttr("$name.zip")
                 listHtml += """
                     <div class="explorer-item folder-item" data-name="$escapedName" data-type="directory" data-category="folder" data-size-bytes="0" data-mtime="${file.lastModified()}" data-url="$relativeUrl" onclick="handleItemClick(this)">
                       <div class="item-icon-wrapper dir-icon">$svgIcon</div>
@@ -607,9 +768,15 @@ object WebSharingServer {
                         <div class="item-name" title="$escapedName">$escapedName</div>
                         <div class="item-meta">Folder</div>
                       </div>
+                      <div class="item-actions">
+                        <button class="action-btn download-btn" onclick="downloadFile('$relativeUrl?download=1', '$zipDownloadName', event)" title="Download Folder as ZIP">
+                          $downloadSvg
+                        </button>
+                      </div>
                     </div>
                 """.trimIndent()
             } else {
+                val jsDownloadName = escapeJsSingleQuotedAttr(name)
                 listHtml += """
                     <div class="explorer-item file-item" data-name="$escapedName" data-type="file" data-category="$category" data-size-bytes="${file.length()}" data-mtime="${file.lastModified()}" data-url="$relativeUrl" data-size="$sizeStr" data-modified="$dateStr" data-mime="$mimeType" data-sub-url="$matchedSubtitleVttUrl" data-sub-name="$matchedSubtitleName" onclick="handleItemClick(this)">
                       <div class="item-icon-wrapper $iconClass">$svgIcon</div>
@@ -622,7 +789,7 @@ object WebSharingServer {
                         </div>
                       </div>
                       <div class="item-actions">
-                        <button class="action-btn download-btn" onclick="downloadFile('$relativeUrl?download=1', '${name.replace("\\", "\\\\").replace("'", "\\'")}', event)" title="Download File">
+                        <button class="action-btn download-btn" onclick="downloadFile('$relativeUrl?download=1', '$jsDownloadName', event)" title="Download File">
                           $downloadSvg
                         </button>
                       </div>
@@ -631,18 +798,27 @@ object WebSharingServer {
             }
         }
 
+        val safeSubtitlesJson = folderSubtitlesJson.toString().replace("</", "<\\/")
         val badgeHtml = """
             <div class="header-actions">
               <div class="status-pill ${if (isInternetActive) "cloud" else "local"}" title="${if (isInternetActive) "Secure Internet Share (Active)" else "Local High-Speed Wi-Fi Share (Active)"}">
                 <span class="status-indicator ${if (isInternetActive) "cloud" else "local"}"></span>
                 <span class="status-label">${if (isInternetActive) "Internet Share" else "Local Wi-Fi"}</span>
               </div>
+              <button class="header-secondary-btn" onclick="downloadCurrentFolder()" title="Download Current Folder as ZIP">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                <span>Download ZIP</span>
+              </button>
+              <button class="header-secondary-btn" onclick="triggerFolderInput()" title="Upload a Folder to this Directory">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path><polyline points="15 13 12 10 9 13"></polyline><line x1="12" y1="10" x2="12" y2="17"></line></svg>
+                <span>Upload Folder</span>
+              </button>
               <button class="header-upload-btn" onclick="triggerFileInput()" title="Upload Files to this Folder">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
                 <span>Upload</span>
               </button>
             </div>
-            <script>window.FOLDER_SUBTITLES = ${folderSubtitlesJson.toString()};</script>
+            <script>window.FOLDER_SUBTITLES = $safeSubtitlesJson;</script>
         """.trimIndent()
 
         val template = context.assets.open("web_share_portal.html").bufferedReader().use { it.readText() }
@@ -653,6 +829,113 @@ object WebSharingServer {
             .replace("${'$'}listHtml", listHtml)
 
         sendStringResponse(output, 200, "OK", outputHtml, "text/html; charset=utf-8")
+    }
+
+    /**
+     * Streams [directory] as a ZIP archive over HTTP/1.1 chunked transfer encoding
+     * without buffering the entire archive in memory or on disk.
+     */
+    private fun serveDirectoryAsZip(output: OutputStream, safeRootDir: File, directory: File) {
+        val baseName = directory.name.ifEmpty { File(rootDir).name.ifEmpty { "StorageRoot" } }
+        val zipFileName = "$baseName.zip"
+        val encodedFilename = Uri.encode(zipFileName)
+
+        val headers = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: application/zip\r\n")
+            append("Transfer-Encoding: chunked\r\n")
+            append("Connection: close\r\n")
+            append("Content-Disposition: attachment; filename=\"$encodedFilename\"; filename*=UTF-8''$encodedFilename\r\n\r\n")
+        }
+        output.write(headers.toByteArray(Charsets.US_ASCII))
+        output.flush()
+
+        val chunkedOut = ChunkedOutputStream(output)
+        val bufferedOut = BufferedOutputStream(chunkedOut, 64 * 1024)
+        val visitedDirs = HashSet<String>()
+
+        ZipOutputStream(bufferedOut).use { zos ->
+            zos.setLevel(Deflater.BEST_SPEED)
+            addDirectoryToZip(zos, safeRootDir, directory, "", visitedDirs)
+            zos.finish()
+            zos.flush()
+        }
+        chunkedOut.finish()
+    }
+
+    private fun addDirectoryToZip(
+        zos: ZipOutputStream,
+        safeRootDir: File,
+        dir: File,
+        prefix: String,
+        visitedDirs: MutableSet<String>
+    ) {
+        val canonical = runCatching { dir.canonicalPath }.getOrNull() ?: return
+        if (!isInsideRoot(safeRootDir, dir) || !visitedDirs.add(canonical)) return
+
+        val children = dir.listFiles()?.sortedWith(
+            compareBy<File>({ !it.isDirectory }, { it.name.lowercase() })
+        ).orEmpty()
+
+        for (child in children) {
+            if (child.name.startsWith(".")) continue
+            if (!isInsideRoot(safeRootDir, child)) continue
+            val entryPath = if (prefix.isEmpty()) child.name else "$prefix/${child.name}"
+            if (child.isDirectory) {
+                val entry = ZipEntry("$entryPath/").apply { time = child.lastModified() }
+                zos.putNextEntry(entry)
+                zos.closeEntry()
+                addDirectoryToZip(zos, safeRootDir, child, entryPath, visitedDirs)
+            } else if (child.isFile && child.canRead()) {
+                val entry = ZipEntry(entryPath).apply {
+                    time = child.lastModified()
+                    size = child.length()
+                }
+                zos.putNextEntry(entry)
+                runCatching {
+                    child.inputStream().use { input ->
+                        input.copyTo(zos, 64 * 1024)
+                    }
+                }
+                zos.closeEntry()
+            }
+        }
+    }
+
+    private class ChunkedOutputStream(private val target: OutputStream) : OutputStream() {
+        private var finished = false
+
+        override fun write(b: Int) {
+            write(byteArrayOf(b.toByte()), 0, 1)
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (finished || len <= 0) return
+            val header = "${len.toString(16)}\r\n".toByteArray(Charsets.US_ASCII)
+            target.write(header)
+            target.write(b, off, len)
+            target.write(CRLF)
+        }
+
+        override fun flush() {
+            if (!finished) target.flush()
+        }
+
+        fun finish() {
+            if (finished) return
+            finished = true
+            target.write(FINAL_CHUNK)
+            target.flush()
+        }
+
+        override fun close() {
+            finish()
+        }
+
+        companion object {
+            private val CRLF = "\r\n".toByteArray(Charsets.US_ASCII)
+            private val FINAL_CHUNK = "0\r\n\r\n".toByteArray(Charsets.US_ASCII)
+        }
     }
 
     private fun serveFileStreaming(
@@ -711,7 +994,6 @@ object WebSharingServer {
             val pw = PrintWriter(output)
             pw.print("HTTP/1.1 206 Partial Content\r\n")
             pw.print("Accept-Ranges: bytes\r\n")
-            pw.print("Access-Control-Allow-Origin: *\r\n")
             pw.print("Content-Type: $contentType\r\n")
             pw.print("Content-Length: $contentLength\r\n")
             pw.print("Content-Range: bytes $start-$end/$fileSize\r\n")
@@ -739,7 +1021,6 @@ object WebSharingServer {
             val pw = PrintWriter(output)
             pw.print("HTTP/1.1 200 OK\r\n")
             pw.print("Accept-Ranges: bytes\r\n")
-            pw.print("Access-Control-Allow-Origin: *\r\n")
             pw.print("Content-Type: $contentType\r\n")
             pw.print("Content-Length: $fileSize\r\n")
             pw.print("Content-Disposition: $dispositionType; filename=\"$encodedFilename\"; filename*=UTF-8''$encodedFilename\r\n\r\n")
@@ -756,7 +1037,6 @@ object WebSharingServer {
         val bytes = data.toByteArray(Charsets.UTF_8)
         val pw = PrintWriter(output)
         pw.print("HTTP/1.1 $code $status\r\n")
-        pw.print("Access-Control-Allow-Origin: *\r\n")
         pw.print("Content-Type: $contentType\r\n")
         pw.print("Content-Length: ${bytes.size}\r\n\r\n")
         pw.flush()

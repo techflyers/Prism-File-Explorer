@@ -41,12 +41,14 @@ object OfficeEngineClient {
         timeoutMs: Long = DEFAULT_TIMEOUT_MS
     ): Result = runInterruptible(Dispatchers.IO) { convertBlocking(context, source, fileName, password, timeoutMs) }
 
+    /** Returns the converted file in [Result.pdf]; with [format] "xlsx" that file is a spreadsheet, not a PDF. */
     fun convertBlocking(
         context: Context,
         source: Uri,
         fileName: String,
         password: String? = null,
-        timeoutMs: Long = DEFAULT_TIMEOUT_MS
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        format: String = "pdf"
     ): Result {
         if (Looper.myLooper() == Looper.getMainLooper()) return Result(null, "Called on the main thread")
         val app = context.applicationContext
@@ -70,16 +72,16 @@ object OfficeEngineClient {
                     }
                 }
             } ?: return Result(null, "Cannot open file")
-            digest.update("$ext|${OfficeEngineStore.installedVersion(app)}|fonts2".toByteArray())
+            digest.update("$ext|$format|${OfficeEngineStore.installedVersion(app)}|fonts2".toByteArray())
             val key = digest.digest().joinToString("") { "%02x".format(it) }.take(40)
-            val cached = File(cacheDir, "$key.pdf")
+            val cached = File(cacheDir, "$key.$format")
             if (password == null && cached.isFile && cached.length() > 0) {
                 cached.setLastModified(System.currentTimeMillis())
                 return Result(cached)
             }
-            val output = if (password == null) cached else File(cacheDir, "pw-${System.nanoTime()}.pdf")
+            val output = if (password == null) cached else File(cacheDir, "pw-${System.nanoTime()}.$format")
             val partial = File(cacheDir, "${output.name}.part")
-            val result = synchronized(lock) { runInService(app, input, partial, password, timeoutMs) }
+            val result = synchronized(lock) { runInService(app, input, partial, password, timeoutMs, format) }
             if (result.pdf == null) {
                 partial.delete()
                 return result
@@ -98,7 +100,7 @@ object OfficeEngineClient {
         }
     }
 
-    private fun runInService(app: Context, input: File, output: File, password: String?, timeoutMs: Long): Result {
+    private fun runInService(app: Context, input: File, output: File, password: String?, timeoutMs: Long, format: String): Result {
         val connected = CountDownLatch(1)
         val done = CountDownLatch(1)
         val service = AtomicReference<Messenger?>()
@@ -144,6 +146,7 @@ object OfficeEngineClient {
                     putString(OfficeEngineService.KEY_INPUT, input.absolutePath)
                     putString(OfficeEngineService.KEY_OUTPUT, output.absolutePath)
                     password?.let { putString(OfficeEngineService.KEY_PASSWORD, it) }
+                    putString(OfficeEngineService.KEY_FORMAT, format)
                 }
                 this.replyTo = replyTo
             })
@@ -182,7 +185,7 @@ object OfficeEngineClient {
     }
 
     private fun trimCache(dir: File) {
-        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".pdf") }?.sortedByDescending { it.lastModified() } ?: return
+        val files = dir.listFiles { f -> f.isFile && !f.name.endsWith(".part") }?.sortedByDescending { it.lastModified() } ?: return
         var total = 0L
         files.forEachIndexed { index, file ->
             total += file.length()

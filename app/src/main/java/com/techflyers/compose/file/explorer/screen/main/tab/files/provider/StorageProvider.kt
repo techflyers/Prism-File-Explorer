@@ -19,6 +19,7 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFi
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.RemoteFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.RootFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.StorageDevice
+import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.UsbFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.VirtualFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileSortingPrefs
@@ -30,8 +31,10 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDe
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.INTERNAL_STORAGE
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.REMOTE_STORAGE
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.ROOT
+import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.USB_OTG
 import com.techflyers.compose.file.explorer.screen.main.tab.files.service.remote.NetworkConnectionsService
 import com.techflyers.compose.file.explorer.screen.main.tab.home.holder.RecentFile
+import com.techflyers.compose.file.explorer.usb.UsbOtgManager
 import java.io.File
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -43,6 +46,9 @@ object StorageProvider {
 
         storageDevices.add(getPrimaryInternalStorage(context))
 
+        UsbOtgManager.scanAndMountIfNeeded(context)
+
+        val storageManager = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
         val externalStoragePairs = getExternalStorageDirectories(context)
 
         for ((label, externalDir) in externalStoragePairs) {
@@ -56,18 +62,57 @@ object StorageProvider {
                 val availableSize = statFs.availableBytes
                 val usedSize = totalSize - availableSize
                 val storageLabel = label.ifEmpty { "${externalDir.name}" }
+                val sv = runCatching { storageManager?.getStorageVolume(externalDir) }.getOrNull()
+                val isUsb = sv != null && UsbOtgManager.isOsVolumeUsb(context, sv, externalDir)
 
                 storageDevices.add(
                     StorageDevice(
-                        LocalFileHolder(externalDir),
-                        storageLabel,
-                        totalSize,
-                        usedSize,
-                        EXTERNAL_STORAGE
+                        contentHolder = LocalFileHolder(externalDir),
+                        title = storageLabel,
+                        totalSize = totalSize,
+                        usedSize = usedSize,
+                        type = if (isUsb) USB_OTG else EXTERNAL_STORAGE,
+                        subtitle = if (isUsb) "USB OTG" else null
                     )
                 )
             } catch (_: Exception) {
             }
+        }
+
+        // Userspace-mounted USB OTG volumes (NTFS, exFAT, FAT32)
+        for (usbVol in UsbOtgManager.getMountedVolumes()) {
+            val used = (usbVol.totalBytes - usbVol.freeBytes).coerceAtLeast(0L)
+            val badge = buildString {
+                append(usbVol.fileSystemType.displayName)
+                if (usbVol.isReadOnly) append(" • Read-Only")
+            }
+            storageDevices.add(
+                StorageDevice(
+                    contentHolder = UsbFileHolder.rootHolder(usbVol),
+                    title = usbVol.displayTitle,
+                    totalSize = usbVol.totalBytes,
+                    usedSize = used,
+                    type = USB_OTG,
+                    subtitle = badge,
+                    usbVolumeId = usbVol.volumeId,
+                    isReadOnly = usbVol.isReadOnly
+                )
+            )
+        }
+
+        // Connected USB Mass Storage devices awaiting permission or unsupported
+        for (pending in UsbOtgManager.getPendingDevices()) {
+            storageDevices.add(
+                StorageDevice(
+                    contentHolder = LocalFileHolder(Environment.getExternalStorageDirectory()),
+                    title = pending.displayName,
+                    totalSize = 0L,
+                    usedSize = 0L,
+                    type = USB_OTG,
+                    subtitle = pending.statusMessage ?: "Tap to mount USB drive",
+                    pendingUsbDeviceKey = pending.deviceKey
+                )
+            )
         }
 
         if (!globalClass.preferencesManager.hideRootStorage) {
@@ -167,6 +212,23 @@ object StorageProvider {
                 } catch (_: Exception) { /* Ignore */
                 }
                 storageList.add(Pair(label.ifEmpty { volume.name }, volume))
+            }
+        }
+
+        // Method 1b: StorageManager.storageVolumes (catches USB OTG volumes even without app-private dirs)
+        runCatching {
+            storageManager.storageVolumes.forEach { sv ->
+                if (!sv.isPrimary && sv.state == Environment.MEDIA_MOUNTED) {
+                    val volDir = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                        sv.directory
+                    } else {
+                        sv.uuid?.let { File("/storage/$it") }
+                    }
+                    if (volDir != null && volDir.exists() && volDir.canRead() && addedPaths.add(volDir.absolutePath)) {
+                        val desc = runCatching { sv.getDescription(context) }.getOrNull().orEmpty()
+                        storageList.add(Pair(desc.ifEmpty { volDir.name }, volDir))
+                    }
+                }
             }
         }
 

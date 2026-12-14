@@ -21,7 +21,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.serialization.Serializable
 
+@Serializable
 private data class PersistedCopyTask(
     val sourcePaths: List<String>,
     val deleteSourceFiles: Boolean,
@@ -127,6 +129,14 @@ class TaskManager {
     fun addTaskAndRun(task: Task, parameters: TaskParameters) {
         addTask(task, false)
         runTask(task.id, parameters)
+    }
+
+    fun addTaskAndRunInBackground(task: Task, parameters: TaskParameters) {
+        addTask(task, false)
+        if (task.getCurrentStatus() isNot TaskStatus.PENDING) return
+        moveTaskToRunning(task)
+        task.setParameters(parameters)
+        startNewBackgroundTask(globalClass, task.id)
     }
 
     fun removeTask(id: String) {

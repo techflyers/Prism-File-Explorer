@@ -2,6 +2,7 @@ package com.techflyers.compose.file.explorer.screen.viewer.video.model
 
 import android.net.Uri
 import androidx.media3.common.Player
+import androidx.media3.common.TrackGroup
 import com.techflyers.compose.file.explorer.screen.preferences.constant.VideoDecoderMode
 
 data class SubtitleItem(
@@ -10,6 +11,15 @@ data class SubtitleItem(
     val mimeType: String,
     val language: String = "en",
     val isAutoMatched: Boolean = false
+)
+
+/** One selectable audio or embedded subtitle track; [group] and [trackIndex] address it in the player. */
+data class MediaTrackOption(
+    val group: TrackGroup? = null,
+    val trackIndex: Int,
+    val label: String,
+    val isSelected: Boolean,
+    val vlcTrackId: Int? = null
 )
 
 data class VideoPlayerState(
@@ -31,10 +41,20 @@ data class VideoPlayerState(
     val availableSubtitles: List<SubtitleItem> = emptyList(),
     val selectedSubtitleUri: Uri? = null,
     val subtitleTextSizeSp: Float = 20f,
+    val audioTracks: List<MediaTrackOption> = emptyList(),
+    val embeddedSubtitleTracks: List<MediaTrackOption> = emptyList(),
+    /** Positive shows subtitles later. Applies only to subtitle files, not embedded tracks. */
+    val subtitleDelayMs: Long = 0L,
     val decoderMode: VideoDecoderMode = VideoDecoderMode.AUTO,
     val preferSoftwareDecoder: Boolean = false,
     val activeDecoderLabel: String = "Auto • HW (MediaCodec)",
     val usePlatformPlayerFallback: Boolean = false,
+    val isUsingLibVlc: Boolean = false,
+    val hwDecoderFailed: Boolean = false,
+    val showLibVlcDownloadDialog: Boolean = false,
+    val libVlcHwErrorReason: String? = null,
+    val vlcVideoWidth: Int = 0,
+    val vlcVideoHeight: Int = 0,
     val playbackErrorTitle: String? = null,
     val playbackErrorDetails: String? = null,
     val codecDiagnosticLog: String? = null,

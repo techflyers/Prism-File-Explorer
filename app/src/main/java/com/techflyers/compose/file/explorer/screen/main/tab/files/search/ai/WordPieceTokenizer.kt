@@ -1,7 +1,12 @@
 package com.techflyers.compose.file.explorer.screen.main.tab.files.search.ai
 
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
+import com.techflyers.compose.file.explorer.common.appJson
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonObject
 import java.io.File
 
 /**
@@ -40,17 +45,14 @@ class WordPieceTokenizer(
          * Create a tokenizer from a JSON string.
          */
         fun fromJsonString(jsonString: String, maxSeqLen: Int = 128): WordPieceTokenizer {
-            val gson = Gson()
-            val type = object : TypeToken<Map<String, Any>>() {}.type
-            val json: Map<String, Any> = gson.fromJson(jsonString, type)
+            val json = appJson.parseToJsonElement(jsonString).jsonObject
 
             // Parse vocab from model.vocab
-            val model = json["model"] as? Map<*, *>
-            val vocabRaw = model?.get("vocab") as? Map<*, *> ?: emptyMap<String, Double>()
+            val model = json["model"] as? JsonObject
+            val vocabRaw = model?.get("vocab") as? JsonObject ?: JsonObject(emptyMap())
             val vocab = mutableMapOf<String, Int>()
-            for ((key, value) in vocabRaw) {
-                val k = key as? String ?: continue
-                val v = (value as? Double)?.toInt() ?: continue
+            for ((k, value) in vocabRaw) {
+                val v = value.asInt() ?: continue
                 vocab[k] = v
             }
 
@@ -62,9 +64,9 @@ class WordPieceTokenizer(
             var padId = vocab["[PAD]"] ?: 0
 
             for (token in addedTokens) {
-                val tokenMap = token as? Map<*, *> ?: continue
-                val content = tokenMap["content"] as? String ?: continue
-                val id = (tokenMap["id"] as? Double)?.toInt() ?: continue
+                val tokenMap = token as? JsonObject ?: continue
+                val content = tokenMap["content"].asString() ?: continue
+                val id = tokenMap["id"].asInt() ?: continue
                 when (content) {
                     "[CLS]" -> clsId = id
                     "[SEP]" -> sepId = id
@@ -74,12 +76,13 @@ class WordPieceTokenizer(
             }
 
             // Parse continuing prefix
-            val continuingPrefix = (model?.get("continuing_subword_prefix") as? String) ?: "##"
-            val maxInputCharsPerWord = (model?.get("max_input_chars_per_word") as? Double)?.toInt() ?: 200
+            val continuingPrefix = model?.get("continuing_subword_prefix").asString() ?: "##"
+            val maxInputCharsPerWord = model?.get("max_input_chars_per_word").asInt() ?: 200
 
             // Parse normalization settings
-            val normalizer = json["normalizer"] as? Map<*, *>
-            val doLowerCase = (normalizer?.get("lowercase") as? Boolean) ?: true
+            val normalizer = json["normalizer"] as? JsonObject
+            val doLowerCase = (normalizer?.get("lowercase") as? JsonPrimitive)
+                ?.takeUnless { it.isString }?.booleanOrNull ?: true
 
             return WordPieceTokenizer(
                 vocab = vocab,
@@ -93,6 +96,13 @@ class WordPieceTokenizer(
                 doLowerCase = doLowerCase
             )
         }
+
+        // Same type checks the old Map<String, Any> casts made: numbers and strings only.
+        private fun JsonElement?.asInt(): Int? =
+            (this as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull?.toInt()
+
+        private fun JsonElement?.asString(): String? =
+            (this as? JsonPrimitive)?.takeIf { it.isString }?.content
     }
 
     /**

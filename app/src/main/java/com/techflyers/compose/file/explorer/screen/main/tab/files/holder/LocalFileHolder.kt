@@ -46,6 +46,10 @@ import com.techflyers.compose.file.explorer.screen.viewer.markdown.MarkdownViewe
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.PdfViewerActivity
 import com.techflyers.compose.file.explorer.screen.viewer.spreadsheet.SpreadsheetViewerActivity
 import com.techflyers.compose.file.explorer.screen.viewer.video.VideoPlayerActivity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import java.io.File
 
@@ -169,6 +173,18 @@ class LocalFileHolder(
         private val pdfPageCache = android.util.LruCache<String, Int>(500)
         private val archiveRatioCache = android.util.LruCache<String, String>(500)
         private val contentCountCache = android.util.LruCache<String, ContentCount>(1000)
+        // Listings of big folders, reused while the folder's own change time is the same (add, delete and rename change it).
+        // a file edited in place keeps its old size/date here until the folder changes or the app restarts.
+        private class FolderListing(val changeTime: Long, val items: List<LocalFileHolder>)
+        private val bigFolderListingCache = android.util.LruCache<String, FolderListing>(8)
+
+        private fun folderChangeTime(path: String): Long? = try {
+            val st = Os.stat(path)
+            if (android.os.Build.VERSION.SDK_INT >= 27) st.st_mtim.tv_sec * 1_000_000_000L + st.st_mtim.tv_nsec
+            else st.st_mtime * 1_000_000_000L
+        } catch (_: Exception) {
+            null
+        }
         private val videoDurationCache = android.util.LruCache<String, String>(500)
         private val apkLabelCache = android.util.LruCache<String, Pair<String, String>>(500)
         // Throttle heavy native/IO metadata inspectors (PdfRenderer, ZipFile, MediaMetadataRetriever, PackageManager)
@@ -414,122 +430,82 @@ class LocalFileHolder(
             return combinedList
         }
 
-        val result = ArrayList<LocalFileHolder>()
-        var listed = false
-
-        // Fast streaming directory read with single-stat lstat
-        try {
-            val dirPath = file.toPath()
-            java.nio.file.Files.newDirectoryStream(dirPath).use { stream ->
-                for (entry in stream) {
-                    val entryName = entry.fileName.toString()
-                    if (entryName == "metadata.json") continue
-
-                    val childFile = entry.toFile()
-                    var isDir = false
-                    var size = 0L
-                    var mtime = 0L
-                    var statObj: StructStat? = null
-
-                    try {
-                        val stat = Os.lstat(childFile.absolutePath)
-                        statObj = stat
-                        val isLnk = OsConstants.S_ISLNK(stat.st_mode)
-                        isDir = if (isLnk) {
-                            try {
-                                val targetStat = Os.stat(childFile.absolutePath)
-                                OsConstants.S_ISDIR(targetStat.st_mode)
-                            } catch (_: Exception) {
-                                false
-                            }
-                        } else {
-                            OsConstants.S_ISDIR(stat.st_mode)
-                        }
-                        size = stat.st_size
-                        mtime = stat.st_mtime * 1000L
-                    } catch (_: Exception) {
-                        isDir = childFile.isDirectory
-                        size = childFile.length()
-                        mtime = childFile.lastModified()
-                    }
-
-                    if (isDir) folderCount++ else fileCount++
-                    result.add(
-                        LocalFileHolder(
-                            file = childFile,
-                            cachedName = entryName,
-                            cachedIsDir = isDir,
-                            cachedSize = size,
-                            cachedLastModified = mtime,
-                            cachedLstat = statObj
-                        )
-                    )
-                }
-            }
-            listed = true
-        } catch (_: Throwable) {
-            // Fallback to file.listFiles() with single-stat capture
-            val list = file.listFiles()
-            if (list != null) {
-                for (child in list) {
-                    val childName = child.name
-                    if (childName == "metadata.json") continue
-
-                    var isDir = false
-                    var size = 0L
-                    var mtime = 0L
-                    var statObj: StructStat? = null
-
-                    try {
-                        val stat = Os.lstat(child.absolutePath)
-                        statObj = stat
-                        val isLnk = OsConstants.S_ISLNK(stat.st_mode)
-                        isDir = if (isLnk) {
-                            try {
-                                val targetStat = Os.stat(child.absolutePath)
-                                OsConstants.S_ISDIR(targetStat.st_mode)
-                            } catch (_: Exception) {
-                                false
-                            }
-                        } else {
-                            OsConstants.S_ISDIR(stat.st_mode)
-                        }
-                        size = stat.st_size
-                        mtime = stat.st_mtime * 1000L
-                    } catch (_: Exception) {
-                        isDir = child.isDirectory
-                        size = child.length()
-                        mtime = child.lastModified()
-                    }
-
-                    if (isDir) folderCount++ else fileCount++
-                    result.add(
-                        LocalFileHolder(
-                            file = child,
-                            cachedName = childName,
-                            cachedIsDir = isDir,
-                            cachedSize = size,
-                            cachedLastModified = mtime,
-                            cachedLstat = statObj
-                        )
-                    )
-                }
-                listed = true
-            }
+        val changeTime = folderChangeTime(file.absolutePath)
+        bigFolderListingCache.get(file.absolutePath)?.takeIf { changeTime != null && it.changeTime == changeTime }?.let { cached ->
+            cached.items.forEach { if (it.isFolder) folderCount++ else fileCount++ }
+            return ArrayList(cached.items)
         }
 
-        if (listed) {
+        if (com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.isPrivileged &&
+            com.techflyers.compose.file.explorer.saf.SafStorageManager.isRestrictedAndroidFolder(file.absolutePath)
+        ) {
+            val shizukuEntry = com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder.fromPath(file.absolutePath)
+            val shizukuList = shizukuEntry.listContent()
+            val filtered = shizukuList.filter { !inRecycleBin || it.displayName != "metadata.json" }
+            filtered.forEach { if (it.isFolder) folderCount++ else fileCount++ }
             contentCountCache.put("${file.absolutePath}:$lastModified", ContentCount(fileCount, folderCount))
-            return result
+            return ArrayList(filtered)
+        }
+
+        // Read names first (one cheap readdir), then lstat each child. On /storage/emulated every
+        // lstat is a FUSE round trip and that dominates big folders (DCIM/Camera), so big folders
+        // stat in parallel chunks. Every sort mode (folders-first, date, size) needs all stats
+        // before the first item can be placed, so this cannot be split into a partial list.
+        val children: List<File>? = try {
+            java.nio.file.Files.newDirectoryStream(file.toPath()).use { stream -> stream.map { it.toFile() } }
+        } catch (_: Throwable) {
+            file.listFiles()?.asList()
+        }
+
+        if (children != null) {
+            val entries = children.filter { child ->
+                val n = child.name
+                n != com.techflyers.compose.file.explorer.screen.main.tab.files.service.FolderLockStore.LOCK_META_FILE &&
+                    n != ".prism_lock_nomedia" &&
+                    (!inRecycleBin || n != "metadata.json")
+            }
+            // parallel only above 1,000 entries so nested runBlocking callers can't starve Dispatchers.IO; use a dedicated pool if that ever shows up.
+            val result: List<LocalFileHolder> = if (entries.size <= 1000) {
+                entries.map { statChild(it) }
+            } else {
+                coroutineScope {
+                    entries.chunked((entries.size + 7) / 8).map { chunk ->
+                        async(Dispatchers.IO) { chunk.map { statChild(it) } }
+                    }.awaitAll().flatten()
+                }
+            }
+            result.forEach { if (it.isFolder) folderCount++ else fileCount++ }
+            contentCountCache.put("${file.absolutePath}:$lastModified", ContentCount(fileCount, folderCount))
+            // Change time read before listing, so a change during the listing makes the next open list again.
+            if (entries.size > 1000 && changeTime != null) bigFolderListingCache.put(file.absolutePath, FolderListing(changeTime, result))
+            return ArrayList(result)
         }
 
         if (com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.isPrivileged) {
             val shizukuEntry = com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder.fromPath(file.absolutePath)
             val shizukuList = shizukuEntry.listContent()
-            return ArrayList(shizukuList.filter { it.displayName != "metadata.json" })
+            return ArrayList(shizukuList.filter { !inRecycleBin || it.displayName != "metadata.json" })
         }
 
         return arrayListOf()
+    }
+
+    private fun statChild(child: File): LocalFileHolder {
+        val stat = try {
+            Os.lstat(child.absolutePath)
+        } catch (_: Exception) {
+            return LocalFileHolder(child, child.name, child.isDirectory, child.length(), child.lastModified(), null)
+        }
+        val isDir = if (OsConstants.S_ISLNK(stat.st_mode)) {
+            try {
+                OsConstants.S_ISDIR(Os.stat(child.absolutePath).st_mode)
+            } catch (_: Exception) {
+                false
+            }
+        } else {
+            OsConstants.S_ISDIR(stat.st_mode)
+        }
+        return LocalFileHolder(child, child.name, isDir, stat.st_size, stat.st_mtime * 1000L, stat)
     }
 
     override suspend fun getParent(): ContentHolder? =
@@ -565,7 +541,6 @@ class LocalFileHolder(
             newIntent.addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK
                         or Intent.FLAG_ACTIVITY_NEW_DOCUMENT
-                        or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
                         or Intent.FLAG_GRANT_READ_URI_PERMISSION
                         or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
@@ -611,12 +586,24 @@ class LocalFileHolder(
             return count
         }
 
+        if (com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.isPrivileged &&
+            com.techflyers.compose.file.explorer.saf.SafStorageManager.isRestrictedAndroidFolder(file.absolutePath)
+        ) {
+            val count = com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder
+                .fromPath(file.absolutePath)
+                .getContentCount()
+            fileCount = count.files
+            folderCount = count.folders
+            contentCountCache.put(cacheKey, count)
+            return count
+        }
+
         var files = 0
         var folders = 0
         val names = file.list()
         if (names != null) {
             for (name in names) {
-                if (name != "metadata.json") {
+                if (!inRecycleBin || name != "metadata.json") {
                     try {
                         val stat = Os.lstat(File(file, name).absolutePath)
                         if (OsConstants.S_ISDIR(stat.st_mode)) folders++ else files++
@@ -755,19 +742,23 @@ class LocalFileHolder(
 
     fun getAppsHandlingFile(mimeType: String = emptyString): List<OpenWithActivityHolder> {
         val packageManager: PackageManager = globalClass.packageManager
+        val effectiveMime = mimeType.ifEmpty { this@LocalFileHolder.mimeType }
 
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(createUri(), mimeType.ifEmpty { this@LocalFileHolder.mimeType })
+            setDataAndType(createUri(), effectiveMime)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
         }
 
         val appsList = ArrayList<OpenWithActivityHolder>()
+        val seenActivities = HashSet<String>()
 
         packageManager.queryIntentActivities(
             intent,
             PackageManager.MATCH_ALL
         ).onEach {
+            val key = "${it.activityInfo.packageName}/${it.activityInfo.name}"
+            if (!seenActivities.add(key)) return@onEach
             globalClass.grantUriPermission(
                 it.activityInfo.packageName,
                 createUri(),
@@ -781,6 +772,38 @@ class LocalFileHolder(
                     icon = it.activityInfo.loadIcon(packageManager).drawableToBitmap(),
                 )
             )
+        }
+
+        val archiveComponent = android.content.ComponentName(
+            globalClass.packageName,
+            com.techflyers.compose.file.explorer.screen.viewer.archive.ArchiveViewerActivity::class.java.name
+        )
+        val archiveKey = "${archiveComponent.packageName}/${archiveComponent.className}"
+        val shouldIncludeArchiveViewer = effectiveMime == anyFileType ||
+            effectiveMime == "application/octet-stream" ||
+            effectiveMime.contains("zip", ignoreCase = true) ||
+            effectiveMime.contains("archive", ignoreCase = true) ||
+            effectiveMime.contains("tar", ignoreCase = true) ||
+            effectiveMime.contains("rar", ignoreCase = true) ||
+            effectiveMime.contains("7z", ignoreCase = true) ||
+            effectiveMime.contains("gzip", ignoreCase = true) ||
+            com.techflyers.compose.file.explorer.screen.main.tab.files.zip.ArchiveManager.isSupportedArchiveFile(file) ||
+            isTarCompressed() ||
+            isApk() ||
+            isApkBundle()
+
+        if (shouldIncludeArchiveViewer && seenActivities.add(archiveKey)) {
+            runCatching {
+                val info = packageManager.getActivityInfo(archiveComponent, 0)
+                appsList.add(
+                    OpenWithActivityHolder(
+                        label = info.loadLabel(packageManager).toString(),
+                        name = info.name,
+                        packageName = info.packageName,
+                        icon = info.loadIcon(packageManager).drawableToBitmap()
+                    )
+                )
+            }
         }
 
         return appsList
@@ -803,9 +826,9 @@ class LocalFileHolder(
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, effectiveMime)
             addFlags(
+                // No MULTIPLE_TASK: reopening the same file switches to its open viewer instead of stacking copies (#123).
                 Intent.FLAG_ACTIVITY_NEW_TASK
                         or Intent.FLAG_ACTIVITY_NEW_DOCUMENT
-                        or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
                         or Intent.FLAG_GRANT_READ_URI_PERMISSION
                         or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
@@ -887,6 +910,16 @@ class LocalFileHolder(
             return true
         }
 
+        // 3D models (GLB, glTF, OBJ, STL, PLY, 3MF, OFF) -> dedicated 3D viewer
+        if (FileMimeType.model3dFileType.contains(extension)) {
+            openFileWithPackage(
+                context,
+                context.packageName,
+                com.techflyers.compose.file.explorer.screen.viewer.model3d.ModelViewerActivity::class.java.name
+            )
+            return true
+        }
+
         // Comic book archives (CBZ, CBR, CB7, CBT) -> dedicated comic viewer
         if (FileMimeType.comicFileType.contains(extension)) {
             openFileWithPackage(
@@ -942,7 +975,8 @@ class LocalFileHolder(
         if (!skipMagikaOverride && magika != null && magika.probability >= 0.55f) {
             val detectedExt = magika.suggestedExtension.lowercase()
             val extensionMissingOrWrong = extension.isEmpty() ||
-                (detectedExt.isNotEmpty() && !extensionsEquivalent(extension, detectedExt))
+                (detectedExt.isNotEmpty() && extension !in magika.extensions &&
+                    !extensionsEquivalent(extension, detectedExt))
             if (extensionMissingOrWrong && openByDetectedType(magika, context)) {
                 return true
             }
@@ -1060,6 +1094,15 @@ class LocalFileHolder(
         val mime = detected.mimeType
         val label = detected.label
         when {
+            label in setOf("glb", "gltf", "obj", "stl", "ply", "3mf", "off") ||
+                mime.startsWith("model/") || mime == "application/sla" -> {
+                openFileWithPackage(
+                    context,
+                    context.packageName,
+                    com.techflyers.compose.file.explorer.screen.viewer.model3d.ModelViewerActivity::class.java.name
+                )
+                return true
+            }
             label == "html" || mime == "text/html" -> {
                 openFileWithPackage(context, context.packageName, HtmlViewerActivity::class.java.name)
                 return true
@@ -1068,7 +1111,7 @@ class LocalFileHolder(
                 openFileWithPackage(context, context.packageName, MarkdownViewerActivity::class.java.name)
                 return true
             }
-            label == "latex" || mime.contains("tex") -> {
+            label == "latex" || mime in FileMimeType.latexMimeTypes -> {
                 openFileWithPackage(context, context.packageName, LatexViewerActivity::class.java.name)
                 return true
             }
@@ -1174,6 +1217,7 @@ class LocalFileHolder(
                 FileMimeType.videoFileType.contains(extension) ||
                 FileMimeType.audioFileType.contains(extension) ||
                 FileMimeType.imageFileType.contains(extension) ||
+                FileMimeType.model3dFileType.contains(extension) ||
                 FileMimeType.archiveFileType.contains(extension) ||
                 FileMimeType.supportedArchiveFileType.contains(extension) ||
                 FileMimeType.latexFileType.contains(extension) ||
@@ -1188,12 +1232,15 @@ class LocalFileHolder(
 
     internal fun createUri() = FileProvider.getUriForFile(
         globalClass,
-        "com.techflyers.compose.file.explorer.provider",
+        globalClass.packageName + ".provider",
         file
     )
 
     fun hasParent(parent: LocalFileHolder): Boolean =
         file.absolutePath.hasParent(parent.file.absolutePath)
+
+    // metadata.json is recycle-bin bookkeeping; elsewhere it is a normal user file
+    private val inRecycleBin by lazy { hasParent(globalClass.recycleBinDir) }
 
     suspend fun getFormattedFileCount(): String {
         val contentCount = getContentCount()

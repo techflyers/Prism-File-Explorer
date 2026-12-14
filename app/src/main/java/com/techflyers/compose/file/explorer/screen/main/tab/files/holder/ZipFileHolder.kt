@@ -297,14 +297,16 @@ class ZipFileHolder(
             val isImage = FileMimeType.imageFileType.contains(extension)
             val isAudio = FileMimeType.audioFileType.contains(extension)
             val isVideo = FileMimeType.videoFileType.contains(extension)
+            val isModel3d = FileMimeType.model3dFileType.contains(extension)
 
-            if (isImage || isAudio || isVideo) {
+            if (isImage || isAudio || isVideo || isModel3d) {
                 val parentNode = if (node.parentPath.isEmpty()) zipTree.getRootNode() else zipTree.findNodeByPath(node.parentPath)
                 val siblings = parentNode?.children?.filter { child ->
                     !child.isDirectory && when {
                         isImage -> FileMimeType.imageFileType.contains(child.extension)
                         isAudio -> FileMimeType.audioFileType.contains(child.extension)
                         isVideo -> FileMimeType.videoFileType.contains(child.extension)
+                        isModel3d -> FileMimeType.model3dFileType.contains(child.extension)
                         else -> false
                     }
                 }?.sortedBy { it.name.lowercase() } ?: listOf(node)
@@ -327,6 +329,7 @@ class ZipFileHolder(
                 val targetClass = when {
                     isImage -> ImageViewerActivity::class.java.name
                     isAudio -> AudioPlayerActivity::class.java.name
+                    isModel3d -> com.techflyers.compose.file.explorer.screen.viewer.model3d.ModelViewerActivity::class.java.name
                     else -> VideoPlayerActivity::class.java.name
                 }
 
@@ -376,9 +379,9 @@ class ZipFileHolder(
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, file.mimeType)
             addFlags(
+                // No MULTIPLE_TASK: reopening the same file switches to its open viewer instead of stacking copies (#123).
                 Intent.FLAG_ACTIVITY_NEW_TASK
                         or Intent.FLAG_ACTIVITY_NEW_DOCUMENT
-                        or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
                         or Intent.FLAG_GRANT_READ_URI_PERMISSION
                         or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )

@@ -26,9 +26,8 @@
 -dontwarn org.apache.commons.compress.**
 -dontwarn com.github.luben.zstd.**
 
-# Apache POI & AWT
+# AWT classes referenced by desktop-oriented libraries
 -dontwarn java.awt.**
--dontwarn org.apache.poi.**
 
 # DocxWebRenderer print callbacks and JS interface
 -keep class android.print.OpenLayoutResultCallback { *; }
@@ -47,9 +46,7 @@
 
 -keepnames interface * { *; }
 
-# Suppress warnings from missing classes in PDFBox and SSHJ/EdDSA
--dontwarn com.gemalto.jp2.JP2Decoder
--dontwarn com.gemalto.jp2.JP2Encoder
+# Suppress warnings from missing classes in SSHJ/EdDSA
 -dontwarn sun.security.x509.X509Key
 
 # BouncyCastle Cryptographic Provider (required for SSHJ KeyPairGenerator and Ciphers)
@@ -68,19 +65,31 @@
 -dontwarn org.slf4j.**
 -dontwarn javax.security.auth.kerberos.**
 
-# jCIFS-NG
--keep class jcifs.** { *; }
--dontwarn jcifs.**
+# smbj (com.hierynomus.** is kept above). Its MBassador event bus finds @Handler methods by reflection.
+-keep class net.engio.mbassy.** { *; }
+-dontwarn net.engio.mbassy.**
+# smbj-rpc (share listing)
+-keep class com.rapid7.client.dcerpc.** { *; }
+-dontwarn com.rapid7.client.dcerpc.**
+-keep class com.rapid7.helper.** { *; }
+-dontwarn com.rapid7.helper.**
 -dontwarn javax.annotation.**
 -dontwarn javax.el.**
 -dontwarn org.ietf.jgss.**
 
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 
-# Markwon
--dontwarn pl.droidsonroids.gif.GifDrawable
--dontwarn io.noties.markwon.**
-
 # Media3 & NextLib FFmpeg JNI Decoders
 -keep class io.github.anilbeesetti.nextlib.media3ext.** { *; }
 -keep class androidx.media3.decoder.** { *; }
+
+# MuPDF Fitz JNI bindings
+-keep class com.artifex.mupdf.fitz.** { *; }
+
+
+# Dynamic on-demand native engines (LibVLC & Google Filament)
+-keep class com.techflyers.compose.file.explorer.engine.** { *; }
+-keep class org.videolan.libvlc.** { *; }
+-dontwarn org.videolan.libvlc.**
+-keep class com.google.android.filament.** { *; }
+-dontwarn com.google.android.filament.**

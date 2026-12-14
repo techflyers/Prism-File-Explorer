@@ -81,8 +81,24 @@ fun MiddleEllipsisText(
         if (isLandscape && landscapeVal >= 0) landscapeVal else prefs.filenameEndCharsCount
     }
 ) {
-    val effectiveMaxLines = maxLines.coerceAtLeast(1)
+    val effectiveMaxLines = if (maxLines >= 6) Int.MAX_VALUE else maxLines.coerceAtLeast(1)
     val shouldMarquee = enableMarquee && isSelected
+
+    if (effectiveMaxLines == Int.MAX_VALUE) {
+        Text(
+            text = text,
+            fontSize = fontSize,
+            color = color,
+            fontWeight = fontWeight,
+            fontStyle = fontStyle,
+            maxLines = Int.MAX_VALUE,
+            softWrap = true,
+            lineHeight = lineHeight,
+            textAlign = textAlign,
+            modifier = modifier
+        )
+        return
+    }
 
     // Single-line mode: preserve prefix + stationary suffix (last X chars + extension)
     // and scroll the prefix smoothly when selected without changing height or dimensions.

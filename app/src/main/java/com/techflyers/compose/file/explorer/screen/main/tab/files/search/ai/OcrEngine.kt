@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -96,32 +97,11 @@ class MlKitOcrEngine : OcrEngine {
                         for (i in 0 until pageCount) {
                             try {
                                 val page = renderer.openPage(i)
-                                page.use {
-                                    // Render at 2× scale (≈150 DPI) for good OCR quality
-                                    val scale = 2
-                                    val width = page.width * scale
-                                    val height = page.height * scale
-                                    val bitmap = Bitmap.createBitmap(
-                                        width, height, Bitmap.Config.ARGB_8888
-                                    )
-                                    // Fill white background so ML Kit sees text correctly
-                                    bitmap.eraseColor(Color.WHITE)
-                                    page.render(
-                                        bitmap,
-                                        null,
-                                        null,
-                                        PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY
-                                    )
-                                    val inputImage = InputImage.fromBitmap(bitmap, 0)
-                                    val pageText = recognizeText(inputImage)
-                                    if (pageText.isNotBlank()) {
-                                        sb.append(pageText).append('\n')
-                                    }
-                                    bitmap.recycle()
-                                }
+                                page.use { sb.append(recognizePage(it)) }
                             } catch (_: Exception) {
                                 // Skip pages that fail to render
                             }
+                            sb.append('\u000C') // page break, as in PDF text extraction
                         }
                     }
                 }
@@ -131,13 +111,36 @@ class MlKitOcrEngine : OcrEngine {
             sb.toString()
         }
 
+    /** OCR one rendered PDF page (at 2× scale, ≈150 DPI, for good OCR quality). */
+    suspend fun recognizePage(page: PdfRenderer.Page): String = recognizeRenderedPage(page).text
+
+    /** Like [recognizePage], one string per text block (lines of a block joined with spaces), top to bottom. */
+    suspend fun recognizePageBlocks(page: PdfRenderer.Page): List<String> =
+        recognizeRenderedPage(page).textBlocks
+            .sortedBy { it.boundingBox?.top ?: 0 }
+            .map { block -> block.lines.joinToString(" ") { it.text } }
+
+    private suspend fun recognizeRenderedPage(page: PdfRenderer.Page): Text {
+        val bitmap = Bitmap.createBitmap(page.width * 2, page.height * 2, Bitmap.Config.ARGB_8888)
+        try {
+            // Fill white background so ML Kit sees text correctly
+            bitmap.eraseColor(Color.WHITE)
+            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            return recognize(InputImage.fromBitmap(bitmap, 0))
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
     /**
      * Suspend wrapper around ML Kit's callback-based [TextRecognizer.process].
      */
-    private suspend fun recognizeText(inputImage: InputImage): String =
+    private suspend fun recognizeText(inputImage: InputImage): String = recognize(inputImage).text
+
+    private suspend fun recognize(inputImage: InputImage): Text =
         suspendCancellableCoroutine { cont ->
             getRecognizer().process(inputImage)
-                .addOnSuccessListener { result -> cont.resume(result.text) }
+                .addOnSuccessListener { result -> cont.resume(result) }
                 .addOnFailureListener { e -> cont.resumeWithException(e) }
         }
 

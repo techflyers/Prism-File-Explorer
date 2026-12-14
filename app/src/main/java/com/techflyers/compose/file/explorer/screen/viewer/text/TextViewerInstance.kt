@@ -15,12 +15,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import com.google.gson.Gson
-import com.google.gson.GsonBuilder
-import com.google.gson.reflect.TypeToken
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.App.Companion.logger
 import com.techflyers.compose.file.explorer.R
+import com.techflyers.compose.file.explorer.common.appJson
+import com.techflyers.compose.file.explorer.common.appJsonPretty
 import com.techflyers.compose.file.explorer.common.emptyString
 import com.techflyers.compose.file.explorer.common.exists
 import com.techflyers.compose.file.explorer.common.getUriInfo
@@ -29,7 +28,9 @@ import com.techflyers.compose.file.explorer.common.isNot
 import com.techflyers.compose.file.explorer.common.lastModified
 import com.techflyers.compose.file.explorer.common.whiteSpace
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
+import com.techflyers.compose.file.explorer.screen.textEditor.detection.CodeLanguageDetector
 import com.techflyers.compose.file.explorer.screen.textEditor.filetype.BuiltinFileType
+import com.techflyers.compose.file.explorer.screen.textEditor.filetype.FileType
 import com.techflyers.compose.file.explorer.screen.textEditor.filetype.FileTypeManager
 import com.techflyers.compose.file.explorer.screen.textEditor.holder.SymbolHolder
 import com.techflyers.compose.file.explorer.screen.textEditor.intelligent.AutoCloseTag
@@ -77,6 +78,15 @@ class TextViewerInstance(
     var isSaving by mutableStateOf(false)
     var showSearchPanel by mutableStateOf(false)
     var showJumpToPositionDialog by mutableStateOf(false)
+    var showLanguageSelectorDialog by mutableStateOf(false)
+    var showPrettyPrintUnlockDialog by mutableStateOf(false)
+    var activeLanguageType by mutableStateOf<FileType>(
+        FileTypeManager.fromFileName(uriContent.name ?: "")
+    )
+    var isAutoDetectedLanguage by mutableStateOf(false)
+    var languageBadgeText by mutableStateOf(
+        FileTypeManager.fromFileName(uriContent.name ?: "").title
+    )
     var content by mutableStateOf(emptyString)
     var lastModified by mutableLongStateOf(uriContent.lastModified ?: 0L)
 
@@ -96,7 +106,20 @@ class TextViewerInstance(
     fun readContent(scope: CoroutineScope, onLoaded: () -> Unit) {
         analyseFile()
         scope.launch {
-            content = readSourceFile(this)
+            val loaded = readSourceFile(this)
+            content = loaded
+            if (globalClass.preferencesManager.autoDetectCodeLanguage) {
+                val detected = withContext(Dispatchers.IO) {
+                    val mimeType = runCatching { globalClass.contentResolver.getType(uri) }.getOrNull()
+                    CodeLanguageDetector.detect(
+                        fileName = uriContent.name,
+                        content = loaded,
+                        mimeType = mimeType,
+                        useMagika = true
+                    )
+                }
+                updateLanguageMetadata(detected.fileType, autoDetected = detected.isAutoDetected)
+            }
             onLoaded()
         }
     }
@@ -142,21 +165,53 @@ class TextViewerInstance(
     }
 
     fun setLanguage(codeEditor: CodeEditor) {
-        val fileType = FileTypeManager.fromFileName(uriContent.name ?: "")
+        val fileType = activeLanguageType.takeIf { it != BuiltinFileType.UNKNOWN }
+            ?: FileTypeManager.fromFileName(uriContent.name ?: "")
+        applyFileType(codeEditor, fileType, autoDetected = isAutoDetectedLanguage)
+    }
+
+    fun applyFileType(codeEditor: CodeEditor, fileType: FileType, autoDetected: Boolean = false) {
+        updateLanguageMetadata(fileType, autoDetected)
         setCodeEditorLanguage(codeEditor, fileType.textmateScope)
+    }
+
+    fun autoDetectLanguageForEditor(codeEditor: CodeEditor, notifyUser: Boolean = true) {
+        val text = codeEditor.text.toString()
+        scope.launch {
+            val mimeType = runCatching { globalClass.contentResolver.getType(uri) }.getOrNull()
+            val detected = CodeLanguageDetector.detect(
+                fileName = uriContent.name,
+                content = text,
+                mimeType = mimeType,
+                forceContentAnalysis = true,
+                useMagika = true
+            )
+            withContext(Dispatchers.Main) {
+                applyFileType(codeEditor, detected.fileType, autoDetected = detected.isAutoDetected)
+                if (notifyUser) {
+                    globalClass.showMsg("Detected: ${detected.fileType.title}")
+                }
+            }
+        }
+    }
+
+    private fun updateLanguageMetadata(fileType: FileType, autoDetected: Boolean) {
+        activeLanguageType = fileType
+        isAutoDetectedLanguage = autoDetected
+        languageBadgeText = if (autoDetected) "Auto: ${fileType.title}" else fileType.title
+        val scope = fileType.textmateScope
+        canFormatFile = FileTypeManager.isFormattableScope(scope)
+        activitySubtitle = if (fileType != BuiltinFileType.UNKNOWN && scope != null) {
+            "${fileType.title} • ${uriContent.name ?: ""}"
+        } else {
+            uriContent.name ?: ""
+        }
     }
 
     private fun analyseFile() {
         val fileType = FileTypeManager.fromFileName(uriContent.name ?: "")
         activityTitle = uriContent.name ?: globalClass.getString(R.string.unknown)
-        activitySubtitle = if (fileType != BuiltinFileType.UNKNOWN && fileType.textmateScope != null) {
-            "${fileType.title} • ${uriContent.name ?: ""}"
-        } else {
-            uriContent.name ?: ""
-        }
-
-        val scope = fileType.textmateScope
-        canFormatFile = scope in setOf("source.json", "text.xml", "source.java", "source.kotlin")
+        updateLanguageMetadata(fileType, autoDetected = false)
     }
 
     fun hideSearchPanel(codeEditor: CodeEditor) {
@@ -231,15 +286,12 @@ class TextViewerInstance(
     fun updateSymbols(): List<SymbolHolder> {
         if (!customSymbolsFile.exists()) {
             customSymbolsFile.writeText(
-                GsonBuilder().setPrettyPrinting().create().toJson(defaultSymbolHolders)
+                appJsonPretty.encodeToString<List<SymbolHolder>>(defaultSymbolHolders)
             )
         }
 
         try {
-            customSymbolHolders = Gson().fromJson(
-                customSymbolsFile.readText(),
-                object : TypeToken<ArrayList<SymbolHolder>>() {}.type
-            )
+            customSymbolHolders = appJson.decodeFromString<ArrayList<SymbolHolder>>(customSymbolsFile.readText())
         } catch (e: Exception) {
             logger.logError(e)
             globalClass.showMsg(R.string.failed_to_load_symbols_file)
@@ -304,7 +356,7 @@ class TextViewerInstance(
             setLanguage(this)
 
             subscribeAlways<EditorKeyEvent> { event ->
-                val ext = uriContent.extension ?: ""
+                val ext = activeLanguageType.extensions.firstOrNull() ?: uriContent.extension ?: ""
                 BulletContinuation.handleKeyEvent(event, this, ext)
             }
         }

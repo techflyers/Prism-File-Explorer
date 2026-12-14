@@ -79,10 +79,12 @@ import com.techflyers.compose.file.explorer.common.ui.BottomSheetDialog
 import com.techflyers.compose.file.explorer.common.ui.Space
 import com.techflyers.compose.file.explorer.screen.main.tab.files.FilesTab
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.VirtualFileHolder
+import com.techflyers.compose.file.explorer.screen.main.tab.files.provider.ComparisonSessionManager
 import com.techflyers.compose.file.explorer.screen.main.tab.files.service.ContentOperationService.Companion.removeBackgroundTask
 import com.techflyers.compose.file.explorer.screen.main.tab.files.task.CompressTask
 import com.techflyers.compose.file.explorer.screen.main.tab.files.task.CopyTask
 import com.techflyers.compose.file.explorer.screen.main.tab.files.task.CopyTaskParameters
+import com.techflyers.compose.file.explorer.screen.main.tab.files.task.DirectoryComparisonTask
 import com.techflyers.compose.file.explorer.screen.main.tab.files.task.Task
 import com.techflyers.compose.file.explorer.screen.main.tab.files.task.TaskStatus
 import kotlinx.coroutines.CoroutineScope
@@ -205,7 +207,12 @@ fun TaskPanel(
                                 task = task,
                                 onClick = {
                                     tab.toggleTasksPanel(false)
-                                    globalClass.taskManager.bringToForeground(task)
+                                    if (task is DirectoryComparisonTask) {
+                                        tab.propertiesSelectionOverride = task.sourceContent
+                                        tab.toggleFilePropertiesDialog(true)
+                                    } else {
+                                        globalClass.taskManager.bringToForeground(task)
+                                    }
                                 }
                             )
                         }
@@ -234,8 +241,14 @@ fun TaskPanel(
                                     removeBackgroundTask(context, task.id)
                                 },
                                 onClick = {
-                                    globalClass.taskManager.continueTask(task.id)
                                     tab.toggleTasksPanel(false)
+                                    if (task is DirectoryComparisonTask) {
+                                        ComparisonSessionManager.getExisting(task.sourceContent)?.resume()
+                                        tab.propertiesSelectionOverride = task.sourceContent
+                                        tab.toggleFilePropertiesDialog(true)
+                                    } else {
+                                        globalClass.taskManager.continueTask(task.id)
+                                    }
                                 }
                             )
                         }
@@ -264,8 +277,14 @@ fun TaskPanel(
                                     removeBackgroundTask(context, task.id)
                                 },
                                 onClick = {
-                                    globalClass.taskManager.continueTask(task.id)
                                     tab.toggleTasksPanel(false)
+                                    if (task is DirectoryComparisonTask) {
+                                        ComparisonSessionManager.getExisting(task.sourceContent)?.resume()
+                                        tab.propertiesSelectionOverride = task.sourceContent
+                                        tab.toggleFilePropertiesDialog(true)
+                                    } else {
+                                        globalClass.taskManager.continueTask(task.id)
+                                    }
                                 }
                             )
                         }

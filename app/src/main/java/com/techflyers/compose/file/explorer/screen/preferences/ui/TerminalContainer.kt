@@ -41,9 +41,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
+import com.techflyers.compose.file.explorer.common.appJson
 import com.techflyers.compose.file.explorer.R
 import com.techflyers.compose.file.explorer.screen.preferences.constant.TerminalAppPreference
 import com.techflyers.compose.file.explorer.screen.terminal.TerminalLauncher
@@ -405,7 +404,7 @@ private fun CustomCodeRunnersDialog(onDismiss: () -> Unit) {
         val json = prefs.customCodeRunners
         val map: Map<String, String> = try {
             if (json.isBlank() || json == "{}") emptyMap()
-            else Gson().fromJson(json, object : TypeToken<Map<String, String>>() {}.type)
+            else appJson.decodeFromString<Map<String, String>>(json)
         } catch (_: Exception) { emptyMap() }
         mutableStateListOf(*map.map { RunnerEntry(it.key, it.value) }.toTypedArray())
     }
@@ -415,7 +414,7 @@ private fun CustomCodeRunnersDialog(onDismiss: () -> Unit) {
 
     fun saveRunners() {
         val map = runners.associate { it.ext.lowercase().trim() to it.command.trim() }
-        prefs.customCodeRunners = Gson().toJson(map)
+        prefs.customCodeRunners = appJson.encodeToString(map)
     }
 
     AlertDialog(

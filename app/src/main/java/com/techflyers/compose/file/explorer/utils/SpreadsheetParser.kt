@@ -3,7 +3,6 @@ package com.techflyers.compose.file.explorer.utils
 import android.content.Context
 import android.net.Uri
 import android.util.Xml
-import org.apache.poi.hssf.usermodel.HSSFWorkbook
 import org.xmlpull.v1.XmlPullParser
 import java.io.InputStream
 import java.util.zip.ZipInputStream
@@ -26,10 +25,7 @@ object SpreadsheetParser {
     fun parse(context: Context, uri: Uri): List<Sheet> = runCatching {
         val name = queryName(context, uri).lowercase()
         when {
-            name.endsWith(".xls") -> {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes == null) emptyList() else parseXls(bytes)
-            }
+            name.endsWith(".xls") -> emptyList() // old binary format: needs the LibreOffice engine
             name.endsWith(".csv") || name.endsWith(".tsv") -> {
                 val delim = if (name.endsWith(".tsv")) '\t' else ','
                 context.contentResolver.openInputStream(uri)?.use { parseCsv(it, delim) } ?: emptyList()
@@ -342,25 +338,6 @@ object SpreadsheetParser {
             if (out.rowNumbers.isNotEmpty()) out.rowNumbers.removeAt(out.rowNumbers.lastIndex)
         }
         return out
-    }
-
-    private fun parseXls(bytes: ByteArray): List<Sheet> {
-        HSSFWorkbook(bytes.inputStream()).use { wb ->
-            return (0 until wb.numberOfSheets).map { si ->
-                val sheet = wb.getSheetAt(si)
-                val width = sheet.maxOfOrNull { it.lastCellNum.toInt().coerceAtLeast(0) } ?: 0
-                val visible = (0 until width).filter { !sheet.isColumnHidden(it) }
-                    .ifEmpty { (0 until width).toList() }
-                val kept = sheet.filter { !it.zeroHeight }
-                val rows = kept.map { row -> visible.map { c -> row.getCell(c)?.toString()?.trim() ?: "" } }
-                Sheet(
-                    name = wb.getSheetName(si) ?: "Sheet ${si + 1}",
-                    rows = rows,
-                    columnLabels = visible.map { colLetter(it) },
-                    rowNumbers = kept.map { it.rowNum + 1 }
-                )
-            }.filter { it.rows.isNotEmpty() }
-        }
     }
 
     private fun isNeeded(entryName: String): Boolean {

@@ -1,5 +1,6 @@
 package com.techflyers.compose.file.explorer.screen.viewer.pdf.ui
 
+import com.techflyers.compose.file.explorer.screen.viewer.pdf.ui.dialog.PdfToMarkdownDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -43,6 +44,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoFixNormal
+import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -103,10 +105,14 @@ import com.techflyers.compose.file.explorer.screen.viewer.document.ui.DocumentAi
 import com.techflyers.compose.file.explorer.screen.viewer.document.ui.DocumentSelectionToolbar
 import com.techflyers.compose.file.explorer.screen.viewer.document.ui.DocumentTopBar
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.CustomPdfViewerFragment
+import com.techflyers.compose.file.explorer.screen.viewer.document.core.PdfSecurityService
+import com.techflyers.compose.file.explorer.screen.viewer.pdf.core.MuPdfEngine
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.misc.DocumentShareHelper
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.operations.AnnotationType
+import com.techflyers.compose.file.explorer.screen.viewer.pdf.operations.PdfAnnotationEntry
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.operations.PdfAnnotationItem
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.operations.PdfOperations
+import com.techflyers.compose.file.explorer.screen.viewer.pdf.operations.PdfOutlineItem
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.operations.PdfStrokeItem
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.operations.PdfStrokePoint
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.ui.dialog.CompressPdfDialog
@@ -116,9 +122,17 @@ import com.techflyers.compose.file.explorer.screen.viewer.pdf.ui.dialog.SavePdfD
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.ui.dialog.SignaturePadDialog
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.ui.dialog.SignatureStroke
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.ui.dialog.WatermarkPdfDialog
+import com.techflyers.compose.file.explorer.screen.viewer.pdf.ui.dialog.PageNumbersDialog
+import com.techflyers.compose.file.explorer.screen.viewer.pdf.ui.dialog.PdfContentsSheet
+import com.techflyers.compose.file.explorer.screen.viewer.pdf.ui.dialog.ProtectPdfDialog
+import com.techflyers.compose.file.explorer.screen.viewer.pdf.ui.dialog.SplitPdfDialog
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -167,7 +181,25 @@ fun EnhancedPdfViewerContent(
     var showGoToPageDialog by remember { mutableStateOf(false) }
     var showAiSheet by remember { mutableStateOf(false) }
     var isSearchActive by remember { mutableStateOf(false) }
-    var isBookmarked by remember { mutableStateOf(false) }
+    // Bookmarked pages (0-based), remembered per document
+    val bookmarkPrefs = remember { context.getSharedPreferences("pdf_bookmarks", android.content.Context.MODE_PRIVATE) }
+    val bookmarkKey = remember(originalSourceUri, documentUri) { (originalSourceUri ?: documentUri).toString() }
+    var bookmarkedPages by remember(bookmarkKey) {
+        mutableStateOf(bookmarkPrefs.getStringSet(bookmarkKey, emptySet()).orEmpty().mapNotNull { it.toIntOrNull() }.toSet())
+    }
+    fun saveBookmarks(pages: Set<Int>) {
+        bookmarkedPages = pages
+        bookmarkPrefs.edit().putStringSet(bookmarkKey, pages.map { it.toString() }.toSet()).apply()
+    }
+    var showContentsSheet by remember { mutableStateOf(false) }
+    var outline by remember { mutableStateOf<List<PdfOutlineItem>?>(null) }
+    var outlineUri by remember { mutableStateOf<Uri?>(null) }
+    var annotationsList by remember { mutableStateOf<List<PdfAnnotationEntry>?>(null) }
+    val placedStamps = remember(bookmarkKey) { mutableStateListOf<PdfAnnotationEntry>() }
+    val workingFileMutex = remember { Mutex() }
+    var showPageNumbersDialog by remember { mutableStateOf(false) }
+    var showSplitDialog by remember { mutableStateOf(false) }
+    var showProtectDialog by remember { mutableStateOf(false) }
     var isNightMode by remember { mutableStateOf(false) }
 
     // Page tracking
@@ -195,6 +227,7 @@ fun EnhancedPdfViewerContent(
     var isExitAfterSave by remember { mutableStateOf(false) }
     var showCompressDialog by remember { mutableStateOf(false) }
     var showConvertToImagesDialog by remember { mutableStateOf(false) }
+    var showMarkdownDialog by remember { mutableStateOf(false) }
     var showOrganizeDialog by remember { mutableStateOf(false) }
     var showWatermarkDialog by remember { mutableStateOf(false) }
     var showSignatureDialog by remember { mutableStateOf(false) }
@@ -229,7 +262,11 @@ fun EnhancedPdfViewerContent(
         pdfFragment?.isZoomLocked = isZoomLocked
     }
 
-    suspend fun getOrCreateWorkingFile(): File = withContext(Dispatchers.IO) {
+    // Set while an edit is waiting for the user to unlock a password-protected PDF; completes with the decrypted copy.
+    var unlockRequest by remember { mutableStateOf<CompletableDeferred<File?>?>(null) }
+    var passwordCheckedPath by remember { mutableStateOf<String?>(null) }
+
+    suspend fun copyToWorkingFile(): File = withContext(Dispatchers.IO) {
         workingPdfFile?.takeIf { it.exists() && it.length() > 0 } ?: run {
             val file = File(context.cacheDir, "pdf_working_${System.currentTimeMillis()}_${fileName.substringBeforeLast('.')}.pdf")
             context.contentResolver.openInputStream(currentWorkingUri)?.use { input ->
@@ -239,6 +276,29 @@ fun EnhancedPdfViewerContent(
             }
             workingPdfFile = file
             file
+        }
+    }
+
+    /** The editable copy of the document. A locked PDF is unlocked first; if the user declines, the calling edit is cancelled. */
+    suspend fun getOrCreateWorkingFile(): File {
+        val file = copyToWorkingFile()
+        if (file.absolutePath == passwordCheckedPath) return file
+        val locked = withContext(Dispatchers.IO) {
+            runCatching { MuPdfEngine.useDocument(file) { it.needsPassword() } }.getOrDefault(false)
+        }
+        if (!locked) {
+            passwordCheckedPath = file.absolutePath
+            return file
+        }
+        val request = CompletableDeferred<File?>()
+        unlockRequest = request
+        val unlocked = request.await() ?: throw CancellationException("PDF left locked")
+        return withContext(Dispatchers.Main) {
+            workingPdfFile = unlocked
+            currentWorkingUri = Uri.fromFile(unlocked)
+            pdfFragment?.documentUri = currentWorkingUri
+            passwordCheckedPath = unlocked.absolutePath
+            unlocked
         }
     }
 
@@ -283,8 +343,8 @@ fun EnhancedPdfViewerContent(
     }
 
     val isAnyDialogOpen = showInfoDialog || showGoToPageDialog || showAiSheet ||
-            showSaveDialog || showCompressDialog || showConvertToImagesDialog ||
-            showOrganizeDialog || showWatermarkDialog || showSignatureDialog || isAnnotating || (pendingStamp != null)
+            showSaveDialog || showCompressDialog || showConvertToImagesDialog || showMarkdownDialog ||
+            showOrganizeDialog || showWatermarkDialog || showPageNumbersDialog || showSplitDialog || showProtectDialog || showContentsSheet || showSignatureDialog || isAnnotating || (pendingStamp != null)
 
     // Pre-create working file copy in background for instant edits
     LaunchedEffect(documentUri) {
@@ -358,6 +418,7 @@ fun EnhancedPdfViewerContent(
             showAiSheet -> showAiSheet = false
             showCompressDialog -> showCompressDialog = false
             showConvertToImagesDialog -> showConvertToImagesDialog = false
+            showMarkdownDialog -> showMarkdownDialog = false
             showOrganizeDialog -> showOrganizeDialog = false
             showWatermarkDialog -> showWatermarkDialog = false
             showSignatureDialog -> showSignatureDialog = false
@@ -542,6 +603,7 @@ fun EnhancedPdfViewerContent(
             onDiscard = {
                 showSaveDialog = false
                 hasUnsavedChanges = false
+                placedStamps.clear()
                 runCatching { workingPdfFile?.delete() }
                 workingPdfFile = null
                 if (isExitAfterSave) {
@@ -613,7 +675,44 @@ fun EnhancedPdfViewerContent(
                     hasUnsavedChanges = true
                     Toast.makeText(context, "PDF compressed", Toast.LENGTH_SHORT).show()
                 } else {
-                    Toast.makeText(context, "Compressed copy saved", Toast.LENGTH_SHORT).show()
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            val targetDir = DocumentShareHelper.resolveTargetDirectory(context, effectiveSourceUri)
+                            val destFile = generateSequence(1) { it + 1 }
+                                .map { index ->
+                                    val suffix = if (index == 1) " (Compressed)" else " (Compressed $index)"
+                                    File(targetDir, "$authenticBaseName$suffix.pdf")
+                                }
+                                .first { !it.exists() }
+                            compressedFile.copyTo(destFile, overwrite = true)
+                            if (!destFile.exists() || destFile.length() <= 0L) {
+                                error("Compressed file is empty")
+                            }
+                            runCatching { compressedFile.delete() }
+                            MediaScannerConnection.scanFile(
+                                context,
+                                arrayOf(destFile.absolutePath),
+                                arrayOf("application/pdf"),
+                                null
+                            )
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(
+                                    context,
+                                    "Saved copy to ${destFile.parentFile?.name ?: "folder"}: ${destFile.name}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        } catch (e: Exception) {
+                            runCatching { compressedFile.delete() }
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(
+                                    context,
+                                    "Save copy failed: ${e.message}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
                 }
             },
             onDismiss = { showCompressDialog = false }
@@ -626,6 +725,19 @@ fun EnhancedPdfViewerContent(
             sourceUri = currentWorkingUri,
             totalPages = totalPages,
             onDismiss = { showConvertToImagesDialog = false }
+        )
+    }
+
+    if (showMarkdownDialog) {
+        PdfToMarkdownDialog(
+            sourceUri = currentWorkingUri,
+            pdfName = fileName,
+            // "Save here" only when the original sits in a folder Prism can write to.
+            saveFolder = remember(effectiveSourceUri) {
+                DocumentShareHelper.resolveLocalFile(context, effectiveSourceUri)?.parentFile?.takeIf { it.canWrite() }
+            },
+            onSaved = { showMarkdownDialog = false },
+            onDismiss = { showMarkdownDialog = false }
         )
     }
 
@@ -642,6 +754,103 @@ fun EnhancedPdfViewerContent(
                 Toast.makeText(context, "Pages reorganized", Toast.LENGTH_SHORT).show()
             },
             onDismiss = { showOrganizeDialog = false }
+        )
+    }
+
+    // Load the outline and annotations before showing the sheet so it doesn't jump while growing.
+    fun openContents() {
+        scope.launch {
+            val password = pdfFragment?.currentDocumentPassword
+            if (outlineUri != currentWorkingUri) {
+                outline = PdfOperations.readOutline(context, currentWorkingUri, password)
+                outlineUri = currentWorkingUri
+            }
+            val targetUri = workingFileMutex.withLock {
+                workingPdfFile?.takeIf { it.exists() && it.length() > 0 }?.let { Uri.fromFile(it) }
+                    ?: currentWorkingUri
+            }
+            val fileAnnots = PdfOperations.readAnnotations(context, targetUri, password)
+            val validPages = if (totalPages > 0) 0 until totalPages else null
+            val stamps = if (validPages != null) placedStamps.filter { it.pageIndex in validPages } else placedStamps.toList()
+            annotationsList = (fileAnnots + stamps).sortedBy { it.pageIndex }
+            showContentsSheet = true
+        }
+    }
+
+    unlockRequest?.let { request ->
+        var unlockError by remember(request) { mutableStateOf<String?>(null) }
+        PdfPasswordDialog(
+            message = "Enter the password again to edit this PDF. The edited copy will not be password-protected.",
+            error = unlockError,
+            onDismiss = {
+                unlockRequest = null
+                request.complete(null)
+            },
+            onPasswordSubmit = { password ->
+                scope.launch {
+                    val decrypted = withContext(Dispatchers.IO) {
+                        runCatching {
+                            PdfSecurityService.decryptToCache(context, Uri.fromFile(workingPdfFile!!), password)
+                        }.getOrNull()
+                    }
+                    if (decrypted != null) {
+                        unlockRequest = null
+                        request.complete(decrypted)
+                    } else {
+                        unlockError = "Incorrect password"
+                    }
+                }
+            }
+        )
+    }
+
+    if (showPageNumbersDialog && workingPdfFile != null) {
+        PageNumbersDialog(
+            currentFile = workingPdfFile!!,
+            onApplySuccess = { newFile ->
+                showPageNumbersDialog = false
+                workingPdfFile = newFile
+                currentWorkingUri = Uri.fromFile(newFile)
+                pdfFragment?.documentUri = currentWorkingUri
+                hasUnsavedChanges = true
+                Toast.makeText(context, "Page numbers added", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { showPageNumbersDialog = false }
+        )
+    }
+
+    if ((showSplitDialog || showProtectDialog) && workingPdfFile != null) {
+        val targetDir = remember(effectiveSourceUri) { DocumentShareHelper.resolveTargetDirectory(context, effectiveSourceUri) }
+        if (showSplitDialog) {
+            SplitPdfDialog(
+                currentFile = workingPdfFile!!,
+                pageCount = totalPages,
+                baseName = authenticBaseName,
+                targetDir = targetDir,
+                onDismiss = { showSplitDialog = false }
+            )
+        } else {
+            ProtectPdfDialog(
+                currentFile = workingPdfFile!!,
+                baseName = authenticBaseName,
+                targetDir = targetDir,
+                onDismiss = { showProtectDialog = false }
+            )
+        }
+    }
+
+    if (showContentsSheet) {
+        PdfContentsSheet(
+            outline = outline,
+            bookmarkedPages = bookmarkedPages.sorted(),
+            annotations = annotationsList,
+            onJump = { page ->
+                showContentsSheet = false
+                pdfFragment?.scrollToPage(page)
+                currentPage = page
+            },
+            onRemoveBookmark = { page -> saveBookmarks(bookmarkedPages - page) },
+            onDismiss = { showContentsSheet = false }
         )
     }
 
@@ -728,7 +937,7 @@ fun EnhancedPdfViewerContent(
             pageCount = totalPages,
             currentPage = currentPage,
             renderedByLibreOffice = isOfficeConverted,
-            isBookmarked = isBookmarked,
+            isBookmarked = currentPage in bookmarkedPages,
             visible = showToolbars && !isAnnotating,
             hasUnsavedChanges = hasUnsavedChanges,
             isHorizontalScrollLocked = isHorizontalScrollLocked,
@@ -769,7 +978,7 @@ fun EnhancedPdfViewerContent(
                 interactionCount++
             },
             onBookmarkToggle = {
-                isBookmarked = !isBookmarked
+                saveBookmarks(if (currentPage in bookmarkedPages) bookmarkedPages - currentPage else bookmarkedPages + currentPage)
             },
             onAskAiClick = {
                 showAiSheet = true
@@ -798,7 +1007,13 @@ fun EnhancedPdfViewerContent(
                 }
             },
             onConvertToImagesClick = {
-                showConvertToImagesDialog = true
+                scope.launch {
+                    getOrCreateWorkingFile()
+                    showConvertToImagesDialog = true
+                }
+            },
+            onExportMarkdownClick = {
+                showMarkdownDialog = true
             },
             onOrganizePagesClick = {
                 scope.launch {
@@ -812,6 +1027,25 @@ fun EnhancedPdfViewerContent(
                     showWatermarkDialog = true
                 }
             },
+            onPageNumbersClick = {
+                scope.launch {
+                    getOrCreateWorkingFile()
+                    showPageNumbersDialog = true
+                }
+            },
+            onSplitClick = {
+                scope.launch {
+                    getOrCreateWorkingFile()
+                    showSplitDialog = true
+                }
+            },
+            onProtectClick = {
+                scope.launch {
+                    getOrCreateWorkingFile()
+                    showProtectDialog = true
+                }
+            },
+            onContentsClick = { openContents() },
             onInfoClick = {
                 showInfoDialog = true
                 interactionCount++
@@ -881,6 +1115,34 @@ fun EnhancedPdfViewerContent(
         )
 
         // ── In-place Floating Text Selection Ribbon (Updates only that page, no reload!) ───
+        fun applyTextMarkup(
+            type: AnnotationType,
+            colorArgb: Int,
+            emptyMsg: String,
+            doneMsg: String,
+            renderLocal: (androidx.pdf.PdfRect) -> Unit
+        ) {
+            val bounds = currentSelectionBounds.ifEmpty { pdfFragment?.currentSelectionBounds ?: emptyList() }
+            if (bounds.isEmpty()) {
+                Toast.makeText(context, emptyMsg, Toast.LENGTH_SHORT).show()
+                return
+            }
+            for (b in bounds) renderLocal(b)
+            hasUnsavedChanges = true
+            pdfFragment?.clearSelection()
+            selectedText = null
+            currentSelectionBounds = emptyList()
+            selectionAnchorPoint = null
+            Toast.makeText(context, doneMsg, Toast.LENGTH_SHORT).show()
+
+            scope.launch(Dispatchers.IO) {
+                workingFileMutex.withLock {
+                    val file = getOrCreateWorkingFile()
+                    PdfOperations.applyAnnotations(context, file, listOf(PdfAnnotationItem(type, bounds, colorArgb)))
+                }
+            }
+        }
+
         DocumentSelectionToolbar(
             visible = !selectedText.isNullOrBlank() && !isAnnotating,
             anchorPosition = selectionAnchorPoint,
@@ -893,82 +1155,30 @@ fun EnhancedPdfViewerContent(
                 }
             },
             onHighlight = { colorArgb ->
-                val bounds = currentSelectionBounds.ifEmpty { pdfFragment?.currentSelectionBounds ?: emptyList() }
-                if (bounds.isNotEmpty()) {
-                    for (b in bounds) {
-                        pdfFragment?.addHighlight(b, colorArgb.toInt())
-                    }
-                    hasUnsavedChanges = true
-                    pdfFragment?.clearSelection()
-                    selectedText = null
-                    currentSelectionBounds = emptyList()
-                    selectionAnchorPoint = null
-                    Toast.makeText(context, "Highlighted text", Toast.LENGTH_SHORT).show()
-
-                    scope.launch(Dispatchers.IO) {
-                        val file = getOrCreateWorkingFile()
-                        val item = PdfAnnotationItem(
-                            type = AnnotationType.HIGHLIGHT,
-                            bounds = bounds,
-                            colorArgb = colorArgb.toInt()
-                        )
-                        PdfOperations.applyAnnotations(context, file, listOf(item))
-                    }
-                } else {
-                    Toast.makeText(context, "Please select text to highlight", Toast.LENGTH_SHORT).show()
-                }
+                applyTextMarkup(
+                    type = AnnotationType.HIGHLIGHT,
+                    colorArgb = colorArgb.toInt(),
+                    emptyMsg = "Please select text to highlight",
+                    doneMsg = "Highlighted text"
+                ) { b -> pdfFragment?.addHighlight(b, colorArgb.toInt()) }
             },
             onUnderline = {
-                val bounds = currentSelectionBounds.ifEmpty { pdfFragment?.currentSelectionBounds ?: emptyList() }
-                if (bounds.isNotEmpty()) {
-                    for (b in bounds) {
-                        pdfFragment?.addUnderline(b, 0xFF1976D2.toInt())
-                    }
-                    hasUnsavedChanges = true
-                    pdfFragment?.clearSelection()
-                    selectedText = null
-                    currentSelectionBounds = emptyList()
-                    selectionAnchorPoint = null
-                    Toast.makeText(context, "Underlined text", Toast.LENGTH_SHORT).show()
-
-                    scope.launch(Dispatchers.IO) {
-                        val file = getOrCreateWorkingFile()
-                        val item = PdfAnnotationItem(
-                            type = AnnotationType.UNDERLINE,
-                            bounds = bounds,
-                            colorArgb = 0xFF1976D2.toInt()
-                        )
-                        PdfOperations.applyAnnotations(context, file, listOf(item))
-                    }
-                } else {
-                    Toast.makeText(context, "Please select text to underline", Toast.LENGTH_SHORT).show()
-                }
+                val underlineColor = 0xFF1976D2.toInt()
+                applyTextMarkup(
+                    type = AnnotationType.UNDERLINE,
+                    colorArgb = underlineColor,
+                    emptyMsg = "Please select text to underline",
+                    doneMsg = "Underlined text"
+                ) { b -> pdfFragment?.addUnderline(b, underlineColor) }
             },
             onStrike = {
-                val bounds = currentSelectionBounds.ifEmpty { pdfFragment?.currentSelectionBounds ?: emptyList() }
-                if (bounds.isNotEmpty()) {
-                    for (b in bounds) {
-                        pdfFragment?.addStrikethrough(b, 0xFFD32F2F.toInt())
-                    }
-                    hasUnsavedChanges = true
-                    pdfFragment?.clearSelection()
-                    selectedText = null
-                    currentSelectionBounds = emptyList()
-                    selectionAnchorPoint = null
-                    Toast.makeText(context, "Strikethrough applied", Toast.LENGTH_SHORT).show()
-
-                    scope.launch(Dispatchers.IO) {
-                        val file = getOrCreateWorkingFile()
-                        val item = PdfAnnotationItem(
-                            type = AnnotationType.STRIKETHROUGH,
-                            bounds = bounds,
-                            colorArgb = 0xFFD32F2F.toInt()
-                        )
-                        PdfOperations.applyAnnotations(context, file, listOf(item))
-                    }
-                } else {
-                    Toast.makeText(context, "Please select text for strikethrough", Toast.LENGTH_SHORT).show()
-                }
+                val strikeColor = 0xFFD32F2F.toInt()
+                applyTextMarkup(
+                    type = AnnotationType.STRIKETHROUGH,
+                    colorArgb = strikeColor,
+                    emptyMsg = "Please select text for strikethrough",
+                    doneMsg = "Strikethrough applied"
+                ) { b -> pdfFragment?.addStrikethrough(b, strikeColor) }
             },
             onAskAi = {
                 showAiSheet = true
@@ -1004,20 +1214,37 @@ fun EnhancedPdfViewerContent(
                 .padding(bottom = 24.dp)
                 .zIndex(2f)
         ) {
-            Surface(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(24.dp))
-                    .clickable { showGoToPageDialog = true },
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shadowElevation = 8.dp,
-                tonalElevation = 6.dp
-            ) {
-                Text(
-                    text = "${currentPage + 1} / $totalPages",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(24.dp))
+                        .clickable { showGoToPageDialog = true },
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shadowElevation = 8.dp,
+                    tonalElevation = 6.dp
+                ) {
+                    Text(
+                        text = "${currentPage + 1} / $totalPages",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                    )
+                }
+                Surface(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { openContents() },
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shadowElevation = 8.dp,
+                    tonalElevation = 6.dp
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bookmarks,
+                        contentDescription = "Contents & Bookmarks",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(10.dp).size(20.dp)
+                    )
+                }
             }
         }
 
@@ -1238,9 +1465,13 @@ fun EnhancedPdfViewerContent(
                                         for (st in strokes) {
                                             pdfFragment?.addStrokeItem(pNum, st)
                                         }
-                                        scope.launch(Dispatchers.IO) {
+                                    }
+                                    scope.launch(Dispatchers.IO) {
+                                        workingFileMutex.withLock {
                                             val file = getOrCreateWorkingFile()
-                                            PdfOperations.addStrokes(context, file, pNum, strokes)
+                                            for ((pNum, strokes) in strokesByPage) {
+                                                PdfOperations.addStrokes(context, file, pNum, strokes)
+                                            }
                                         }
                                     }
                                     hasUnsavedChanges = true
@@ -1296,9 +1527,15 @@ fun EnhancedPdfViewerContent(
                     } else currentStamp.bitmap
 
                     pdfFragment?.addStampItem(targetPage, finalBmp, pdfX, pdfY, targetW, targetH)
+                    placedStamps += PdfAnnotationEntry(
+                        pageIndex = targetPage,
+                        typeLabel = if (currentStamp.isSignature) "Signature" else "Image Stamp"
+                    )
                     scope.launch(Dispatchers.IO) {
-                        val file = getOrCreateWorkingFile()
-                        PdfOperations.stampBitmap(context, file, targetPage, finalBmp, pdfX, pdfY, targetW, targetH)
+                        workingFileMutex.withLock {
+                            val file = getOrCreateWorkingFile()
+                            PdfOperations.stampBitmap(context, file, targetPage, finalBmp, pdfX, pdfY, targetW, targetH)
+                        }
                     }
                     hasUnsavedChanges = true
                     pendingStamp = null

@@ -58,10 +58,13 @@ fun NetworkConnectionWizardScreen(tab: NetworkConnectionWizardTab) {
     var ftpSecurityMode by remember(editing?.id) { mutableStateOf(editing?.effectiveFtpSecurityMode ?: "PLAIN") }
     var authMethod by remember(editing?.id) {
         mutableStateOf(
-            editing?.effectiveAuthMethod ?: when (editing?.type ?: "FTP") {
-                "WebDav" -> "BASIC"
-                "LAN/SMB" -> "NTLM"
-                else -> "PASSWORD"
+            when (val type = editing?.type ?: "FTP") {
+                "LAN/SMB" -> when (val raw = editing?.effectiveAuthMethod?.uppercase()) {
+                    "GUEST", "ANONYMOUS" -> "GUEST"
+                    else -> "NTLM"
+                }
+                "WebDav" -> editing?.effectiveAuthMethod ?: "BASIC"
+                else -> editing?.effectiveAuthMethod ?: "PASSWORD"
             }
         )
     }
@@ -77,6 +80,7 @@ fun NetworkConnectionWizardScreen(tab: NetworkConnectionWizardTab) {
     var sftpCompression by remember(editing?.id) { mutableStateOf(editing?.effectiveSftpCompression ?: false) }
     var smbDomain by remember(editing?.id) { mutableStateOf(editing?.effectiveSmbDomain ?: "") }
     var smbEnableSmb2 by remember(editing?.id) { mutableStateOf(editing?.effectiveSmbEnableSmb2 ?: true) }
+    var showThumbnails by remember(editing?.id) { mutableStateOf(editing?.effectiveShowThumbnails ?: false) }
     var showAdvancedOptions by remember(editing?.id) { mutableStateOf(false) }
 
     var isTesting by remember { mutableStateOf(false) }
@@ -146,7 +150,8 @@ fun NetworkConnectionWizardScreen(tab: NetworkConnectionWizardTab) {
             verifySslCert = verifySslCert,
             sftpCompression = sftpCompression,
             smbDomain = smbDomain.trim(),
-            smbEnableSmb2 = smbEnableSmb2
+            smbEnableSmb2 = smbEnableSmb2,
+            showThumbnails = showThumbnails
         )
     }
 
@@ -926,6 +931,30 @@ fun NetworkConnectionWizardScreen(tab: NetworkConnectionWizardTab) {
                             }
                         }
 
+                        // Image thumbnails (off by default: downloads files over the network)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Show Thumbnails",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Preview thumbnails for images, videos, and PDFs over the network (uses data)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = showThumbnails,
+                                onCheckedChange = { showThumbnails = it }
+                            )
+                        }
+
                         // Timeouts & Keepalive: 2 clean rows
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
@@ -1017,12 +1046,21 @@ fun NetworkConnectionWizardScreen(tab: NetworkConnectionWizardTab) {
                         val success = withContext(Dispatchers.IO) {
                             try {
                                 client.connect()
-                                client.disconnect()
+                                if (selectedType == "LAN/SMB" && connectionModel.rootPath == "/") {
+                                    try {
+                                        client.listDirectory("/")
+                                    } catch (listErr: Exception) {
+                                        testError = "Connected to SMB server, but listing shares failed: ${listErr.message ?: listErr.javaClass.simpleName}"
+                                        return@withContext false
+                                    }
+                                }
                                 true
                             } catch (e: Exception) {
                                 e.printStackTrace()
                                 testError = e.message ?: e.javaClass.simpleName
                                 false
+                            } finally {
+                                try { client.disconnect() } catch (_: Exception) {}
                             }
                         }
 
@@ -1056,7 +1094,7 @@ fun NetworkConnectionWizardScreen(tab: NetworkConnectionWizardTab) {
                 } else {
                     Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Test Connection")
+                    Text("Test", maxLines = 1)
                 }
             }
 
@@ -1104,7 +1142,7 @@ fun NetworkConnectionWizardScreen(tab: NetworkConnectionWizardTab) {
             ) {
                 Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(if (editing != null) "Update Connection" else "Save Connection")
+                Text(if (editing != null) "Update" else "Save", maxLines = 1)
             }
         }
     }

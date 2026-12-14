@@ -205,12 +205,12 @@ fun SpreadsheetViewerScreen(
         else wb.sheets.getOrNull(sheetIndex) ?: wb.sheets[visibleSheetIndices.first()]
     }
 
-    val layout = remember(currentSheet, uiState.version) {
-        currentSheet?.let { SheetLayout(it) }
-    }
-
     val painter = remember(wb, paintTheme) {
         wb?.let { XlsxPainter(it, paintTheme) }
+    }
+
+    val layout = remember(currentSheet, uiState.version, painter) {
+        currentSheet?.let { SheetLayout(it, painter = painter) }
     }
 
     LaunchedEffect(uiState.version) {

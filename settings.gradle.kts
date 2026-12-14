@@ -26,8 +26,11 @@ dependencyResolutionManagement {
 rootProject.name = "File Explorer"
 include(":app")
 include(":baselineprofile")
+// Folder is camel-cased; case-sensitive file systems (Linux) otherwise see an empty project.
+project(":baselineprofile").projectDir = file("baselineProfile")
 include(":terminal-emulator")
 include(":terminal-view")
 include(":proot")
 include(":link2symlink")
+include(":usb-fs")
 

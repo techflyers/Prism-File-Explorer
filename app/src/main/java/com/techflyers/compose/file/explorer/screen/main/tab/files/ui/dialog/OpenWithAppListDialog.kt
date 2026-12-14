@@ -184,6 +184,7 @@ fun OpenWithAppListDialog(
                         Pair("Video", "video/*"),
                         Pair("Audio", "audio/*"),
                         Pair("Text", "text/plain"),
+                        Pair("Archive", "application/zip"),
                         Pair("Any", anyFileType)
                     ),
                     label = stringResource(R.string.mime_type),

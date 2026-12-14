@@ -3,9 +3,11 @@ package com.techflyers.compose.file.explorer.screen.textEditor.language
 import android.os.Bundle
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.screen.textEditor.keyword.KeywordManager
-import com.techflyers.compose.file.explorer.screen.textEditor.language.java.JavaFormatter
-import com.techflyers.compose.file.explorer.screen.textEditor.language.json.JsonFormatter
-import com.techflyers.compose.file.explorer.screen.textEditor.language.xml.XmlFormatter
+import com.techflyers.compose.file.explorer.screen.textEditor.formatter.BraceCodePrettyPrinter
+import com.techflyers.compose.file.explorer.screen.textEditor.formatter.JsonPrettyPrinter
+import com.techflyers.compose.file.explorer.screen.textEditor.formatter.MarkupPrettyPrinter
+import com.techflyers.compose.file.explorer.screen.textEditor.formatter.SqlPrettyPrinter
+import com.techflyers.compose.file.explorer.screen.textEditor.formatter.StylesheetPrettyPrinter
 import com.techflyers.compose.file.explorer.screen.textEditor.snippet.SnippetManager
 import io.github.rosemoe.sora.lang.completion.CompletionHelper
 import io.github.rosemoe.sora.lang.completion.CompletionPublisher
@@ -27,9 +29,12 @@ class PrismTextMateLanguage(
     val scopeName: String = grammar.scopeName,
 ) : TextMateLanguage(grammar, languageConfiguration, grammarRegistry, themeRegistry, collectIdentifiers) {
 
-    private val jsonFormatter by lazy { JsonFormatter() }
-    private val xmlFormatter by lazy { XmlFormatter() }
-    private val javaFormatter by lazy { JavaFormatter() }
+    private val jsonFormatter by lazy { JsonPrettyPrinter() }
+    private val xmlFormatter by lazy { MarkupPrettyPrinter(isHtmlMode = false) }
+    private val htmlFormatter by lazy { MarkupPrettyPrinter(isHtmlMode = true) }
+    private val stylesheetFormatter by lazy { StylesheetPrettyPrinter() }
+    private val braceCodeFormatter by lazy { BraceCodePrettyPrinter() }
+    private val sqlFormatter by lazy { SqlPrettyPrinter() }
 
     init {
         val keywords = KeywordManager.getKeywordsSync(scopeName)
@@ -65,7 +70,14 @@ class PrismTextMateLanguage(
         return when (scopeName) {
             "source.json" -> jsonFormatter
             "text.xml" -> xmlFormatter
-            "source.java", "source.kotlin" -> javaFormatter
+            "text.html.basic", "text.html.htmx", "text.html.php" -> htmlFormatter
+            "source.css", "source.css.scss", "source.css.less" -> stylesheetFormatter
+            "source.sql" -> sqlFormatter
+            "source.java", "source.kotlin",
+            "source.js", "source.js.jsx", "source.ts", "source.tsx",
+            "source.c", "source.cpp", "source.cs", "source.rust",
+            "source.go", "source.dart", "source.swift", "source.php",
+            "source.groovy" -> braceCodeFormatter
             else -> super.getFormatter()
         }
     }

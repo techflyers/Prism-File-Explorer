@@ -38,14 +38,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
 import com.anggrayudi.storage.extension.trimFileSeparator
-import com.google.gson.Gson
-import com.google.gson.GsonBuilder
-import com.google.gson.reflect.TypeToken
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType.anyFileType
 import com.techflyers.compose.file.explorer.screen.textEditor.TextEditorManager
 import io.github.rosemoe.sora.text.Content
 import io.github.rosemoe.sora.widget.CodeEditor
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileNotFoundException
@@ -302,20 +302,26 @@ fun <T> List<T>.padEnd(size: Int, value: T): List<T> {
 // JSON EXTENSIONS
 // =============================================================================
 
-inline fun <reified T> fromJson(json: String?): T? {
-    if (json == null) return null
-
-    runCatching {
-        return Gson().fromJson(json, object : TypeToken<T>() {}.type)
-    }
-
-    return null
+// Lenient on read so JSON written by the old Gson code (missing/extra/null fields, unknown enum names) still decodes.
+// encodeDefaults matches Gson, which always wrote every field.
+val appJson = Json {
+    ignoreUnknownKeys = true
+    coerceInputValues = true
+    explicitNulls = false
+    encodeDefaults = true
+    isLenient = true
+    allowSpecialFloatingPointValues = true
 }
 
-fun <T> T.toJson(prettyPrint: Boolean = true): String {
-    return GsonBuilder().apply {
-        if (prettyPrint) setPrettyPrinting()
-    }.create().toJson(this)
+val appJsonPretty = Json(appJson) { prettyPrint = true }
+
+inline fun <reified T> fromJson(json: String?): T? {
+    if (json == null) return null
+    return runCatching { appJson.decodeFromString<T>(json) }.getOrNull()
+}
+
+inline fun <reified T> T.toJson(prettyPrint: Boolean = true): String {
+    return (if (prettyPrint) appJsonPretty else appJson).encodeToString(this)
 }
 
 // =============================================================================

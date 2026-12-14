@@ -1,5 +1,6 @@
 package com.techflyers.compose.file.explorer.screen.main.tab.files.ui.dialog
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -8,6 +9,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,6 +37,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -51,6 +54,8 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
@@ -61,8 +66,12 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tab
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -72,6 +81,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -121,18 +131,124 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.Content
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.VirtualFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.provider.CalculationProgress
+import com.techflyers.compose.file.explorer.screen.main.tab.files.provider.ComparisonSessionManager
 import com.techflyers.compose.file.explorer.screen.main.tab.files.provider.ContentPropertiesProvider
 import com.techflyers.compose.file.explorer.screen.main.tab.files.provider.PropertiesState
 import com.techflyers.compose.file.explorer.screen.main.tab.files.provider.SavedDirectoryComparisonStore
 import com.techflyers.compose.file.explorer.screen.main.tab.files.service.FolderLockStore
 import com.techflyers.compose.file.explorer.screen.main.tab.files.task.DeleteTask
 import com.techflyers.compose.file.explorer.screen.main.tab.files.task.DeleteTaskParameters
+import com.techflyers.compose.file.explorer.screen.main.tab.files.task.DirectoryComparisonTask
+import com.techflyers.compose.file.explorer.screen.main.tab.files.task.DirectoryComparisonTaskParameters
 import com.techflyers.compose.file.explorer.screen.main.tab.nfile_tools.ui.FileSelectionDialog
 import com.techflyers.compose.file.explorer.screen.main.ui.TooltipIconButton
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import java.io.File
+
+private val ALL_COMPARISON_COLUMNS = listOf(
+    "Filename",
+    "Result",
+    "#1 Date",
+    "#2 Date",
+    "#1 Size",
+    "#2 Size",
+    "Extension"
+)
+
+private val DEFAULT_COMPARISON_COLUMNS = listOf("Filename", "Result")
+
+private fun mapComparisonColumnToken(rawToken: String): String? {
+    val normalized = rawToken
+        .trim()
+        .removePrefix("[")
+        .removeSuffix("]")
+        .trim()
+        .removePrefix("\"")
+        .removeSuffix("\"")
+        .trim()
+        .lowercase()
+    return when (normalized) {
+        "filename" -> "Filename"
+        "result" -> "Result"
+        "left_date", "left date", "#1 date" -> "#1 Date"
+        "right_date", "right date", "#2 date" -> "#2 Date"
+        "left_size", "left size", "#1 size" -> "#1 Size"
+        "right_size", "right size", "#2 size" -> "#2 Size"
+        "extension" -> "Extension"
+        else -> null
+    }
+}
+
+private fun parseComparisonColumns(raw: String): List<String> {
+    val trimmed = raw.trim()
+    val tokens = if (trimmed.startsWith("[")) {
+        try {
+            val arr = JSONArray(trimmed)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    add(arr.optString(i, ""))
+                }
+            }
+        } catch (_: Exception) {
+            trimmed.split(",")
+        }
+    } else {
+        trimmed.split(",")
+    }
+    return tokens.mapNotNull(::mapComparisonColumnToken)
+        .distinct()
+        .ifEmpty { DEFAULT_COMPARISON_COLUMNS }
+}
+
+private fun serializeComparisonColumns(columns: List<String>): String {
+    val arr = JSONArray()
+    columns.forEach { col ->
+        val key = when (col) {
+            "Filename" -> "filename"
+            "Result" -> "result"
+            "#1 Date" -> "left_date"
+            "#2 Date" -> "right_date"
+            "#1 Size" -> "left_size"
+            "#2 Size" -> "right_size"
+            "Extension" -> "extension"
+            else -> col.lowercase()
+        }
+        arr.put(key)
+    }
+    return arr.toString()
+}
+
+@Composable
+private fun DeleteComparisonItemDialog(
+    target: ContentHolder?,
+    onDismiss: () -> Unit,
+    onConfirmDelete: (ContentHolder) -> Unit
+) {
+    target?.let { item ->
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(stringResource(R.string.delete)) },
+            text = {
+                Text(
+                    "Are you sure you want to delete \"${item.displayName}\" (${item.size.toFormattedSize()})?"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { onConfirmDelete(item) }) {
+                    Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+}
 
 @Composable
 fun FilePropertiesDialog(
@@ -148,16 +264,25 @@ fun FilePropertiesDialog(
         var currentSelection by remember(initialSelection) {
             mutableStateOf(initialSelection)
         }
+        var navigationStack by remember(initialSelection) {
+            mutableStateOf<List<List<ContentHolder>>>(emptyList())
+        }
         var showComparisonPicker by remember { mutableStateOf(false) }
+        var pendingAlgoSwitch by remember { mutableStateOf<String?>(null) }
 
         val contentPropertiesProvider = remember(currentSelection) {
-            ContentPropertiesProvider(currentSelection)
+            ComparisonSessionManager.getOrCreate(currentSelection)
         }
         val uiState by contentPropertiesProvider.uiState.collectAsState()
+        val hasStarted by contentPropertiesProvider.hasStarted.collectAsState()
+        val isPaused by contentPropertiesProvider.isPaused.collectAsState()
+        val isCompleted by contentPropertiesProvider.isCompleted.collectAsState()
 
-        DisposableEffect(contentPropertiesProvider) {
+        DisposableEffect(contentPropertiesProvider, currentSelection.size) {
             onDispose {
-                contentPropertiesProvider.cleanup()
+                if (currentSelection.size <= 1) {
+                    contentPropertiesProvider.cleanup()
+                }
             }
         }
 
@@ -205,13 +330,22 @@ fun FilePropertiesDialog(
         val checksumGroups by (multipleDetails?.duplicateGroups ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyList()) }).collectAsState()
         val twoFileComparison by (multipleDetails?.twoFileComparison ?: remember { kotlinx.coroutines.flow.MutableStateFlow(null) }).collectAsState()
 
+        val navigateBackInPopup: () -> Unit = {
+            if (navigationStack.isNotEmpty()) {
+                val prev = navigationStack.last()
+                navigationStack = navigationStack.dropLast(1)
+                currentSelection = prev
+            }
+        }
+
         val handleExplicitClose: () -> Unit = {
-            if (currentSelection.size >= 2) {
-                val names = currentSelection.take(3).joinToString(" vs ") { it.displayName }
+            val topSelection = navigationStack.firstOrNull() ?: currentSelection
+            if (topSelection.size >= 2) {
+                val names = topSelection.take(3).joinToString(" vs ") { it.displayName }
                 globalClass.mainActivityManager.recordClosedComparison(
                     title = "Comparison: $names",
-                    subtitle = "${currentSelection.size} items compared",
-                    selectionPaths = currentSelection.map { it.uniquePath }
+                    subtitle = "${topSelection.size} items compared",
+                    selectionPaths = topSelection.map { it.uniquePath }
                 )
             }
             onDismissRequest()
@@ -219,8 +353,11 @@ fun FilePropertiesDialog(
 
         BottomSheetDialog(
             onDismissRequest = handleExplicitClose,
-            preventSwipeDismiss = true
+            requireSecondPullToDismiss = true
         ) {
+            BackHandler(enabled = navigationStack.isNotEmpty()) {
+                navigateBackInPopup()
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -232,6 +369,19 @@ fun FilePropertiesDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    if (navigationStack.isNotEmpty()) {
+                        IconButton(
+                            onClick = navigateBackInPopup,
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = stringResource(R.string.back)
+                            )
+                        }
+                    }
                     Text(
                         text = title,
                         style = MaterialTheme.typography.headlineSmall,
@@ -255,6 +405,122 @@ fun FilePropertiesDialog(
                     thickness = 1.dp,
                     color = MaterialTheme.colorScheme.outlineVariant
                 )
+                if (currentSelection.size >= 2) {
+                    Space(8.dp)
+                    if (!hasStarted) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Algorithm: ${contentPropertiesProvider.activeAlgorithm}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = { contentPropertiesProvider.startComparison() },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Space(4.dp)
+                                Text("Start Comparison", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (!isCompleted) {
+                                OutlinedButton(
+                                    onClick = { contentPropertiesProvider.togglePause() },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Space(4.dp)
+                                    Text(
+                                        text = if (isPaused) "Resume" else "Pause",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val taskId = contentPropertiesProvider.currentTaskId
+                                        val existingTask = taskId?.let { globalClass.taskManager.getTask(it) }
+                                        if (existingTask == null) {
+                                            val bgTask = DirectoryComparisonTask(currentSelection)
+                                            contentPropertiesProvider.currentTaskId = bgTask.id
+                                            globalClass.taskManager.addTaskAndRunInBackground(
+                                                bgTask,
+                                                DirectoryComparisonTaskParameters()
+                                            )
+                                        }
+                                        showMsg("Comparison running in background")
+                                        onDismissRequest()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.OpenInBrowser,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Space(4.dp)
+                                    Text("Background", style = MaterialTheme.typography.labelSmall)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        ComparisonSessionManager.removeSession(currentSelection)
+                                        onDismissRequest()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Stop,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Space(4.dp)
+                                    Text(
+                                        "Cancel",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { contentPropertiesProvider.reload() },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Space(4.dp)
+                                Text("Re-compare", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
                 Space(12.dp)
 
                 val propertiesListState = rememberLazyListState()
@@ -267,16 +533,9 @@ fun FilePropertiesDialog(
                 val onDemandSha256Map = remember { mutableStateMapOf<String, String>() }
                 var isComputingAllSha256 by remember { mutableStateOf(false) }
 
-                val configuredColumnsCsv = globalClass.preferencesManager.comparisonTableColumnsJson
-                var enabledColumns by remember(configuredColumnsCsv) {
-                    mutableStateOf(
-                        configuredColumnsCsv.split(",")
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() }
-                            .ifEmpty {
-                                listOf("Filename", "Result", "Left Date", "Right Date", "Left Size", "Right Size", "Extension")
-                            }
-                    )
+                val configuredColumnsRaw = globalClass.preferencesManager.comparisonTableColumnsJson
+                var enabledColumns by remember(configuredColumnsRaw) {
+                    mutableStateOf(parseComparisonColumns(configuredColumnsRaw))
                 }
 
                 LazyColumn(
@@ -335,13 +594,13 @@ fun FilePropertiesDialog(
                                 enabledColumns = enabledColumns,
                                 onUpdateColumns = { updated ->
                                     enabledColumns = updated
-                                    globalClass.preferencesManager.comparisonTableColumnsJson = updated.joinToString(",")
+                                    globalClass.preferencesManager.comparisonTableColumnsJson =
+                                        serializeComparisonColumns(updated)
                                 },
                                 showHashAlgorithmHelp = showHashAlgorithmHelp,
                                 onToggleHashAlgorithmHelp = { showHashAlgorithmHelp = !showHashAlgorithmHelp },
                                 onSwitchHashAlgorithm = { newAlgo ->
-                                    globalClass.preferencesManager.comparisonHashAlgorithm = newAlgo
-                                    contentPropertiesProvider.reload()
+                                    pendingAlgoSwitch = newAlgo
                                 },
                                 onDemandSha256Map = onDemandSha256Map,
                                 isComputingAllSha256 = isComputingAllSha256,
@@ -381,6 +640,7 @@ fun FilePropertiesDialog(
                                     }
                                 },
                                 onInspectSingleFileInPopup = { holder ->
+                                    navigationStack = navigationStack + listOf(currentSelection)
                                     currentSelection = listOf(holder)
                                 },
                                 onDeleteFile = { fileToDelete = it },
@@ -393,35 +653,53 @@ fun FilePropertiesDialog(
             }
         }
 
-        // Delete Confirmation Dialog inside Properties/Comparison
-        fileToDelete?.let { target ->
+        DeleteComparisonItemDialog(
+            target = fileToDelete,
+            onDismiss = { fileToDelete = null },
+            onConfirmDelete = { target ->
+                val path = target.uniquePath
+                fileToDelete = null
+                deletedPaths = deletedPaths + path
+                globalClass.taskManager.addTaskAndRun(
+                    DeleteTask(listOf(target)),
+                    DeleteTaskParameters()
+                )
+                globalClass.showMsg("Deleted ${target.displayName}")
+            }
+        )
+
+        pendingAlgoSwitch?.let { algo ->
             AlertDialog(
-                onDismissRequest = { fileToDelete = null },
-                title = { Text(stringResource(R.string.delete)) },
+                onDismissRequest = { pendingAlgoSwitch = null },
+                title = { Text("Switch Hash Algorithm to $algo?") },
                 text = {
                     Text(
-                        "Are you sure you want to delete \"${target.displayName}\" (${target.size.toFormattedSize()})?"
+                        "Restart the comparison using $algo now. Would you like to use $algo only for this comparison or set it as your default?"
                     )
                 },
                 confirmButton = {
                     TextButton(
                         onClick = {
-                            val path = target.uniquePath
-                            fileToDelete = null
-                            deletedPaths = deletedPaths + path
-                            globalClass.taskManager.addTaskAndRun(
-                                DeleteTask(listOf(target)),
-                                DeleteTaskParameters()
-                            )
-                            globalClass.showMsg("Deleted ${target.displayName}")
+                            pendingAlgoSwitch = null
+                            contentPropertiesProvider.switchHashAlgorithm(algo, saveAsDefault = true)
                         }
                     ) {
-                        Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error)
+                        Text("Make Default")
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { fileToDelete = null }) {
-                        Text(stringResource(R.string.cancel))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { pendingAlgoSwitch = null }) {
+                            Text(stringResource(R.string.cancel))
+                        }
+                        TextButton(
+                            onClick = {
+                                pendingAlgoSwitch = null
+                                contentPropertiesProvider.switchHashAlgorithm(algo, saveAsDefault = false)
+                            }
+                        ) {
+                            Text("This Comparison Only")
+                        }
                     }
                 }
             )
@@ -471,21 +749,14 @@ fun SavedDirectoryComparisonDialog(
     val onDemandSha256Map = remember { mutableStateMapOf<String, String>() }
     var isComputingAllSha256 by remember { mutableStateOf(false) }
 
-    val configuredColumnsCsv = globalClass.preferencesManager.comparisonTableColumnsJson
-    var enabledColumns by remember(configuredColumnsCsv) {
-        mutableStateOf(
-            configuredColumnsCsv.split(",")
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .ifEmpty {
-                    listOf("Filename", "Result", "Left Date", "Right Date", "Left Size", "Right Size", "Extension")
-                }
-        )
+    val configuredColumnsRaw = globalClass.preferencesManager.comparisonTableColumnsJson
+    var enabledColumns by remember(configuredColumnsRaw) {
+        mutableStateOf(parseComparisonColumns(configuredColumnsRaw))
     }
 
     BottomSheetDialog(
         onDismissRequest = onDismissRequest,
-        preventSwipeDismiss = true
+        requireSecondPullToDismiss = true
     ) {
         Column(
             modifier = Modifier
@@ -592,7 +863,8 @@ fun SavedDirectoryComparisonDialog(
                         enabledColumns = enabledColumns,
                         onUpdateColumns = { updated ->
                             enabledColumns = updated
-                            globalClass.preferencesManager.comparisonTableColumnsJson = updated.joinToString(",")
+                            globalClass.preferencesManager.comparisonTableColumnsJson =
+                                serializeComparisonColumns(updated)
                         },
                         showHashAlgorithmHelp = showHashAlgorithmHelp,
                         onToggleHashAlgorithmHelp = { showHashAlgorithmHelp = !showHashAlgorithmHelp },
@@ -664,38 +936,20 @@ fun SavedDirectoryComparisonDialog(
         }
     }
 
-    fileToDelete?.let { target ->
-        AlertDialog(
-            onDismissRequest = { fileToDelete = null },
-            title = { Text(stringResource(R.string.delete)) },
-            text = {
-                Text(
-                    "Are you sure you want to delete \"${target.displayName}\" (${target.size.toFormattedSize()})?"
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val path = target.uniquePath
-                        fileToDelete = null
-                        deletedPaths = deletedPaths + path
-                        globalClass.taskManager.addTaskAndRun(
-                            DeleteTask(listOf(target)),
-                            DeleteTaskParameters()
-                        )
-                        globalClass.showMsg("Deleted ${target.displayName}")
-                    }
-                ) {
-                    Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { fileToDelete = null }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            }
-        )
-    }
+    DeleteComparisonItemDialog(
+        target = fileToDelete,
+        onDismiss = { fileToDelete = null },
+        onConfirmDelete = { target ->
+            val path = target.uniquePath
+            fileToDelete = null
+            deletedPaths = deletedPaths + path
+            globalClass.taskManager.addTaskAndRun(
+                DeleteTask(listOf(target)),
+                DeleteTaskParameters()
+            )
+            globalClass.showMsg("Deleted ${target.displayName}")
+        }
+    )
 }
 
 @Composable
@@ -1235,20 +1489,14 @@ private fun TwoFileChecksumRow(
                 text = fileName,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                softWrap = false
+                color = MaterialTheme.colorScheme.onSurface
             )
             Text(
                 text = "$primaryAlgo: ${primaryHash.take(12)}... • SHA-256: ${sha256.take(12)}...",
                 style = MaterialTheme.typography.bodySmall.copy(
                     fontFamily = FontFamily.Monospace
                 ),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                softWrap = false
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         if (sha256.isNotBlank()) {
@@ -1311,10 +1559,7 @@ private fun DuplicateGroupCard(
                                 fontFamily = FontFamily.Monospace
                             ),
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            softWrap = false
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                     Text(
@@ -1410,18 +1655,12 @@ private fun DuplicateGroupCard(
                                 text = file.displayName,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                softWrap = false
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
                                 text = file.uniquePath,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                softWrap = false
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
                                 text = file.size.toFormattedSize(),
@@ -1503,7 +1742,7 @@ private fun DuplicateGroupCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 private fun LazyListScope.directoryComparisonLazyItems(
     comp: PropertiesState.DirectoryComparisonResult?,
     statusText: StateFlow<String>?,
@@ -1619,11 +1858,7 @@ private fun LazyListScope.directoryComparisonLazyItems(
 
                         comp.folderNames.forEachIndexed { idx, name ->
                             val path = comp.folderPaths.getOrNull(idx) ?: ""
-                            val sideTag = when (idx) {
-                                0 -> "LEFT"
-                                1 -> "RIGHT"
-                                else -> "DIR #${idx + 1}"
-                            }
+                            val sideTag = "#${idx + 1}"
                             val sideColor = when (idx) {
                                 0 -> leftColor
                                 1 -> rightColor
@@ -1631,7 +1866,7 @@ private fun LazyListScope.directoryComparisonLazyItems(
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalAlignment = Alignment.Top,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Surface(
@@ -1652,19 +1887,13 @@ private fun LazyListScope.directoryComparisonLazyItems(
                                         text = name,
                                         style = MaterialTheme.typography.bodySmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        softWrap = false
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
                                     if (path.isNotBlank()) {
                                         Text(
                                             text = path,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            softWrap = false
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
@@ -1677,23 +1906,19 @@ private fun LazyListScope.directoryComparisonLazyItems(
                         )
 
                         Text(
-                            text = "Identical (Matching files): $matchingFilesCount  •  Different content (Mismatched): $mismatchedFilesCount",
+                            text = "Identical: $matchingFilesCount  •  Different content: $mismatchedFilesCount",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         uniqueByFolder.entries.forEachIndexed { idx, (folderLabel, count) ->
-                            val sideTag = when (idx) {
-                                0 -> "LEFT"
-                                1 -> "RIGHT"
-                                else -> "DIR #${idx + 1}"
-                            }
+                            val sideTag = "#${idx + 1}"
                             val sideColor = when (idx) {
                                 0 -> leftColor
                                 1 -> rightColor
                                 else -> MaterialTheme.colorScheme.tertiary
                             }
                             Text(
-                                text = "Only in $sideTag ($folderLabel): $count",
+                                text = "Unique to $sideTag ($folderLabel): $count",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (count > 0) sideColor else MaterialTheme.colorScheme.onSurfaceVariant
@@ -1804,7 +2029,7 @@ private fun LazyListScope.directoryComparisonLazyItems(
                                 )
                                 Space(4.dp)
                                 Text(
-                                    text = if (isComputingAllSha256) "Computing SHA-256..." else "Verify All with SHA-256",
+                                    text = if (isComputingAllSha256) "Computing SHA-256..." else "Verify Visible (SHA-256)",
                                     style = MaterialTheme.typography.labelSmall
                                 )
                             }
@@ -1903,6 +2128,15 @@ private fun LazyListScope.directoryComparisonLazyItems(
                                 )
                             }
                         )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         if (viewMode == "CARDS") {
                             FilterChip(
                                 selected = actionButtonLayout == "GRID_2X2",
@@ -1943,15 +2177,6 @@ private fun LazyListScope.directoryComparisonLazyItems(
                     }
 
                     AnimatedVisibility(visible = viewMode == "TABLE" && showColumnSelector) {
-                        val allColumns = listOf(
-                            "Filename",
-                            "Result",
-                            "Left Date",
-                            "Right Date",
-                            "Left Size",
-                            "Right Size",
-                            "Extension"
-                        )
                         FlowRow(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1959,7 +2184,7 @@ private fun LazyListScope.directoryComparisonLazyItems(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            allColumns.forEach { col ->
+                            ALL_COMPARISON_COLUMNS.forEach { col ->
                                 val isSelected = col in enabledColumns
                                 FilterChip(
                                     selected = isSelected,
@@ -1967,7 +2192,7 @@ private fun LazyListScope.directoryComparisonLazyItems(
                                         val next = if (isSelected && enabledColumns.size > 1) {
                                             enabledColumns - col
                                         } else if (!isSelected) {
-                                            allColumns.filter { it in enabledColumns || it == col }
+                                            ALL_COMPARISON_COLUMNS.filter { it in enabledColumns || it == col }
                                         } else {
                                             enabledColumns
                                         }
@@ -1999,23 +2224,94 @@ private fun LazyListScope.directoryComparisonLazyItems(
                 )
             }
         } else {
-            items(
-                items = filteredEntries,
-                key = { entry -> "comp_entry_${entry.relativePath}" },
-                contentType = { "comp_entry_card" }
-            ) { entry ->
-                DirectoryComparisonEntryCard(
-                    entry = entry,
-                    actionButtonLayout = actionButtonLayout,
-                    onDemandSha256Map = onDemandSha256Map,
-                    onComputeSingleSha256 = onComputeSingleSha256,
-                    onInspectSingleFileInPopup = onInspectSingleFileInPopup,
-                    tab = tab,
-                    context = context,
-                    coroutineScope = coroutineScope,
-                    onDeleteFile = onDeleteFile,
-                    onDismissRequest = onDismissRequest
-                )
+            val modifiedGroup = filteredEntries.filter { it.status == PropertiesState.DirectoryEntryStatus.MODIFIED }
+            val uniqueGroups = filteredEntries
+                .filter { it.status == PropertiesState.DirectoryEntryStatus.UNIQUE }
+                .groupBy { it.entriesByFolder.minOfOrNull { info -> info.folderIndex } ?: 0 }
+                .toSortedMap()
+            val identicalGroup = filteredEntries.filter { it.status == PropertiesState.DirectoryEntryStatus.IDENTICAL }
+
+            data class ComparisonSection(
+                val key: String,
+                val title: String,
+                val accentColor: Color,
+                val items: List<PropertiesState.DirectoryComparisonEntry>
+            )
+
+            val sections = buildList {
+                if (modifiedGroup.isNotEmpty()) {
+                    add(
+                        ComparisonSection(
+                            key = "sec_modified",
+                            title = "Different (${modifiedGroup.size})",
+                            accentColor = Color(0xFFD32F2F),
+                            items = modifiedGroup
+                        )
+                    )
+                }
+                uniqueGroups.forEach { (folderIdx, list) ->
+                    val folderLabel = comp.folderNames.getOrNull(folderIdx) ?: "Directory #${folderIdx + 1}"
+                    val accent = when (folderIdx) {
+                        0 -> Color(0xFF1E88E5)
+                        1 -> Color(0xFFD84315)
+                        else -> Color(0xFF6A1B9A)
+                    }
+                    add(
+                        ComparisonSection(
+                            key = "sec_unique_$folderIdx",
+                            title = "Unique to #${folderIdx + 1}: $folderLabel (${list.size})",
+                            accentColor = accent,
+                            items = list
+                        )
+                    )
+                }
+                if (identicalGroup.isNotEmpty()) {
+                    add(
+                        ComparisonSection(
+                            key = "sec_identical",
+                            title = "Identical (${identicalGroup.size})",
+                            accentColor = Color(0xFF2E7D32),
+                            items = identicalGroup
+                        )
+                    )
+                }
+            }
+
+            sections.forEach { section ->
+                stickyHeader(key = section.key, contentType = "comp_section_header") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, section.accentColor.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = section.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = section.accentColor,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+                items(
+                    items = section.items,
+                    key = { entry -> "comp_entry_${section.key}_${entry.relativePath}" },
+                    contentType = { "comp_entry_card" }
+                ) { entry ->
+                    DirectoryComparisonEntryCard(
+                        entry = entry,
+                        actionButtonLayout = actionButtonLayout,
+                        onDemandSha256Map = onDemandSha256Map,
+                        onComputeSingleSha256 = onComputeSingleSha256,
+                        onInspectSingleFileInPopup = onInspectSingleFileInPopup,
+                        tab = tab,
+                        context = context,
+                        coroutineScope = coroutineScope,
+                        onDeleteFile = onDeleteFile,
+                        onDismissRequest = onDismissRequest
+                    )
+                }
             }
         }
     }
@@ -2039,17 +2335,9 @@ private fun DirectoryComparisonEntryCard(
 
     val firstUniqueIdx = entry.entriesByFolder.firstOrNull()?.folderIndex ?: 0
     val statusLabel = when (entry.status) {
-        PropertiesState.DirectoryEntryStatus.IDENTICAL -> "IDENTICAL"
-        PropertiesState.DirectoryEntryStatus.MODIFIED -> "DIFFERENT"
-        PropertiesState.DirectoryEntryStatus.UNIQUE -> {
-            val sidePrefix = when (firstUniqueIdx) {
-                0 -> "ONLY IN LEFT"
-                1 -> "ONLY IN RIGHT"
-                else -> "ONLY IN DIR #${firstUniqueIdx + 1}"
-            }
-            val presentIn = entry.entriesByFolder.joinToString(", ") { it.folderName }
-            "$sidePrefix ($presentIn)"
-        }
+        PropertiesState.DirectoryEntryStatus.IDENTICAL -> "Identical"
+        PropertiesState.DirectoryEntryStatus.MODIFIED -> "Different"
+        PropertiesState.DirectoryEntryStatus.UNIQUE -> "Unique (#${firstUniqueIdx + 1})"
     }
     val statusColor = when (entry.status) {
         PropertiesState.DirectoryEntryStatus.IDENTICAL -> MaterialTheme.colorScheme.primary
@@ -2098,10 +2386,7 @@ private fun DirectoryComparisonEntryCard(
                             text = entry.relativePath,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            softWrap = false
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
@@ -2152,11 +2437,7 @@ private fun DirectoryComparisonEntryCard(
             }
 
             entry.entriesByFolder.forEach { info ->
-                val sideTag = when (info.folderIndex) {
-                    0 -> "LEFT"
-                    1 -> "RIGHT"
-                    else -> "DIR #${info.folderIndex + 1}"
-                }
+                val sideTag = "#${info.folderIndex + 1}"
                 val sideColor = when (info.folderIndex) {
                     0 -> leftColor
                     1 -> rightColor
@@ -2187,7 +2468,7 @@ private fun DirectoryComparisonEntryCard(
                         verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalAlignment = Alignment.Top,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Surface(
@@ -2206,10 +2487,7 @@ private fun DirectoryComparisonEntryCard(
                                 text = "${info.folderName} • ${info.size.toFormattedSize()} • ${info.lastModified.toFormattedDate()}",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                softWrap = false
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         }
 
@@ -2452,216 +2730,395 @@ private fun WinMergeSpreadsheetTable(
     onDismissRequest: () -> Unit
 ) {
     val hScroll = rememberScrollState()
-    val leftName = comp.folderNames.getOrNull(0) ?: "Left"
-    val rightName = comp.folderNames.getOrNull(1) ?: "Right"
+    val leftName = comp.folderNames.getOrNull(0) ?: "#1"
+    val rightName = comp.folderNames.getOrNull(1) ?: "#2"
     val leftColor = Color(0xFF1E88E5)
     val rightColor = Color(0xFFD84315)
 
-    Card(
+    var sortColumn by remember { mutableStateOf<String?>(null) }
+    var sortAscending by remember { mutableStateOf(true) }
+    var selectedRowKeys by remember { mutableStateOf(setOf<String>()) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+
+    val displayedEntries = remember(entries, sortColumn, sortAscending) {
+        val col = sortColumn
+        if (col == null) {
+            entries
+        } else {
+            val baseComparator = Comparator<PropertiesState.DirectoryComparisonEntry> { a, b ->
+                val aLeft = a.entriesByFolder.find { it.folderIndex == 0 }
+                val aRight = a.entriesByFolder.find { it.folderIndex == 1 }
+                val bLeft = b.entriesByFolder.find { it.folderIndex == 0 }
+                val bRight = b.entriesByFolder.find { it.folderIndex == 1 }
+                when (col) {
+                    "Filename" -> a.relativePath.lowercase().compareTo(b.relativePath.lowercase())
+                    "Result" -> a.status.ordinal.compareTo(b.status.ordinal)
+                    "#1 Date" -> (aLeft?.lastModified ?: -1L).compareTo(bLeft?.lastModified ?: -1L)
+                    "#2 Date" -> (aRight?.lastModified ?: -1L).compareTo(bRight?.lastModified ?: -1L)
+                    "#1 Size" -> (aLeft?.size ?: -1L).compareTo(bLeft?.size ?: -1L)
+                    "#2 Size" -> (aRight?.size ?: -1L).compareTo(bRight?.size ?: -1L)
+                    "Extension" -> a.relativePath.substringAfterLast('.', "").lowercase()
+                        .compareTo(b.relativePath.substringAfterLast('.', "").lowercase())
+                    else -> 0
+                }
+            }
+            if (sortAscending) entries.sortedWith(baseComparator)
+            else entries.sortedWith(baseComparator.reversed())
+        }
+    }
+
+    val selectedHolders = remember(displayedEntries, selectedRowKeys) {
+        displayedEntries
+            .filter { it.relativePath in selectedRowKeys }
+            .mapNotNull { entry ->
+                entry.entriesByFolder.find { it.folderIndex == 0 }?.holder
+                    ?: entry.entriesByFolder.firstOrNull()?.holder
+            }
+    }
+
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ),
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(hScroll)
-        ) {
-            Row(
-                modifier = Modifier
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+        AnimatedVisibility(visible = selectedHolders.isNotEmpty()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                ),
+                shape = RoundedCornerShape(8.dp)
             ) {
-                enabledColumns.forEach { col ->
-                    val width = when (col) {
-                        "Filename" -> 190.dp
-                        "Result" -> 135.dp
-                        "Left Date", "Right Date" -> 130.dp
-                        "Left Size", "Right Size" -> 90.dp
-                        "Extension" -> 75.dp
-                        else -> 110.dp
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "${selectedHolders.size} selected",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (selectedHolders.size == 1) {
+                        OutlinedButton(
+                            onClick = {
+                                onDismissRequest()
+                                tab.openFile(context, selectedHolders.first())
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Text(stringResource(R.string.open), style = MaterialTheme.typography.labelSmall)
+                        }
                     }
-                    val headerTitle = when (col) {
-                        "Left Date" -> "Left Date ($leftName)"
-                        "Right Date" -> "Right Date ($rightName)"
-                        "Left Size" -> "Left Size"
-                        "Right Size" -> "Right Size"
-                        else -> col
+                    OutlinedButton(
+                        onClick = {
+                            if (selectedHolders.size == 1) {
+                                onDeleteFile(selectedHolders.first())
+                            } else {
+                                showBatchDeleteConfirm = true
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text(
+                            "${stringResource(R.string.delete)} (${selectedHolders.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    TextButton(
+                        onClick = { selectedRowKeys = emptySet() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text("Clear", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ),
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(hScroll)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val allKeys = displayedEntries.map { it.relativePath }.toSet()
+                    val allChecked = allKeys.isNotEmpty() && selectedRowKeys.containsAll(allKeys)
+                    Checkbox(
+                        checked = allChecked,
+                        onCheckedChange = { checked ->
+                            selectedRowKeys = if (checked) allKeys else emptySet()
+                        },
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Space(4.dp)
+                    enabledColumns.forEach { col ->
+                        val width = when (col) {
+                            "Filename" -> 210.dp
+                            "Result" -> 120.dp
+                            "#1 Date", "#2 Date" -> 140.dp
+                            "#1 Size", "#2 Size" -> 95.dp
+                            "Extension" -> 85.dp
+                            else -> 110.dp
+                        }
+                        val headerTitle = when (col) {
+                            "#1 Date" -> "#1 Date ($leftName)"
+                            "#2 Date" -> "#2 Date ($rightName)"
+                            "#1 Size" -> "#1 Size"
+                            "#2 Size" -> "#2 Size"
+                            else -> col
+                        }
+                        val isSortedByThis = sortColumn == col
+                        Row(
+                            modifier = Modifier
+                                .width(width)
+                                .clickable {
+                                    if (sortColumn == col) {
+                                        sortAscending = !sortAscending
+                                    } else {
+                                        sortColumn = col
+                                        sortAscending = true
+                                    }
+                                }
+                                .padding(end = 8.dp, top = 2.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = headerTitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isSortedByThis) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (isSortedByThis) {
+                                Icon(
+                                    imageVector = if (sortAscending) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
                     }
                     Text(
-                        text = headerTitle,
+                        text = "Actions",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .width(width)
-                            .padding(end = 8.dp)
+                        modifier = Modifier.width(124.dp)
                     )
                 }
-                Text(
-                    text = "Actions",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.width(124.dp)
-                )
-            }
-            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
-            entries.forEachIndexed { idx, entry ->
-                val leftInfo = entry.entriesByFolder.find { it.folderIndex == 0 }
-                val rightInfo = entry.entriesByFolder.find { it.folderIndex == 1 }
-                val primaryInfo = leftInfo ?: rightInfo ?: entry.entriesByFolder.firstOrNull()
-                val ext = entry.relativePath.substringAfterLast('.', "").lowercase()
+                displayedEntries.forEachIndexed { idx, entry ->
+                    val leftInfo = entry.entriesByFolder.find { it.folderIndex == 0 }
+                    val rightInfo = entry.entriesByFolder.find { it.folderIndex == 1 }
+                    val primaryInfo = leftInfo ?: rightInfo ?: entry.entriesByFolder.firstOrNull()
+                    val ext = entry.relativePath.substringAfterLast('.', "").lowercase()
+                    val firstUniqueIdx = entry.entriesByFolder.firstOrNull()?.folderIndex ?: 0
 
-                val resultText = when (entry.status) {
-                    PropertiesState.DirectoryEntryStatus.IDENTICAL -> "Identical"
-                    PropertiesState.DirectoryEntryStatus.MODIFIED -> "Different"
-                    PropertiesState.DirectoryEntryStatus.UNIQUE -> {
-                        if (leftInfo != null && rightInfo == null) {
-                            "Left only"
-                        } else if (rightInfo != null && leftInfo == null) {
-                            "Right only"
-                        } else {
-                            "Only in ${entry.entriesByFolder.joinToString { it.folderName }}"
-                        }
+                    val resultText = when (entry.status) {
+                        PropertiesState.DirectoryEntryStatus.IDENTICAL -> "Identical"
+                        PropertiesState.DirectoryEntryStatus.MODIFIED -> "Different"
+                        PropertiesState.DirectoryEntryStatus.UNIQUE -> "Unique (#${firstUniqueIdx + 1})"
                     }
-                }
-                val resultColor = when (entry.status) {
-                    PropertiesState.DirectoryEntryStatus.IDENTICAL -> MaterialTheme.colorScheme.primary
-                    PropertiesState.DirectoryEntryStatus.MODIFIED -> MaterialTheme.colorScheme.error
-                    PropertiesState.DirectoryEntryStatus.UNIQUE -> {
-                        if (leftInfo != null && rightInfo == null) leftColor else rightColor
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .background(
-                            if (idx % 2 == 0) Color.Transparent
-                            else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.5f)
-                        )
-                        .clickable {
-                            val targetHolder = primaryInfo?.holder
-                            if (targetHolder != null) {
-                                onInspectSingleFileInPopup(targetHolder)
+                    val resultColor = when (entry.status) {
+                        PropertiesState.DirectoryEntryStatus.IDENTICAL -> MaterialTheme.colorScheme.primary
+                        PropertiesState.DirectoryEntryStatus.MODIFIED -> MaterialTheme.colorScheme.error
+                        PropertiesState.DirectoryEntryStatus.UNIQUE -> {
+                            when (firstUniqueIdx) {
+                                0 -> leftColor
+                                1 -> rightColor
+                                else -> MaterialTheme.colorScheme.tertiary
                             }
                         }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    enabledColumns.forEach { col ->
-                        val width = when (col) {
-                            "Filename" -> 190.dp
-                            "Result" -> 135.dp
-                            "Left Date", "Right Date" -> 130.dp
-                            "Left Size", "Right Size" -> 90.dp
-                            "Extension" -> 75.dp
-                            else -> 110.dp
-                        }
-                        val cellText = when (col) {
-                            "Filename" -> entry.relativePath
-                            "Result" -> resultText
-                            "Left Date" -> leftInfo?.lastModified?.toFormattedDate() ?: "—"
-                            "Right Date" -> rightInfo?.lastModified?.toFormattedDate() ?: "—"
-                            "Left Size" -> leftInfo?.size?.toFormattedSize() ?: "—"
-                            "Right Size" -> rightInfo?.size?.toFormattedSize() ?: "—"
-                            "Extension" -> ext.ifBlank { "—" }
-                            else -> ""
-                        }
-                        Text(
-                            text = cellText,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = if (col == "Filename" || col == "Result") FontWeight.Medium else FontWeight.Normal,
-                            color = if (col == "Result") resultColor else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .width(width)
-                                .padding(end = 8.dp)
-                        )
                     }
 
                     Row(
-                        modifier = Modifier.width(124.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .background(
+                                if (idx % 2 == 0) Color.Transparent
+                                else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.5f)
+                            )
+                            .clickable {
+                                val targetHolder = primaryInfo?.holder
+                                if (targetHolder != null) {
+                                    onInspectSingleFileInPopup(targetHolder)
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (primaryInfo != null) {
-                            TooltipIconButton(
-                                tooltip = stringResource(R.string.copy_hash),
-                                onClick = {
-                                    if (primaryInfo.md5.isNotBlank()) {
-                                        primaryInfo.md5.copyToClipboard()
-                                        showMsg(globalClass.getString(R.string.copied_to_clipboard))
-                                    }
-                                },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = stringResource(R.string.copy_hash),
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(15.dp)
-                                )
+                        val checked = entry.relativePath in selectedRowKeys
+                        Checkbox(
+                            checked = checked,
+                            onCheckedChange = { isChecked ->
+                                selectedRowKeys = if (isChecked) {
+                                    selectedRowKeys + entry.relativePath
+                                } else {
+                                    selectedRowKeys - entry.relativePath
+                                }
+                            },
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Space(4.dp)
+                        enabledColumns.forEach { col ->
+                            val width = when (col) {
+                                "Filename" -> 210.dp
+                                "Result" -> 120.dp
+                                "#1 Date", "#2 Date" -> 140.dp
+                                "#1 Size", "#2 Size" -> 95.dp
+                                "Extension" -> 85.dp
+                                else -> 110.dp
                             }
-                            TooltipIconButton(
-                                tooltip = stringResource(R.string.open),
-                                onClick = {
-                                    onDismissRequest()
-                                    tab.openFile(context, primaryInfo.holder)
-                                },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = stringResource(R.string.open),
-                                    modifier = Modifier.size(15.dp)
-                                )
+                            val cellText = when (col) {
+                                "Filename" -> entry.relativePath
+                                "Result" -> resultText
+                                "#1 Date" -> leftInfo?.lastModified?.toFormattedDate() ?: "—"
+                                "#2 Date" -> rightInfo?.lastModified?.toFormattedDate() ?: "—"
+                                "#1 Size" -> leftInfo?.size?.toFormattedSize() ?: "—"
+                                "#2 Size" -> rightInfo?.size?.toFormattedSize() ?: "—"
+                                "Extension" -> ext.ifBlank { "—" }
+                                else -> ""
                             }
-                            TooltipIconButton(
-                                tooltip = stringResource(R.string.open_containing_folder),
-                                onClick = {
-                                    coroutineScope.launch {
-                                        globalClass.mainActivityManager.addTabAndSelect(FilesTab(primaryInfo.holder))
+                            Text(
+                                text = cellText,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = if (col == "Filename" || col == "Result") FontWeight.Medium else FontWeight.Normal,
+                                color = if (col == "Result") resultColor else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .width(width)
+                                    .padding(end = 8.dp)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.width(124.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (primaryInfo != null) {
+                                TooltipIconButton(
+                                    tooltip = stringResource(R.string.copy_hash),
+                                    onClick = {
+                                        if (primaryInfo.md5.isNotBlank()) {
+                                            primaryInfo.md5.copyToClipboard()
+                                            showMsg(globalClass.getString(R.string.copied_to_clipboard))
+                                        }
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = stringResource(R.string.copy_hash),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                                TooltipIconButton(
+                                    tooltip = stringResource(R.string.open),
+                                    onClick = {
                                         onDismissRequest()
-                                    }
-                                },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.FolderOpen,
-                                    contentDescription = stringResource(R.string.open_containing_folder),
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-                            TooltipIconButton(
-                                tooltip = stringResource(R.string.delete),
-                                onClick = { onDeleteFile(primaryInfo.holder) },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Delete,
-                                    contentDescription = stringResource(R.string.delete),
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(15.dp)
-                                )
+                                        tab.openFile(context, primaryInfo.holder)
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                        contentDescription = stringResource(R.string.open),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                                TooltipIconButton(
+                                    tooltip = stringResource(R.string.open_containing_folder),
+                                    onClick = {
+                                        coroutineScope.launch {
+                                            globalClass.mainActivityManager.addTabAndSelect(FilesTab(primaryInfo.holder))
+                                            onDismissRequest()
+                                        }
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.FolderOpen,
+                                        contentDescription = stringResource(R.string.open_containing_folder),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                                TooltipIconButton(
+                                    tooltip = stringResource(R.string.delete),
+                                    onClick = { onDeleteFile(primaryInfo.holder) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Delete,
+                                        contentDescription = stringResource(R.string.delete),
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
                             }
                         }
                     }
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                    )
                 }
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                )
             }
         }
+    }
+
+    if (showBatchDeleteConfirm && selectedHolders.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            title = { Text(stringResource(R.string.delete)) },
+            text = {
+                Text("Are you sure you want to delete ${selectedHolders.size} selected items?")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val targets = selectedHolders
+                        showBatchDeleteConfirm = false
+                        selectedRowKeys = emptySet()
+                        globalClass.taskManager.addTaskAndRun(
+                            DeleteTask(targets),
+                            DeleteTaskParameters()
+                        )
+                        globalClass.showMsg("Deleting ${targets.size} selected items")
+                    }
+                ) {
+                    Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
     }
 }
 
@@ -2803,7 +3260,7 @@ fun AsyncPropertyRow(
                         SelectionContainer(modifier = Modifier.weight(1f)) {
                             CopiableText(
                                 text = value,
-                                maxLines = 2,
+                                maxLines = Int.MAX_VALUE,
                                 color = if (progress.isCalculating)
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 else MaterialTheme.colorScheme.onSurface

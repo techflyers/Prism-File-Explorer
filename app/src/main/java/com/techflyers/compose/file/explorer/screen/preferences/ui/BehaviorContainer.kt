@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.Gesture
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LowPriority
 import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Restore
@@ -28,7 +29,22 @@ import androidx.compose.material.icons.rounded.SwipeVertical
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VideoFile
+import androidx.compose.material.icons.rounded.VideoSettings
+import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.VpnKey
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import com.techflyers.compose.file.explorer.engine.OnDemandEngineController
+import com.techflyers.compose.file.explorer.engine.OnDemandEngineState
+import com.techflyers.compose.file.explorer.screen.viewer.media.vlc.LibVlcDownloadDialog
+import com.techflyers.compose.file.explorer.screen.viewer.media.vlc.VlcEngine
+import com.techflyers.compose.file.explorer.screen.viewer.model3d.engine.FilamentDownloadDialog
+import com.techflyers.compose.file.explorer.screen.viewer.model3d.engine.FilamentEngine
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -101,8 +117,8 @@ fun BehaviorContainer() {
         PreferenceDivider()
 
         PreferenceItem(
-            label = "Do not focus extension field on Enter",
-            supportingText = "Pressing Enter in the filename field will not move focus to the extension text field",
+            label = "Rename: do not focus extension field on Enter",
+            supportingText = "When renaming a file, pressing Enter in the filename field confirms rename instead of moving focus to the extension field",
             icon = Icons.Rounded.Gesture,
             switchState = prefs.disableEnterFocusExtension,
             onSwitchChange = { prefs.disableEnterFocusExtension = it }
@@ -168,6 +184,16 @@ fun BehaviorContainer() {
                     }
                 )
             }
+        )
+
+        PreferenceDivider()
+
+        PreferenceItem(
+            label = stringResource(R.string.auto_start_comparison),
+            supportingText = stringResource(R.string.auto_start_comparison_desc),
+            icon = Icons.Rounded.PlayArrow,
+            switchState = prefs.autoStartComparison,
+            onSwitchChange = { prefs.autoStartComparison = it }
         )
 
         PreferenceDivider()
@@ -248,8 +274,40 @@ fun BehaviorContainer() {
         PreferenceDivider()
 
         PreferenceItem(
+            label = stringResource(R.string.auto_open_system_files_restricted),
+            supportingText = stringResource(R.string.auto_open_system_files_restricted_desc),
+            icon = Icons.AutoMirrored.Rounded.OpenInNew,
+            switchState = prefs.autoOpenSystemFilesForRestrictedFolders,
+            onSwitchChange = { prefs.autoOpenSystemFilesForRestrictedFolders = it }
+        )
+
+        PreferenceDivider()
+
+        val tabCloseTargetChoices = listOf(
+            "Switch to left-adjacent tab",
+            "Switch to most recently used tab",
+            "Return to Home tab"
+        )
+        PreferenceItem(
+            label = "After closing a tab",
+            supportingText = tabCloseTargetChoices.getOrElse(prefs.tabCloseTarget) { tabCloseTargetChoices[0] },
+            icon = Icons.Rounded.FlipToBack,
+            onClick = {
+                prefs.singleChoiceDialog.show(
+                    title = "After closing a tab",
+                    description = "Choose which tab becomes active when you close the currently open tab",
+                    choices = tabCloseTargetChoices,
+                    selectedChoice = prefs.tabCloseTarget.coerceIn(0, tabCloseTargetChoices.lastIndex),
+                    onSelect = { prefs.tabCloseTarget = it }
+                )
+            }
+        )
+
+        PreferenceDivider()
+
+        PreferenceItem(
             label = stringResource(R.string.skip_home_when_tab_closed),
-            supportingText = "Switch directly to the adjacent file tab instead of returning to the Home tab when closing a tab",
+            supportingText = "When you press Back at the start of a tab's history, don't replace the tab with a Home tab. Back then closes the tab (if \"Back navigation to close tabs\" is on) or leaves the app. The tab close button is not affected.",
             icon = Icons.Rounded.Home,
             switchState = prefs.skipHomeWhenTabClosed,
             onSwitchChange = { prefs.skipHomeWhenTabClosed = it }
@@ -283,6 +341,16 @@ fun BehaviorContainer() {
             icon = Icons.Rounded.Warning,
             switchState = prefs.confirmBeforeAppClose,
             onSwitchChange = { prefs.confirmBeforeAppClose = it }
+        )
+
+        PreferenceDivider()
+
+        PreferenceItem(
+            label = "Position search bar at bottom",
+            supportingText = "Display the search input bar at the bottom of the Search screen for easier one-handed reach",
+            icon = Icons.Rounded.FindReplace,
+            switchState = prefs.searchAtBottom,
+            onSwitchChange = { prefs.searchAtBottom = it }
         )
 
         PreferenceDivider()
@@ -442,6 +510,61 @@ fun BehaviorContainer() {
 
         PreferenceDivider()
 
+        OnDemandEnginePreferenceItem(
+            controller = VlcEngine,
+            label = "LibVLC Engine (On-Demand)",
+            notInstalledDescription = { estMb ->
+                "Optional software decoder (~${String.format("%.1f MB", estMb)}) for unsupported HW codecs • Tap to download"
+            },
+            removeDialogTitle = "Remove LibVLC Engine?",
+            removeDialogMessage = "Removes downloaded LibVLC native libraries from app storage. Media3 and FFmpeg remain untouched.",
+            icon = Icons.Rounded.VideoSettings,
+            installDialogContent = { onClose ->
+                LibVlcDownloadDialog(onInstalledReady = onClose, onDismiss = onClose)
+            }
+        )
+
+        PreferenceDivider()
+
+        val vlcPolicyChoices = listOf(
+            "Ask to download / switch when HW decoder errors",
+            "Auto-switch to LibVLC when installed",
+            "Manual only"
+        )
+        val currentVlcPolicy = prefs.libVlcFallbackPolicy.coerceIn(0, vlcPolicyChoices.lastIndex)
+        PreferenceItem(
+            label = "LibVLC on HW Decoder Error",
+            supportingText = vlcPolicyChoices[currentVlcPolicy],
+            icon = Icons.Rounded.VideoSettings,
+            onClick = {
+                prefs.singleChoiceDialog.show(
+                    title = "LibVLC on HW Decoder Error",
+                    description = "Choose what Prism does when MediaCodec hardware decoding errors on audio or video.",
+                    choices = vlcPolicyChoices,
+                    selectedChoice = currentVlcPolicy,
+                    onSelect = { idx -> prefs.libVlcFallbackPolicy = idx }
+                )
+            }
+        )
+
+        PreferenceDivider()
+
+        OnDemandEnginePreferenceItem(
+            controller = FilamentEngine,
+            label = "Filament 3D Engine (On-Demand)",
+            notInstalledDescription = { estMb ->
+                "PBR 3D model renderer (~${String.format("%.1f MB", estMb)}) for GLB, glTF, OBJ, STL, PLY, 3MF • Tap to download"
+            },
+            removeDialogTitle = "Remove Filament 3D Engine?",
+            removeDialogMessage = "Removes downloaded 3D rendering libraries from app storage. Opening a 3D file later can re-download them anytime.",
+            icon = Icons.Rounded.ViewInAr,
+            installDialogContent = { onClose ->
+                FilamentDownloadDialog(onInstalledReady = onClose, onDismiss = onClose)
+            }
+        )
+
+        PreferenceDivider()
+
         PreferenceItem(
             label = stringResource(R.string.disable_magika_ext_override),
             supportingText = stringResource(R.string.disable_magika_ext_override_desc),
@@ -458,6 +581,16 @@ fun BehaviorContainer() {
             icon = Icons.Rounded.Storage,
             switchState = prefs.hideRootStorage,
             onSwitchChange = { prefs.hideRootStorage = it }
+        )
+
+        PreferenceDivider()
+
+        PreferenceItem(
+            label = "Disable key for offline web sharing",
+            supportingText = "Allow Local Wi-Fi web sharing without requiring an access key in the URL",
+            icon = Icons.Rounded.VpnKey,
+            switchState = prefs.disableKeyForOfflineWebSharing,
+            onSwitchChange = { prefs.disableKeyForOfflineWebSharing = it }
         )
 
         PreferenceDivider()
@@ -480,5 +613,83 @@ fun BehaviorContainer() {
                 }
             )
         }
+    }
+}
+
+
+@Composable
+private fun OnDemandEnginePreferenceItem(
+    controller: OnDemandEngineController,
+    label: String,
+    notInstalledDescription: (Float) -> String,
+    removeDialogTitle: String,
+    removeDialogMessage: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    installDialogContent: @Composable (onClose: () -> Unit) -> Unit
+) {
+    val ctx = LocalContext.current
+    val state by controller.state.collectAsState()
+    var showInstallDialog by remember { mutableStateOf(false) }
+    var showUninstallDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        controller.refreshState(ctx)
+    }
+
+    val supporting = when (val st = state) {
+        is OnDemandEngineState.Installed ->
+            "Installed v${st.version} (${st.abi}, ${String.format("%.1f MB", st.sizeBytes / (1024f * 1024f))}) • Tap to remove"
+        is OnDemandEngineState.Downloading ->
+            st.statusLabel ?: "Downloading $label…"
+        is OnDemandEngineState.Installing ->
+            st.statusLabel ?: "Installing $label…"
+        is OnDemandEngineState.Failed ->
+            "Download failed: ${st.message}"
+        is OnDemandEngineState.Unsupported ->
+            st.reason
+        is OnDemandEngineState.NotInstalled ->
+            notInstalledDescription(controller.estimatedDownloadBytes() / (1024f * 1024f))
+    }
+
+    PreferenceItem(
+        label = label,
+        supportingText = supporting,
+        icon = icon,
+        onClick = {
+            if (state is OnDemandEngineState.Installed) {
+                showUninstallDialog = true
+            } else {
+                showInstallDialog = true
+            }
+        }
+    )
+
+    if (showInstallDialog) {
+        installDialogContent { showInstallDialog = false }
+    }
+
+    if (showUninstallDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showUninstallDialog = false },
+            title = { androidx.compose.material3.Text(removeDialogTitle) },
+            text = { androidx.compose.material3.Text(removeDialogMessage) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        controller.uninstall(ctx)
+                        showUninstallDialog = false
+                    }
+                ) {
+                    androidx.compose.material3.Text("Remove")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { showUninstallDialog = false }
+                ) {
+                    androidx.compose.material3.Text("Cancel")
+                }
+            }
+        )
     }
 }

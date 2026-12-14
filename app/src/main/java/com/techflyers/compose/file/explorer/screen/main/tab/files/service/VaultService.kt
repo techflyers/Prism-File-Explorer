@@ -1,16 +1,31 @@
 package com.techflyers.compose.file.explorer.screen.main.tab.files.service
 
 import android.content.Context
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
+import com.techflyers.compose.file.explorer.common.appJson
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonObject
 import java.io.*
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.*
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import javax.crypto.Cipher
+import javax.crypto.CipherInputStream
+import javax.crypto.CipherOutputStream
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 
+@Serializable
 data class VaultFileRecord(
     val id: String,
     val originalName: String,
@@ -23,8 +38,16 @@ data class VaultFileRecord(
 )
 
 object VaultService {
+    // Legacy format: first 8 KB XOR-scrambled, rest plaintext. Read-only, kept so old files still unlock.
     private const val MAGIC_TAG = "NFILE_VAULT_V1"
-    private const val SCRAMBLE_SIZE = 8192 // 8 KB
+    // V2 layout: MAGIC_V2 | salt(16) | iv(16) | AES-256-CTR( metaLen(4) | metaJson | fileData )
+    private const val MAGIC_V2 = "NFILE_VAULT_V2"
+    private const val SCRAMBLE_SIZE = 8192 // 8 KB, legacy only
+    private const val SALT_LEN = 16
+    private const val IV_LEN = 16
+    private const val PBKDF2_ITERATIONS = 100_000
+    private const val MAX_META_LEN = 1 shl 20
+    private const val BUFFER_SIZE = 64 * 1024
 
     fun isPasswordSet(context: Context): Boolean {
         val prefs = context.getSharedPreferences("vault_prefs", Context.MODE_PRIVATE)
@@ -75,9 +98,11 @@ object VaultService {
         if (!file.exists()) return emptyList()
         return try {
             val json = file.readText(Charsets.UTF_8)
-            val type = object : TypeToken<List<VaultFileRecord>>() {}.type
-            Gson().fromJson(json, type) ?: emptyList()
+            appJson.decodeFromString<List<VaultFileRecord>>(json)
         } catch (e: Exception) {
+            // Keep the unreadable list: the next save would otherwise overwrite it.
+            val backup = File(file.path + ".unreadable")
+            if (!backup.exists()) runCatching { file.copyTo(backup) }
             emptyList()
         }
     }
@@ -85,7 +110,7 @@ object VaultService {
     fun saveRecords(context: Context, records: List<VaultFileRecord>) {
         val file = getMetadataFile(context)
         try {
-            val json = Gson().toJson(records)
+            val json = appJson.encodeToString(records)
             file.writeText(json, Charsets.UTF_8)
         } catch (e: Exception) {
             e.printStackTrace()
@@ -120,6 +145,135 @@ object VaultService {
         return result
     }
 
+    private fun aesCipher(mode: Int, password: String, salt: ByteArray, iv: ByteArray): Cipher {
+        val spec = PBEKeySpec(password.toCharArray(), salt, PBKDF2_ITERATIONS, 256)
+        val keyBytes = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        spec.clearPassword()
+        return Cipher.getInstance("AES/CTR/NoPadding").apply {
+            init(mode, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(iv))
+        }
+    }
+
+    /** Writes to a sibling temp file, fsyncs, then renames over [dest] so [dest] is never half-written. */
+    internal fun writeAtomically(dest: File, block: (OutputStream) -> Unit) {
+        dest.parentFile?.mkdirs()
+        val tmp = File(dest.parentFile, dest.name + ".tmp")
+        try {
+            FileOutputStream(tmp).use { fos ->
+                val out = BufferedOutputStream(fos, BUFFER_SIZE)
+                block(out)
+                out.flush()
+                fos.fd.sync()
+            }
+            if (!tmp.renameTo(dest)) throw IOException("Could not move ${tmp.name} to ${dest.absolutePath}")
+        } catch (e: Throwable) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    /** Streams [src] into an AES-CTR vault file at [dest] (V2 format). */
+    internal fun encryptToVaultFile(src: File, dest: File, password: String, metadata: Map<String, Any?>) {
+        val random = SecureRandom()
+        val salt = ByteArray(SALT_LEN).also { random.nextBytes(it) }
+        val iv = ByteArray(IV_LEN).also { random.nextBytes(it) }
+        val metaJson = JsonObject(metadata.mapValues { (_, v) ->
+            when (v) {
+                null -> JsonNull
+                is Number -> JsonPrimitive(v)
+                is Boolean -> JsonPrimitive(v)
+                else -> JsonPrimitive(v.toString())
+            }
+        })
+        val metaBytes = metaJson.toString().toByteArray(Charsets.UTF_8)
+        val cipher = aesCipher(Cipher.ENCRYPT_MODE, password, salt, iv)
+        writeAtomically(dest) { out ->
+            out.write(MAGIC_V2.toByteArray(Charsets.UTF_8))
+            out.write(salt)
+            out.write(iv)
+            // Not closed here: closing would close the underlying file stream before fsync.
+            val enc = DataOutputStream(CipherOutputStream(NonClosingOutputStream(out), cipher))
+            enc.writeInt(metaBytes.size)
+            enc.write(metaBytes)
+            src.inputStream().use { it.copyTo(enc, BUFFER_SIZE) }
+            enc.close() // flushes the final cipher block
+        }
+    }
+
+    /**
+     * Opens a vault file in either format and returns its metadata plus a stream of the
+     * plaintext payload. Caller must close the stream.
+     */
+    internal fun openVaultFile(src: File, password: String): Pair<Map<*, *>, InputStream> {
+        val raw = DataInputStream(BufferedInputStream(FileInputStream(src), BUFFER_SIZE))
+        try {
+            val magicBytes = ByteArray(MAGIC_TAG.length)
+            try { raw.readFully(magicBytes) } catch (e: EOFException) {
+                throw Exception("Invalid vault file format (Too short)")
+            }
+            when (String(magicBytes, Charsets.UTF_8)) {
+                MAGIC_V2 -> {
+                    val salt = ByteArray(SALT_LEN).also { raw.readFully(it) }
+                    val iv = ByteArray(IV_LEN).also { raw.readFully(it) }
+                    val dec = DataInputStream(CipherInputStream(raw, aesCipher(Cipher.DECRYPT_MODE, password, salt, iv)))
+                    val metaLen = dec.readInt()
+                    if (metaLen !in 1..MAX_META_LEN) throw Exception("Wrong password or corrupted vault file")
+                    val meta = ByteArray(metaLen).also { dec.readFully(it) }
+                    return parseMeta(meta) to dec
+                }
+                MAGIC_TAG -> {
+                    val metaLen = raw.readInt()
+                    if (metaLen !in 1..MAX_META_LEN) throw Exception("Invalid vault file format (Corrupted header)")
+                    val obfMeta = ByteArray(metaLen).also { raw.readFully(it) }
+                    val metadata = parseMeta(xorBytes(obfMeta, deriveKey(password, metaLen)))
+                    val originalSize = (metadata["size"] as Number).toLong()
+                    val scrambleLen = minOf(SCRAMBLE_SIZE.toLong(), originalSize).toInt()
+                    val sig = ByteArray(scrambleLen)
+                    try { raw.readFully(sig) } catch (e: EOFException) {
+                        throw Exception("Invalid vault file format (Corrupted payload)")
+                    }
+                    val plainSig = xorBytes(sig, deriveKey(password, scrambleLen))
+                    return metadata to SequenceInputStream(ByteArrayInputStream(plainSig), raw)
+                }
+                else -> throw Exception("Invalid vault file format (Magic tag mismatch)")
+            }
+        } catch (e: Throwable) {
+            raw.close()
+            throw e
+        }
+    }
+
+    private fun parseMeta(bytes: ByteArray): Map<*, *> = try {
+        // Flat map with numbers as Double, the same shape the previous reader returned.
+        appJson.parseToJsonElement(String(bytes, Charsets.UTF_8)).jsonObject
+            .mapValues { (_, v) ->
+                val p = v as? JsonPrimitive
+                when {
+                    p == null || p is JsonNull -> null
+                    p.isString -> p.content
+                    else -> p.booleanOrNull ?: p.doubleOrNull
+                }
+            }
+            .takeIf { it["size"] is Number }
+            ?: throw IllegalStateException()
+    } catch (e: Exception) {
+        throw Exception("Wrong password or corrupted vault file")
+    }
+
+    private class NonClosingOutputStream(out: OutputStream) : FilterOutputStream(out) {
+        override fun write(b: ByteArray, off: Int, len: Int) = out.write(b, off, len)
+        override fun close() = flush()
+    }
+
+    private fun buildMetadata(name: String, path: String, size: Long, timestamp: String, isFolder: Boolean) =
+        mapOf(
+            "name" to name,
+            "path" to path,
+            "size" to size,
+            "timestamp" to timestamp,
+            "isFolder" to isFolder
+        )
+
     fun lockFile(
         context: Context,
         file: File,
@@ -136,57 +290,27 @@ object VaultService {
         val originalPath = customPath ?: file.absolutePath
         val originalName = customName ?: file.name
         val size = file.length()
-        val timestamp = System.currentTimeMillis().toString()
+        val uniqueId = "${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}"
 
         val scrambledPath = if (inPlace) {
             val parent = if (isFolder) originalPath else file.parent ?: ""
-            File(parent, ".vault_$timestamp.nfv").absolutePath
+            File(parent, ".vault_$uniqueId.nfv").absolutePath
         } else {
-            File(getVaultDir(context), "vault_$timestamp.nfv").absolutePath
+            File(getVaultDir(context), "vault_$uniqueId.nfv").absolutePath
         }
 
-        val fileBytes = file.readBytes()
-        val scrambleLen = minOf(SCRAMBLE_SIZE, fileBytes.size)
-        val scrambleBytes = fileBytes.copyOfRange(0, scrambleLen)
-        val restBytes = fileBytes.copyOfRange(scrambleLen, fileBytes.size)
-
-        val key = deriveKey(password.toString(), scrambleLen)
-        val obfuscatedBytes = xorBytes(scrambleBytes, key)
-
-        // Build metadata payload
-        val metadata = mapOf(
-            "name" to originalName,
-            "path" to originalPath,
-            "size" to size,
-            "timestamp" to timestamp,
-            "isFolder" to isFolder
+        encryptToVaultFile(
+            file,
+            File(scrambledPath),
+            password.toString(),
+            buildMetadata(originalName, originalPath, size, uniqueId, isFolder)
         )
-        val metadataStr = Gson().toJson(metadata)
-        val metadataBytes = metadataStr.toByteArray(Charsets.UTF_8)
 
-        val metaKey = deriveKey(password.toString(), metadataBytes.size)
-        val obfuscatedMetadata = xorBytes(metadataBytes, metaKey)
-
-        val targetFile = File(scrambledPath)
-        targetFile.outputStream().use { out ->
-            out.write(MAGIC_TAG.toByteArray(Charsets.UTF_8)) // 14 bytes
-            val metaLen = obfuscatedMetadata.size
-            out.write(byteArrayOf(
-                ((metaLen shr 24) and 0xFF).toByte(),
-                ((metaLen shr 16) and 0xFF).toByte(),
-                ((metaLen shr 8) and 0xFF).toByte(),
-                (metaLen and 0xFF).toByte()
-            ))
-            out.write(obfuscatedMetadata)
-            out.write(obfuscatedBytes)
-            out.write(restBytes)
-        }
-
-        // Delete original file
+        // Delete original file only after the encrypted copy is safely on disk
         file.delete()
 
         val record = VaultFileRecord(
-            id = timestamp,
+            id = uniqueId,
             originalName = originalName,
             originalPath = originalPath,
             scrambledPath = scrambledPath,
@@ -213,58 +337,12 @@ object VaultService {
             throw FileNotFoundException("Scrambled vault file not found: ${record.scrambledPath}")
         }
 
-        val bytes = scrambledFile.readBytes()
-        if (bytes.size < MAGIC_TAG.length + 4) {
-            throw Exception("Invalid vault file format (Too short)")
-        }
-
-        val magicBytes = bytes.copyOfRange(0, MAGIC_TAG.length)
-        val magic = String(magicBytes, Charsets.UTF_8)
-        if (magic != MAGIC_TAG) {
-            throw Exception("Invalid vault file format (Magic tag mismatch)")
-        }
-
-        val metaLen = ((bytes[14].toInt() and 0xFF) shl 24) or
-                      ((bytes[15].toInt() and 0xFF) shl 16) or
-                      ((bytes[16].toInt() and 0xFF) shl 8) or
-                      (bytes[17].toInt() and 0xFF)
-
-        val metaStart = MAGIC_TAG.length + 4
-        val metaEnd = metaStart + metaLen
-        if (bytes.size < metaEnd) {
-            throw Exception("Invalid vault file format (Corrupted header)")
-        }
-
-        val obfuscatedMetadata = bytes.copyOfRange(metaStart, metaEnd)
-        val metaKey = deriveKey(password.toString(), obfuscatedMetadata.size)
-        val decryptedMetadataBytes = xorBytes(obfuscatedMetadata, metaKey)
-        val decryptedMetadataStr = String(decryptedMetadataBytes, Charsets.UTF_8)
-        val metadata = Gson().fromJson(decryptedMetadataStr, Map::class.java)
-
-        val fileDataStart = metaEnd
-        val originalSize = (metadata["size"] as Number).toLong()
-        val scrambleLen = minOf(SCRAMBLE_SIZE, originalSize.toInt())
-
-        if (bytes.size < fileDataStart + scrambleLen) {
-            throw Exception("Invalid vault file format (Corrupted payload)")
-        }
-
-        val obfuscatedSignature = bytes.copyOfRange(fileDataStart, fileDataStart + scrambleLen)
-        val restBytes = bytes.copyOfRange(fileDataStart + scrambleLen, bytes.size)
-
-        val key = deriveKey(password.toString(), scrambleLen)
-        val decryptedSignature = xorBytes(obfuscatedSignature, key)
-
         val originalFile = File(record.originalPath)
-        if (record.isFolder) {
-            val zipBytes = decryptedSignature + restBytes
-            val destDir = originalFile.parentFile ?: File("/")
-            unzip(zipBytes, destDir)
-        } else {
-            originalFile.parentFile?.mkdirs()
-            originalFile.outputStream().use { out ->
-                out.write(decryptedSignature)
-                out.write(restBytes)
+        openVaultFile(scrambledFile, password.toString()).second.use { data ->
+            if (record.isFolder) {
+                unzip(data, originalFile.parentFile ?: File("/"))
+            } else {
+                writeAtomically(originalFile) { out -> data.copyTo(out, BUFFER_SIZE) }
             }
         }
 
@@ -290,14 +368,14 @@ object VaultService {
         val originalPath = directory.absolutePath
         val originalName = directory.name
 
-        // Zip recursively to bytes
-        val zipBytes = zipDirectoryToBytes(directory)
-
-        // Write zip to a temporary file
+        // Zip recursively straight into a temporary file
         val tempZipFile = File(context.cacheDir, "temp_vault_zip_${System.currentTimeMillis()}.zip")
-        tempZipFile.writeBytes(zipBytes)
 
         try {
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(tempZipFile), BUFFER_SIZE)).use { zos ->
+                zipDir(directory, directory, zos)
+            }
+
             val record = lockFile(
                 context = context,
                 file = tempZipFile,
@@ -338,51 +416,15 @@ object VaultService {
             throw FileNotFoundException("Scrambled vault file not found")
         }
 
-        val bytes = scrambledFile.readBytes()
-        val lenBytes = bytes.copyOfRange(MAGIC_TAG.length, MAGIC_TAG.length + 4)
-        val metaLen = ((lenBytes[0].toInt() and 0xFF) shl 24) or
-                      ((lenBytes[1].toInt() and 0xFF) shl 16) or
-                      ((lenBytes[2].toInt() and 0xFF) shl 8) or
-                      (lenBytes[3].toInt() and 0xFF)
-
-        val metaStart = MAGIC_TAG.length + 4
-        val metaEnd = metaStart + metaLen
-        val obfuscatedMetadata = bytes.copyOfRange(metaStart, metaEnd)
-        val metaKey = deriveKey(password.toString(), obfuscatedMetadata.size)
-        val decryptedMetadataBytes = xorBytes(obfuscatedMetadata, metaKey)
-        val decryptedMetadataStr = String(decryptedMetadataBytes, Charsets.UTF_8)
-        val metadata = Gson().fromJson(decryptedMetadataStr, Map::class.java)
-
-        val originalSize = (metadata["size"] as Number).toLong()
-        val scrambleLen = minOf(SCRAMBLE_SIZE, originalSize.toInt())
-
-        val fileDataStart = metaEnd
-        val obfuscatedSignature = bytes.copyOfRange(fileDataStart, fileDataStart + scrambleLen)
-        val restBytes = bytes.copyOfRange(fileDataStart + scrambleLen, bytes.size)
-
-        val key = deriveKey(password.toString(), scrambleLen)
-        val decryptedSignature = xorBytes(obfuscatedSignature, key)
-
         val extension = if (record.isFolder) ".zip" else ""
         val tempFilePath = File(context.cacheDir, "temp_vault_${record.id}_${record.originalName}$extension")
 
         // If this temp file already exists and has unsaved edits on disk, sync them first so we don't clobber edits
         if (tempFilePath.exists() && !record.isFolder) {
             syncTempFileIfNeeded(context, tempFilePath)
-            val updatedBytes = scrambledFile.readBytes()
-            val updatedObfuscatedSig = updatedBytes.copyOfRange(fileDataStart, minOf(fileDataStart + SCRAMBLE_SIZE, updatedBytes.size))
-            val updatedRest = updatedBytes.copyOfRange(minOf(fileDataStart + SCRAMBLE_SIZE, updatedBytes.size), updatedBytes.size)
-            val updatedKey = deriveKey(password.toString(), updatedObfuscatedSig.size)
-            val updatedDecryptedSig = xorBytes(updatedObfuscatedSig, updatedKey)
-            tempFilePath.outputStream().use { out ->
-                out.write(updatedDecryptedSig)
-                out.write(updatedRest)
-            }
-        } else {
-            tempFilePath.outputStream().use { out ->
-                out.write(decryptedSignature)
-                out.write(restBytes)
-            }
+        }
+        openVaultFile(scrambledFile, password.toString()).second.use { data ->
+            writeAtomically(tempFilePath) { out -> data.copyTo(out, BUFFER_SIZE) }
         }
         tempFilePath.setWritable(true)
         lastActivePassword = password.toString()
@@ -448,43 +490,13 @@ object VaultService {
         if (record.isFolder) return false
 
         return try {
-            val fileBytes = file.readBytes()
-            val size = fileBytes.size.toLong()
-            val scrambleLen = minOf(SCRAMBLE_SIZE, fileBytes.size)
-            val scrambleBytes = fileBytes.copyOfRange(0, scrambleLen)
-            val restBytes = fileBytes.copyOfRange(scrambleLen, fileBytes.size)
-
-            val key = deriveKey(session.password, scrambleLen)
-            val obfuscatedBytes = xorBytes(scrambleBytes, key)
-
-            val metadata = mapOf(
-                "name" to record.originalName,
-                "path" to record.originalPath,
-                "size" to size,
-                "timestamp" to record.id,
-                "isFolder" to record.isFolder
+            val size = file.length()
+            encryptToVaultFile(
+                file,
+                File(record.scrambledPath),
+                session.password,
+                buildMetadata(record.originalName, record.originalPath, size, record.id, record.isFolder)
             )
-            val metadataBytes = Gson().toJson(metadata).toByteArray(Charsets.UTF_8)
-            val metaKey = deriveKey(session.password, metadataBytes.size)
-            val obfuscatedMetadata = xorBytes(metadataBytes, metaKey)
-
-            val targetFile = File(record.scrambledPath)
-            targetFile.parentFile?.mkdirs()
-            targetFile.outputStream().use { out ->
-                out.write(MAGIC_TAG.toByteArray(Charsets.UTF_8))
-                val metaLen = obfuscatedMetadata.size
-                out.write(
-                    byteArrayOf(
-                        ((metaLen shr 24) and 0xFF).toByte(),
-                        ((metaLen shr 16) and 0xFF).toByte(),
-                        ((metaLen shr 8) and 0xFF).toByte(),
-                        (metaLen and 0xFF).toByte()
-                    )
-                )
-                out.write(obfuscatedMetadata)
-                out.write(obfuscatedBytes)
-                out.write(restBytes)
-            }
 
             records[recordIndex] = record.copy(size = size)
             saveRecords(context, records)
@@ -516,14 +528,6 @@ object VaultService {
         return anySynced
     }
 
-    private fun zipDirectoryToBytes(directory: File): ByteArray {
-        val baos = ByteArrayOutputStream()
-        ZipOutputStream(baos).use { zos ->
-            zipDir(directory, directory, zos)
-        }
-        return baos.toByteArray()
-    }
-
     private fun zipDir(rootDir: File, currentDir: File, zos: ZipOutputStream) {
         val files = currentDir.listFiles() ?: return
         for (file in files) {
@@ -542,11 +546,16 @@ object VaultService {
         }
     }
 
-    private fun unzip(zipBytes: ByteArray, destDir: File) {
-        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+    internal fun unzip(input: InputStream, destDir: File) {
+        val root = destDir.canonicalFile
+        ZipInputStream(input).use { zis ->
             var entry: ZipEntry? = zis.nextEntry
             while (entry != null) {
-                val file = File(destDir, entry.name)
+                val file = File(root, entry.name).canonicalFile
+                // Zip slip: an entry like "../../x" must not write outside destDir.
+                if (file != root && !file.path.startsWith(root.path + File.separator)) {
+                    throw SecurityException("Blocked zip entry outside folder: ${entry.name}")
+                }
                 if (entry.isDirectory) {
                     file.mkdirs()
                 } else {

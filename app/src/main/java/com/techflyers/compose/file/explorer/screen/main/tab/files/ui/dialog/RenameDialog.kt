@@ -31,20 +31,20 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenu
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -69,7 +69,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
-import com.google.accompanist.systemuicontroller.rememberSystemUiController
+import com.techflyers.compose.file.explorer.common.ui.DialogStatusBar
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.R
 import androidx.compose.foundation.layout.width
@@ -277,14 +277,13 @@ fun RenameDialog(
                                 } else null
                             )
                         } else {
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.Top
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 TextField(
                                     modifier = Modifier
-                                        .weight(1f)
+                                        .fillMaxWidth()
                                         .autoShowKeyboard()
                                         .onPreviewKeyEvent { keyEvent ->
                                             if ((keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) && keyEvent.type == KeyEventType.KeyDown) {
@@ -367,7 +366,7 @@ fun RenameDialog(
                                 )
                                 TextField(
                                     modifier = Modifier
-                                        .width(96.dp)
+                                        .fillMaxWidth()
                                         .focusRequester(extensionFocusRequester)
                                         .onPreviewKeyEvent { keyEvent ->
                                             if ((keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) && keyEvent.type == KeyEventType.KeyDown) {
@@ -556,11 +555,7 @@ fun AdvanceRenameDialog(
         )
     ) {
         val color = MaterialTheme.colorScheme.surfaceContainerHigh
-        val systemUiController = rememberSystemUiController()
-        DisposableEffect(systemUiController, useDarkIcons) {
-            systemUiController.setStatusBarColor(color = color, darkIcons = useDarkIcons)
-            onDispose {}
-        }
+        DialogStatusBar(color = color, darkIcons = useDarkIcons)
 
         Card(
             modifier = Modifier
@@ -768,7 +763,7 @@ fun AdvanceRenameDialog(
                         ) {
                             TextButton(
                                 onClick = {},
-                                modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.Sort,
@@ -778,7 +773,7 @@ fun AdvanceRenameDialog(
                                 Text(currentSortingOption)
                             }
                             ExposedDropdownMenu(
-                                matchTextFieldWidth = false,
+                                matchAnchorWidth = false,
                                 expanded = showSortingOptions,
                                 onDismissRequest = { showSortingOptions = false }
                             ) {

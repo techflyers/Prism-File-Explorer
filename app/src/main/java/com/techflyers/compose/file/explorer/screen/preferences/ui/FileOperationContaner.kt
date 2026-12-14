@@ -95,93 +95,105 @@ fun FileOperationContainer() {
         PreferenceDivider()
 
         PreferenceItem(
-            label = stringResource(R.string.move_to_recycle_bin),
-            supportingText = "Move deleted items to the Recycle Bin by default instead of permanently erasing them",
-            icon = Icons.Rounded.DeleteSweep,
-            switchState = preferences.moveToRecycleBin,
-            onSwitchChange = { preferences.moveToRecycleBin = it }
+            label = stringResource(R.string.disable_recycle_bin),
+            supportingText = stringResource(R.string.disable_recycle_bin_desc),
+            icon = Icons.Rounded.DeleteForever,
+            switchState = preferences.disableRecycleBin,
+            onSwitchChange = { preferences.disableRecycleBin = it }
         )
 
-        PreferenceDivider()
-
-        PreferenceItem(
-            label = stringResource(R.string.auto_empty_recycle_bin),
-            supportingText = if (preferences.autoEmptyRecycleBin) {
-                stringResource(R.string.auto_empty_recycle_bin_enabled_desc, preferences.recycleBinRetentionDays)
-            } else {
-                stringResource(R.string.auto_empty_recycle_bin_disabled_desc)
-            },
-            icon = Icons.Rounded.AutoDelete,
-            switchState = preferences.autoEmptyRecycleBin,
-            onSwitchChange = { enabled ->
-                preferences.autoEmptyRecycleBin = enabled
-                if (enabled) {
-                    RecycleBinManager.schedulePeriodicCleanup(globalClass)
-                    scope.launch(Dispatchers.IO) {
-                        RecycleBinManager.purgeExpiredFiles(preferences.recycleBinRetentionDays)
-                        refreshRecycleBinStats()
-                    }
-                } else {
-                    RecycleBinManager.cancelPeriodicCleanup(globalClass)
-                }
-            }
-        )
-
-        if (preferences.autoEmptyRecycleBin) {
+        if (!preferences.disableRecycleBin) {
             PreferenceDivider()
 
             PreferenceItem(
-                label = stringResource(R.string.recycle_bin_retention),
-                supportingText = stringResource(R.string.recycle_bin_retention_days_format, preferences.recycleBinRetentionDays),
-                icon = Icons.Rounded.Schedule,
-                onClick = {
-                    retentionDaysInput = preferences.recycleBinRetentionDays.toString()
-                    showRetentionDaysDialog = true
+                label = stringResource(R.string.move_to_recycle_bin),
+                supportingText = "Move deleted items to the Recycle Bin by default instead of permanently erasing them",
+                icon = Icons.Rounded.DeleteSweep,
+                switchState = preferences.moveToRecycleBin,
+                onSwitchChange = { preferences.moveToRecycleBin = it }
+            )
+
+            PreferenceDivider()
+
+            PreferenceItem(
+                label = stringResource(R.string.auto_empty_recycle_bin),
+                supportingText = if (preferences.autoEmptyRecycleBin) {
+                    stringResource(R.string.auto_empty_recycle_bin_enabled_desc, preferences.recycleBinRetentionDays)
+                } else {
+                    stringResource(R.string.auto_empty_recycle_bin_disabled_desc)
+                },
+                icon = Icons.Rounded.AutoDelete,
+                switchState = preferences.autoEmptyRecycleBin,
+                onSwitchChange = { enabled ->
+                    preferences.autoEmptyRecycleBin = enabled
+                    if (enabled) {
+                        RecycleBinManager.schedulePeriodicCleanup(globalClass)
+                        scope.launch(Dispatchers.IO) {
+                            RecycleBinManager.purgeExpiredFiles(preferences.recycleBinRetentionDays)
+                            refreshRecycleBinStats()
+                        }
+                    } else {
+                        RecycleBinManager.cancelPeriodicCleanup(globalClass)
+                    }
                 }
             )
 
-            if (showRetentionDaysDialog) {
-                AlertDialog(
-                    onDismissRequest = { showRetentionDaysDialog = false },
-                    title = { Text(stringResource(R.string.recycle_bin_retention)) },
-                    text = {
-                        Column {
-                            Text(
-                                text = stringResource(R.string.recycle_bin_retention_desc),
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(bottom = 12.dp)
-                            )
-                            OutlinedTextField(
-                                value = retentionDaysInput,
-                                onValueChange = { retentionDaysInput = it.filter { c -> c.isDigit() }.take(4) },
-                                label = { Text("Days") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(
-                            onClick = {
-                                val days = retentionDaysInput.toIntOrNull()?.coerceIn(1, 3650) ?: 30
-                                preferences.recycleBinRetentionDays = days
-                                showRetentionDaysDialog = false
-                                scope.launch(Dispatchers.IO) {
-                                    RecycleBinManager.purgeExpiredFiles(days)
-                                    refreshRecycleBinStats()
-                                }
-                            }
-                        ) {
-                            Text(stringResource(R.string.save))
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { showRetentionDaysDialog = false }) {
-                            Text(stringResource(R.string.cancel))
-                        }
+            if (preferences.autoEmptyRecycleBin) {
+                PreferenceDivider()
+
+                PreferenceItem(
+                    label = stringResource(R.string.recycle_bin_retention),
+                    supportingText = stringResource(R.string.recycle_bin_retention_days_format, preferences.recycleBinRetentionDays),
+                    icon = Icons.Rounded.Schedule,
+                    onClick = {
+                        retentionDaysInput = preferences.recycleBinRetentionDays.toString()
+                        showRetentionDaysDialog = true
                     }
                 )
+
+                if (showRetentionDaysDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showRetentionDaysDialog = false },
+                        title = { Text(stringResource(R.string.recycle_bin_retention)) },
+                        text = {
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.recycle_bin_retention_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(bottom = 12.dp)
+                                )
+                                OutlinedTextField(
+                                    value = retentionDaysInput,
+                                    onValueChange = { retentionDaysInput = it.filter { c -> c.isDigit() }.take(4) },
+                                    label = { Text("Days") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    val days = retentionDaysInput.toIntOrNull()?.coerceIn(1, 3650) ?: 30
+                                    preferences.recycleBinRetentionDays = days
+                                    showRetentionDaysDialog = false
+                                    scope.launch(Dispatchers.IO) {
+                                        RecycleBinManager.purgeExpiredFiles(days)
+                                        refreshRecycleBinStats()
+                                    }
+                                }
+                            ) {
+                                Text(stringResource(R.string.save))
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showRetentionDaysDialog = false }) {
+                                Text(stringResource(R.string.cancel))
+                            }
+                        }
+                    )
+                }
             }
         }
 

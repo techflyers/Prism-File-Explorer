@@ -92,7 +92,7 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Work
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
-import com.google.gson.Gson
+import com.techflyers.compose.file.explorer.common.appJson
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.App.Companion.logger
 import com.techflyers.compose.file.explorer.R
@@ -130,6 +130,9 @@ import androidx.compose.foundation.OverscrollConfiguration
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -148,12 +151,11 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.google.accompanist.systemuicontroller.rememberSystemUiController
+import com.techflyers.compose.file.explorer.common.ui.DialogStatusBar
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
@@ -185,10 +187,7 @@ fun ColumnScope.HomeTabContentView(tab: HomeTab) {
     LaunchedEffect(tab.id) {
         val config = withContext(Dispatchers.IO) {
             try {
-                Gson().fromJson(
-                    globalClass.preferencesManager.homeTabLayout,
-                    HomeLayout::class.java
-                )
+                appJson.decodeFromString<HomeLayout>(globalClass.preferencesManager.homeTabLayout)
             } catch (e: Exception) {
                 logger.logError(e)
                 getDefaultHomeLayout()
@@ -241,11 +240,11 @@ fun ColumnScope.HomeTabContentView(tab: HomeTab) {
 
             scope.launch {
                 if (isAllDisabled) {
-                    globalClass.preferencesManager.homeTabLayout = Gson().toJson(
+                    globalClass.preferencesManager.homeTabLayout = appJson.encodeToString(
                         getDefaultHomeLayout(true)
                     )
                 } else {
-                    globalClass.preferencesManager.homeTabLayout = Gson().toJson(
+                    globalClass.preferencesManager.homeTabLayout = appJson.encodeToString(
                         HomeLayout(sections)
                     )
                 }
@@ -269,7 +268,10 @@ fun ColumnScope.HomeTabContentView(tab: HomeTab) {
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(homeScroll)
-                .fastScrollbar(homeScroll),
+                .fastScrollbar(homeScroll)
+                // Space after the last section, whichever it is, so it clears the gesture bar; the
+                // navigation-bar inset can read 0 here while the bar is still drawn over the content.
+                .padding(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             enabledSections.forEach { section ->
@@ -337,7 +339,9 @@ fun ColumnScope.HomeTabContentView(tab: HomeTab) {
                     }
 
                     HomeSectionType.RECYCLE_BIN -> {
-                        RecycleBinSection(mainActivityManager = mainActivityManager)
+                        if (!preferencesManager.disableRecycleBin) {
+                            RecycleBinSection(mainActivityManager = mainActivityManager)
+                        }
                     }
 
                     HomeSectionType.JUMP_TO_PATH -> {
@@ -943,9 +947,15 @@ private fun StorageSection(
                 )
                 .clip(RoundedCornerShape(12.dp))
         ) {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
             storageList.forEachIndexed { index, device ->
-                StorageDeviceView(storageDevice = device) {
-                    mainActivityManager.replaceCurrentTabWith(FilesTab(device.contentHolder), keepCurrentTabAsParent = true)
+                StorageDeviceView(
+                    storageDevice = device,
+                    onEject = device.usbVolumeId?.let { volId ->
+                        { mainActivityManager.ejectUsbStorageDevice(volId) }
+                    }
+                ) {
+                    mainActivityManager.openStorageDevice(ctx, device)
                 }
                 if (index != storageList.lastIndex) HorizontalDivider(thickness = 0.5.dp)
             }
@@ -1212,11 +1222,7 @@ fun ReorderPinnedFilesDialog(
     ) {
         val color = MaterialTheme.colorScheme.surfaceContainerHigh
         val useDarkIcons = !isSystemInDarkTheme()
-        val systemUiController = rememberSystemUiController()
-        DisposableEffect(systemUiController, useDarkIcons) {
-            systemUiController.setStatusBarColor(color = color, darkIcons = useDarkIcons)
-            onDispose {}
-        }
+        DialogStatusBar(color = color, darkIcons = useDarkIcons)
 
         Scaffold(
             topBar = {
@@ -1359,11 +1365,7 @@ fun CustomizeCategoriesDialog(
     ) {
         val color = MaterialTheme.colorScheme.surfaceContainerHigh
         val useDarkIcons = !isSystemInDarkTheme()
-        val systemUiController = rememberSystemUiController()
-        DisposableEffect(systemUiController, useDarkIcons) {
-            systemUiController.setStatusBarColor(color = color, darkIcons = useDarkIcons)
-            onDispose {}
-        }
+        DialogStatusBar(color = color, darkIcons = useDarkIcons)
 
         Scaffold(
             topBar = {

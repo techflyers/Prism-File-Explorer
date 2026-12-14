@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme.colorScheme
 import androidx.compose.runtime.Composable
@@ -71,6 +72,7 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeT
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType.javaFileType
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType.kotlinFileType
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType.markdownFileType
+import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType.model3dFileType
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType.pdfFileType
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType.pptFileType
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType.prismPrefsFileType
@@ -175,7 +177,7 @@ data class FileContentIcon(
  * Maps a Magika label to the corresponding [FileContentIcon].
  * Returns null if the label doesn't map to a known icon.
  */
-private fun magikaIconForLabel(label: String): FileContentIcon? = when (label) {
+private fun magikaIcon(result: MagikaFileTypeDetector.Result): FileContentIcon? = when (result.label) {
     "java" -> FileContentIcon(PrismIcons.Java)
     "kotlin" -> FileContentIcon(PrismIcons.Kotlin)
     "markdown" -> FileContentIcon(PrismIcons.Markdown)
@@ -201,7 +203,12 @@ private fun magikaIconForLabel(label: String): FileContentIcon? = when (label) {
         FileContentIcon(PrismIcons.Code)
     "txt", "csv", "tsv", "ini", "toml", "rst", "diff", "rtf" ->
         FileContentIcon(Icons.Default.Description)
-    else -> null
+    // Any other label: fall back on Magika's group, so new code languages (fortran, cobol, …) get an icon
+    else -> when (result.group) {
+        "code" -> FileContentIcon(PrismIcons.Code)
+        "text" -> FileContentIcon(Icons.Default.Description)
+        else -> null
+    }
 }
 
 @Composable
@@ -230,6 +237,7 @@ private fun getContentIcon(content: ContentHolder): FileContentIcon {
     if (pptFileType.contains(extension)) return FileContentIcon(Icons.Default.Slideshow)
     if (fontFileType.contains(extension)) return FileContentIcon(Icons.Default.TextFields)
     if (vectorFileType.contains(extension)) return FileContentIcon(PrismIcons.Vector)
+    if (model3dFileType.contains(extension)) return FileContentIcon(Icons.Rounded.ViewInAr)
     if (audioFileType.contains(extension)) return FileContentIcon(Icons.Default.Audiotrack)
     if (codeFileType.contains(extension)) return FileContentIcon(PrismIcons.Code)
     if (comicFileType.contains(extension)) return FileContentIcon(Icons.Rounded.Bookmarks)
@@ -311,7 +319,7 @@ fun FileContentIcon(item: ContentHolder) {
         if (cachedIcon != null) {
             cachedIcon
         } else {
-            val fromDetector = MagikaFileTypeDetector.getCachedResult(item.file)?.let { magikaIconForLabel(it.label) }
+            val fromDetector = MagikaFileTypeDetector.getCachedResult(item.file)?.let { magikaIcon(it) }
             if (fromDetector != null) {
                 iconCache.put(cacheKey, fromDetector)
                 fromDetector
@@ -320,7 +328,7 @@ fun FileContentIcon(item: ContentHolder) {
                     value = withContext(Dispatchers.IO) {
                         try {
                             val result = MagikaFileTypeDetector.detect(item.file)
-                            val resolved = result?.let { magikaIconForLabel(it.label) } ?: extensionIcon
+                            val resolved = result?.let { magikaIcon(it) } ?: extensionIcon
                             iconCache.put(cacheKey, resolved)
                             resolved
                         } catch (_: Exception) {

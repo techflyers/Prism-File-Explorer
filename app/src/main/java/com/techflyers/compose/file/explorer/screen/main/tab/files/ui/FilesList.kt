@@ -52,6 +52,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.FilterAltOff
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.InsertDriveFile
@@ -73,6 +74,7 @@ import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -355,7 +357,7 @@ fun ColumnScope.FilesList(tab: FilesTab) {
                 } else Modifier
             )
     ) {
-        if (tab.activeFolderContent.isEmpty() && !tab.isLoading && !tab.isCategoryLoading) {
+        if (tab.contentSnapshot.isEmpty() && !tab.isLoading && !tab.isCategoryLoading) {
             EmptyFolderContent(tab, onEmptyAreaLongPress)
         }
 
@@ -914,6 +916,24 @@ private fun EmptyFolderContent(
                 fontSize = 20.sp,
                 textAlign = TextAlign.Center
             )
+        } else if (tab.activeFolderContent.isNotEmpty() && tab.isFilterActive()) {
+            Icon(
+                imageVector = Icons.Rounded.FilterAltOff,
+                contentDescription = null,
+                modifier = Modifier
+                    .size(48.dp)
+                    .alpha(0.35f),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Space(12.dp)
+            Text(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .alpha(0.45f),
+                text = "No items match the current filter",
+                fontSize = 16.sp,
+                textAlign = TextAlign.Center
+            )
         } else {
             val hasHiddenItems = tab.foldersCount + tab.filesCount > 0
             if (!hasHiddenItems) {
@@ -1059,9 +1079,10 @@ fun FilesListColumns(
         if (start < totalItems) snapshot.subList(start, end) else emptyList()
     }
 
-    // --- Folder size scanning for size-relative tint (optional, default Disabled) ---
+    // --- Folder size scanning for size-relative tint or list display ---
     val sizeTintEnabled = globalClass.preferencesManager.sizeTintEnabled
-    val folderScanEnabled = sizeTintEnabled && globalClass.preferencesManager.folderScanForTint
+    val showFolderSizeInList = globalClass.preferencesManager.showFolderSizeInList
+    val folderScanEnabled = (sizeTintEnabled && globalClass.preferencesManager.folderScanForTint) || showFolderSizeInList
     // Keyed by uniquePath -> scanned recursive size. Populated lazily on IO as each
     // folder's walk completes; writing into a SnapshotStateMap triggers recomposition.
     val folderScanSizes = remember(snapshot) { mutableStateMapOf<String, Long>() }
@@ -1342,7 +1363,8 @@ fun FilesListColumns(
                 ) {
                     itemsIndexed(
                         slice,
-                        key = { _, item -> item.uniquePath }
+                        key = { _, item -> item.uniquePath },
+                        contentType = { _, item -> if (item.isFolder) "folder" else "file" }
                     ) { sliceIndex, item ->
                         val globalIndex = colIndex * chunkSize + sliceIndex
                         ColumnFileItem(
@@ -1598,7 +1620,8 @@ fun FilesListGrid(
 
         itemsIndexed(
             tab.contentSnapshot,
-            key = { _, item -> item.uniquePath }
+            key = { _, item -> item.uniquePath },
+            contentType = { _, item -> if (item.isFolder) "folder" else "file" }
         ) { index, item ->
             GridFileItem(
                 itemPath = item.uniquePath,
@@ -1726,7 +1749,8 @@ private fun ColumnFileItem(
                 size = FileItemSizeMap.getIconSize(viewConfigs.itemSize).dp,
                 viewConfigs = viewConfigs,
                 onClick = { toggleSelection() },
-                sourceInfo = sourceInfo
+                sourceInfo = sourceInfo,
+                isLastVisited = isHighlighted && !isSelected
             )
 
             Space(size = 8.dp)
@@ -1757,11 +1781,11 @@ private fun ColumnFileItem(
                         isFolder = item.isFolder || (prefs.hideFileExtensions && item.isFile()),
                         isSelected = isSelected,
                         fontSize = fontSize.sp,
-                        fontStyle = if (isHighlighted && !isSelected) FontStyle.Italic else FontStyle.Normal,
-                        fontWeight = if (isHighlighted && !isSelected) FontWeight.Medium else null,
+                        fontStyle = FontStyle.Normal,
+                        fontWeight = if (isHighlighted && !isSelected) FontWeight.SemiBold else null,
                         lineHeight = (fontSize + 2).sp,
                         maxLines = viewConfigs.filenameMaxLines,
-                        color = if (isSelected) {
+                        color = if (isSelected || isHighlighted) {
                             colorScheme.primary
                         } else {
                             Color.Unspecified
@@ -1775,7 +1799,8 @@ private fun ColumnFileItem(
                     currentItemPath = currentItemPath,
                     fontSize = fontSize,
                     isHighlighted = isSelected,
-                    sourceInfo = sourceInfo
+                    sourceInfo = sourceInfo,
+                    scannedFolderSize = if (prefs.showFolderSizeInList && item.isFolder && effectiveSize > 0L) effectiveSize else null
                 )
             }
         }
@@ -1920,7 +1945,8 @@ private fun GridFileItem(
                         }
                     },
                     viewConfigs = viewConfigs,
-                    sourceInfo = sourceInfo
+                    sourceInfo = sourceInfo,
+                    isLastVisited = isHighlighted && !isSelected
                 )
                 if (isSelected) {
                     Box(
@@ -1967,12 +1993,12 @@ private fun GridFileItem(
                             isFolder = item.isFolder,
                             isSelected = isSelected,
                             fontSize = fontSize.sp,
-                            fontWeight = if (isHighlighted && !isSelected) FontWeight.Medium else FontWeight.Normal,
-                            fontStyle = if (isHighlighted && !isSelected) FontStyle.Italic else FontStyle.Normal,
+                            fontWeight = if (isHighlighted && !isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            fontStyle = FontStyle.Normal,
                             maxLines = viewConfigs.filenameMaxLines,
                             lineHeight = (fontSize + 2).sp,
                             textAlign = TextAlign.Center,
-                            color = if (isSelected) {
+                            color = if (isSelected || isHighlighted) {
                                 colorScheme.primary
                             } else {
                                 colorScheme.onSurfaceVariant
@@ -2004,11 +2030,11 @@ private fun GridFileItem(
                         isFolder = item.isFolder,
                         isSelected = isSelected,
                         fontSize = (FileItemSizeMap.getFontSize(viewConfigs.itemSize) - 3).sp,
-                        fontWeight = if (isHighlighted && !isSelected) FontWeight.Medium else null,
-                        fontStyle = if (isHighlighted && !isSelected) FontStyle.Italic else FontStyle.Normal,
+                        fontWeight = if (isHighlighted && !isSelected) FontWeight.SemiBold else null,
+                        fontStyle = FontStyle.Normal,
                         maxLines = viewConfigs.filenameMaxLines,
                         textAlign = TextAlign.Center,
-                        color = if (isSelected) {
+                        color = if (isSelected || isHighlighted) {
                             colorScheme.primary
                         } else {
                             colorScheme.onSurface
@@ -2032,7 +2058,8 @@ private fun FileIcon(
     size: Dp,
     viewConfigs: ViewConfigs,
     onClick: () -> Unit,
-    sourceInfo: SourceFolderInfo? = null
+    sourceInfo: SourceFolderInfo? = null,
+    isLastVisited: Boolean = false
 ) {
     val sizeModifier = if (viewConfigs.viewType == ViewType.GRID && viewConfigs.galleryMode) {
         Modifier.fillMaxSize()
@@ -2048,7 +2075,8 @@ private fun FileIcon(
                 .clickable(onClick = onClick)
                 .graphicsLayer { alpha = if (item.isHidden()) 0.4f else 1f },
         ) {
-            var useCoil by remember(item.uniquePath) {
+            val remoteThumbs = (item as? com.techflyers.compose.file.explorer.screen.main.tab.files.holder.RemoteFileHolder)?.connection?.effectiveShowThumbnails
+            var useCoil by remember(item.uniquePath, item.size, item.lastModified, remoteThumbs) {
                 mutableStateOf(canUseCoil(item))
             }
 
@@ -2106,6 +2134,17 @@ private fun FileIcon(
                     tint = Color.Red,
                     contentDescription = null
                 )
+            } else if (isLastVisited) {
+                Icon(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .align(Alignment.BottomEnd)
+                        .background(MaterialTheme.colorScheme.surface, androidx.compose.foundation.shape.CircleShape)
+                        .padding(1.dp),
+                    imageVector = Icons.Rounded.History,
+                    tint = MaterialTheme.colorScheme.primary,
+                    contentDescription = "Last visited folder"
+                )
             } else if (FolderLockStore.hasLock(item.uniquePath)) {
                 Icon(
                     modifier = Modifier
@@ -2127,7 +2166,8 @@ private fun FileDetails(
     currentItemPath: String,
     fontSize: Int,
     isHighlighted: Boolean,
-    sourceInfo: SourceFolderInfo? = null
+    sourceInfo: SourceFolderInfo? = null,
+    scannedFolderSize: Long? = null
 ) {
     val detailsKey = "${item.uniquePath}_${item.lastModified}_${item.size}"
     val initialDetails = remember(detailsKey) {
@@ -2165,12 +2205,13 @@ private fun FileDetails(
         securityBadge != null -> securityBadge
         else -> rawLeftText
     }
+    val sizeSuffix = scannedFolderSize?.let { " • ${it.toFormattedSize()}" } ?: ""
     val leftText = if (sourceInfo != null && baseLeft.isNotEmpty()) {
-        "${sourceInfo.folderName} • $baseLeft"
+        "${sourceInfo.folderName} • $baseLeft$sizeSuffix"
     } else if (sourceInfo != null) {
-        sourceInfo.folderName
+        "${sourceInfo.folderName}$sizeSuffix"
     } else {
-        baseLeft
+        "$baseLeft$sizeSuffix"
     }
     val rightText = parts.getOrNull(1)?.trim().orEmpty()
     val smallFontSize = (fontSize - 4).sp

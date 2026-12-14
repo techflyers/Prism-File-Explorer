@@ -11,8 +11,10 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -361,12 +363,33 @@ data class ContentPropertiesUiState(
     val details: PropertiesState = PropertiesState.Loading
 )
 
-class ContentPropertiesProvider(private val contentHolders: List<ContentHolder>) {
+class ContentPropertiesProvider(
+    private val contentHolders: List<ContentHolder>,
+    autoStart: Boolean = true
+) {
     private val _uiState = MutableStateFlow(ContentPropertiesUiState())
     val uiState: StateFlow<ContentPropertiesUiState> = _uiState.asStateFlow()
 
-    private val calculationScope = CoroutineScope(IO)
+    val hasStarted = MutableStateFlow(contentHolders.size <= 1 || autoStart)
+    val isPaused = MutableStateFlow(false)
+    val isCompleted = MutableStateFlow(false)
+
+    @Volatile
+    var isDisposed: Boolean = false
+        private set
+
+    @Volatile
+    var currentTaskId: String? = null
+
+    @Volatile
+    private var activeAlgorithmOverride: String? = null
+
+    private val calculationScope = CoroutineScope(SupervisorJob() + IO)
     private val activeJobs = mutableSetOf<Job>()
+
+    val activeAlgorithm: String
+        get() = activeAlgorithmOverride
+            ?: globalClass.preferencesManager.comparisonHashAlgorithm.ifBlank { "xxHash3" }
 
     init {
         when {
@@ -376,24 +399,101 @@ class ContentPropertiesProvider(private val contentHolders: List<ContentHolder>)
                 loadSingleContentDetails(contentHolders.first())
             }
 
-            else -> {
+            hasStarted.value -> {
                 loadMultipleContentDetails(contentHolders)
+            }
+
+            else -> {
+                prepareMultipleContentIdleState(contentHolders)
             }
         }
     }
 
+    private suspend fun awaitIfPaused() {
+        while (isPaused.value && currentCoroutineContext().isActive) {
+            delay(120)
+        }
+    }
+
+    fun startComparison() {
+        if (isDisposed) return
+        isPaused.value = false
+        if (!hasStarted.value) {
+            hasStarted.value = true
+            reload()
+        } else if (contentHolders.size > 1 && activeJobs.none { it.isActive } && !isCompleted.value) {
+            reload()
+        }
+    }
+
+    fun pause() {
+        isPaused.value = true
+    }
+
+    fun resume() {
+        isPaused.value = false
+        if (!hasStarted.value) {
+            startComparison()
+        }
+    }
+
+    fun togglePause() {
+        if (isPaused.value) resume() else pause()
+    }
+
+    fun switchHashAlgorithm(newAlgo: String, saveAsDefault: Boolean) {
+        if (saveAsDefault) {
+            globalClass.preferencesManager.comparisonHashAlgorithm = newAlgo
+        }
+        activeAlgorithmOverride = newAlgo
+        hasStarted.value = true
+        isPaused.value = false
+        reload()
+    }
+
     fun cleanup() {
+        isDisposed = true
         activeJobs.forEach { it.cancel() }
+        activeJobs.clear()
         calculationScope.cancel()
     }
 
     fun reload() {
+        if (isDisposed) return
+        isCompleted.value = false
+        isPaused.value = false
+        hasStarted.value = true
         if (contentHolders.size == 1) {
             loadSingleContentDetails(contentHolders.first())
         } else if (contentHolders.size > 1) {
             activeJobs.forEach { it.cancel() }
             activeJobs.clear()
             loadMultipleContentDetails(contentHolders)
+        }
+    }
+
+    private fun prepareMultipleContentIdleState(files: List<ContentHolder>) {
+        val readyText = "Ready to compare (${files.size} items • $activeAlgorithm)"
+        val selectedFolders = files.filter { it.isFolder }
+        val hasDirComp = selectedFolders.size >= 2
+        _uiState.update {
+            it.copy(
+                details = PropertiesState.MultipleContentProperties(
+                    selectedFileCount = files.size,
+                    totalFileCount = MutableStateFlow("Tap Start to scan"),
+                    totalSize = MutableStateFlow("Tap Start to scan"),
+                    countProgress = MutableStateFlow(CalculationProgress()),
+                    sizeProgress = MutableStateFlow(CalculationProgress()),
+                    checksumStatus = MutableStateFlow(readyText),
+                    checksumProgress = MutableStateFlow(CalculationProgress()),
+                    duplicateGroups = MutableStateFlow(emptyList()),
+                    twoFileComparison = MutableStateFlow(null),
+                    hasDirectoryComparison = hasDirComp,
+                    directoryComparisonStatus = MutableStateFlow(if (hasDirComp) readyText else emptyString),
+                    directoryComparisonProgress = MutableStateFlow(CalculationProgress()),
+                    directoryComparison = MutableStateFlow(null)
+                )
+            )
         }
     }
 
@@ -446,34 +546,53 @@ class ContentPropertiesProvider(private val contentHolders: List<ContentHolder>)
         }
 
         if (file.isFolder) {
-            val job = calculationScope.launch {
-                contentProgressFlow.value = CalculationProgress(isCalculating = true)
-                try {
-                    val (fileCount, folderCount, totalSize) = calculateDirectoryStats(file) { current ->
-                        contentProgressFlow.value = CalculationProgress(
-                            isCalculating = true,
-                            current = current
-                        )
-                    }
-                    contentCountFlow.value =
-                        globalClass.getString(R.string.files_folders_count, fileCount, folderCount)
-
-                    _uiState.update { state ->
-                        val currentDetails =
-                            state.details as? PropertiesState.SingleContentProperties
-                        currentDetails?.let {
-                            state.copy(
-                                details = it.copy(size = totalSize.toFormattedSize())
-                            )
-                        } ?: state
-                    }
-                } catch (_: Exception) {
-                    contentCountFlow.value = globalClass.getString(R.string.error_calculating)
-                } finally {
-                    contentProgressFlow.value = CalculationProgress(isCalculating = false)
+            val cached = ComparisonSessionManager.getCachedFolderStats(file.uniquePath)
+            if (cached != null) {
+                val (fileCount, folderCount, totalSize) = cached
+                contentCountFlow.value =
+                    globalClass.getString(R.string.files_folders_count, fileCount, folderCount)
+                _uiState.update { state ->
+                    val currentDetails = state.details as? PropertiesState.SingleContentProperties
+                    currentDetails?.let {
+                        state.copy(details = it.copy(size = totalSize.toFormattedSize()))
+                    } ?: state
                 }
+            } else {
+                val job = calculationScope.launch {
+                    contentProgressFlow.value = CalculationProgress(isCalculating = true)
+                    try {
+                        val (fileCount, folderCount, totalSize) = calculateDirectoryStats(file) { current ->
+                            contentProgressFlow.value = CalculationProgress(
+                                isCalculating = true,
+                                current = current
+                            )
+                        }
+                        ComparisonSessionManager.cacheFolderStats(
+                            file.uniquePath,
+                            fileCount,
+                            folderCount,
+                            totalSize
+                        )
+                        contentCountFlow.value =
+                            globalClass.getString(R.string.files_folders_count, fileCount, folderCount)
+
+                        _uiState.update { state ->
+                            val currentDetails =
+                                state.details as? PropertiesState.SingleContentProperties
+                            currentDetails?.let {
+                                state.copy(
+                                    details = it.copy(size = totalSize.toFormattedSize())
+                                )
+                            } ?: state
+                        }
+                    } catch (_: Exception) {
+                        contentCountFlow.value = globalClass.getString(R.string.error_calculating)
+                    } finally {
+                        contentProgressFlow.value = CalculationProgress(isCalculating = false)
+                    }
+                }
+                activeJobs.add(job)
             }
-            activeJobs.add(job)
         } else if (file is LocalFileHolder) {
             val job = calculationScope.launch {
                 checksumProgressFlow.value = CalculationProgress(isCalculating = true)
@@ -579,6 +698,24 @@ class ContentPropertiesProvider(private val contentHolders: List<ContentHolder>)
             )
         }
 
+        if (hasDirComp) {
+            calculateDirectoryComparisonAndDuplicates(
+                allFiles = files,
+                folders = selectedFolders,
+                totalFileCountFlow = totalFileCountFlow,
+                totalSizeFlow = totalSizeFlow,
+                countProgressFlow = countProgressFlow,
+                sizeProgressFlow = sizeProgressFlow,
+                checksumStatusFlow = checksumStatusFlow,
+                checksumProgressFlow = checksumProgressFlow,
+                duplicateGroupsFlow = duplicateGroupsFlow,
+                dirStatusFlow = dirCompStatusFlow,
+                dirProgressFlow = dirCompProgressFlow,
+                dirResultFlow = dirCompResultFlow
+            )
+            return
+        }
+
         val job = calculationScope.launch {
             countProgressFlow.value =
                 CalculationProgress(isCalculating = true, total = files.size.toLong())
@@ -592,6 +729,7 @@ class ContentPropertiesProvider(private val contentHolders: List<ContentHolder>)
                 var processedItems = 0L
 
                 files.forEach { file ->
+                    awaitIfPaused()
                     if (!isActive) return@forEach
 
                     processedItems++
@@ -607,7 +745,14 @@ class ContentPropertiesProvider(private val contentHolders: List<ContentHolder>)
                     )
 
                     if (file.isFolder) {
-                        val (filesCount, foldersCount, dirSize) = calculateDirectoryStats(file)
+                        val cached = ComparisonSessionManager.getCachedFolderStats(file.uniquePath)
+                        val (filesCount, foldersCount, dirSize) = if (cached != null) {
+                            cached
+                        } else {
+                            calculateDirectoryStats(file).also { (fc, dc, sz) ->
+                                ComparisonSessionManager.cacheFolderStats(file.uniquePath, fc, dc, sz)
+                            }
+                        }
                         totalFiles += filesCount
                         totalFolders += foldersCount + 1
                         totalSize += dirSize
@@ -642,15 +787,6 @@ class ContentPropertiesProvider(private val contentHolders: List<ContentHolder>)
             duplicateGroupsFlow,
             twoFileComparisonFlow
         )
-
-        if (hasDirComp) {
-            calculateDirectoryComparison(
-                selectedFolders,
-                dirCompStatusFlow,
-                dirCompProgressFlow,
-                dirCompResultFlow
-            )
-        }
     }
 
     private suspend fun collectNestedLocalFiles(folder: ContentHolder, out: MutableList<LocalFileHolder>) {
@@ -679,6 +815,326 @@ class ContentPropertiesProvider(private val contentHolders: List<ContentHolder>)
         }
     }
 
+    private fun calculateDirectoryComparisonAndDuplicates(
+        allFiles: List<ContentHolder>,
+        folders: List<ContentHolder>,
+        totalFileCountFlow: MutableStateFlow<String>,
+        totalSizeFlow: MutableStateFlow<String>,
+        countProgressFlow: MutableStateFlow<CalculationProgress>,
+        sizeProgressFlow: MutableStateFlow<CalculationProgress>,
+        checksumStatusFlow: MutableStateFlow<String>,
+        checksumProgressFlow: MutableStateFlow<CalculationProgress>,
+        duplicateGroupsFlow: MutableStateFlow<List<Pair<String, List<ContentHolder>>>>,
+        dirStatusFlow: MutableStateFlow<String>,
+        dirProgressFlow: MutableStateFlow<CalculationProgress>,
+        dirResultFlow: MutableStateFlow<PropertiesState.DirectoryComparisonResult?>
+    ) {
+        val unifiedJob = calculationScope.launch {
+            dirProgressFlow.value = CalculationProgress(isCalculating = true)
+            checksumProgressFlow.value = CalculationProgress(isCalculating = true)
+            countProgressFlow.value = CalculationProgress(isCalculating = true)
+            sizeProgressFlow.value = CalculationProgress(isCalculating = true)
+
+            try {
+                val configuredAlgo = activeAlgorithm
+                val nameCounts = folders.groupingBy { it.displayName }.eachCount()
+                val folderLabels = folders.map { folder ->
+                    if ((nameCounts[folder.displayName] ?: 0) > 1) {
+                        val parentName = (folder as? LocalFileHolder)?.file?.parentFile?.name
+                        if (!parentName.isNullOrBlank()) "${folder.displayName} ($parentName)" else "${folder.displayName} (${folder.uniquePath})"
+                    } else {
+                        folder.displayName
+                    }
+                }
+
+                val relativeFileMap = linkedMapOf<String, MutableList<Pair<Int, ContentHolder>>>()
+                var totalFilesScanned = 0L
+                var totalFoldersScanned = folders.size.toLong()
+                var totalBytesScanned = 0L
+                var lastScanEmitMs = 0L
+
+                suspend fun scanTree(
+                    rootFolderIndex: Int,
+                    currentFolder: ContentHolder,
+                    prefix: String
+                ): Triple<Int, Int, Long> {
+                    if (!currentCoroutineContext().isActive) return Triple(0, 0, 0L)
+                    awaitIfPaused()
+                    var localFilesCount = 0
+                    var localFoldersCount = 0
+                    var localBytesCount = 0L
+                    try {
+                        val children = currentFolder.listContent()
+                        for (child in children) {
+                            awaitIfPaused()
+                            if (!currentCoroutineContext().isActive) break
+                            val relPath = if (prefix.isEmpty()) child.displayName else "$prefix/${child.displayName}"
+                            if (child.isFolder) {
+                                localFoldersCount++
+                                totalFoldersScanned++
+                                val (subFiles, subFolders, subBytes) = scanTree(rootFolderIndex, child, relPath)
+                                ComparisonSessionManager.cacheFolderStats(
+                                    child.uniquePath,
+                                    subFiles.toLong(),
+                                    subFolders.toLong(),
+                                    subBytes
+                                )
+                                localFilesCount += subFiles
+                                localFoldersCount += subFolders
+                                localBytesCount += subBytes
+                            } else {
+                                localFilesCount++
+                                localBytesCount += child.size
+                                totalBytesScanned += child.size
+                                val list = relativeFileMap.getOrPut(relPath) { mutableListOf() }
+                                if (list.none { it.first == rootFolderIndex }) {
+                                    list.add(rootFolderIndex to child)
+                                    totalFilesScanned++
+                                }
+                            }
+                            val now = System.currentTimeMillis()
+                            if (now - lastScanEmitMs >= 150L) {
+                                lastScanEmitMs = now
+                                val scanMsg = "Scanning dir #${rootFolderIndex + 1}: $totalFilesScanned files found"
+                                dirStatusFlow.value = scanMsg
+                                checksumStatusFlow.value = scanMsg
+                                totalFileCountFlow.value = globalClass.getString(
+                                    R.string.files_folders_count,
+                                    totalFilesScanned,
+                                    totalFoldersScanned
+                                )
+                                totalSizeFlow.value = totalBytesScanned.toFormattedSize()
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                    return Triple(localFilesCount, localFoldersCount, localBytesCount)
+                }
+
+                folders.forEachIndexed { idx, folder ->
+                    if (!isActive) return@launch
+                    val (fc, dc, sz) = scanTree(idx, folder, "")
+                    ComparisonSessionManager.cacheFolderStats(
+                        folder.uniquePath,
+                        fc.toLong(),
+                        dc.toLong(),
+                        sz
+                    )
+                }
+
+                val standaloneLocalFiles = allFiles.filterIsInstance<LocalFileHolder>().filter { !it.isFolder }
+                val standaloneFilesCount = standaloneLocalFiles.size.toLong()
+                val standaloneBytes = standaloneLocalFiles.sumOf { it.size }
+
+                totalFileCountFlow.value = globalClass.getString(
+                    R.string.files_folders_count,
+                    totalFilesScanned + standaloneFilesCount,
+                    totalFoldersScanned
+                )
+                totalSizeFlow.value = (totalBytesScanned + standaloneBytes).toFormattedSize()
+                countProgressFlow.value = CalculationProgress(isCalculating = false)
+                sizeProgressFlow.value = CalculationProgress(isCalculating = false)
+
+                val totalFilesToHash = (totalFilesScanned + standaloneFilesCount).coerceAtLeast(1L)
+                var processedFiles = 0L
+                val startTime = System.currentTimeMillis()
+                val entries = mutableListOf<PropertiesState.DirectoryComparisonEntry>()
+                val checksumMap = linkedMapOf<String, MutableList<ContentHolder>>()
+                val hashedUniquePaths = hashSetOf<String>()
+                var identicalCount = 0
+                var modifiedCount = 0
+                val uniqueCounts = linkedMapOf<String, Int>().apply {
+                    folderLabels.forEach { put(it, 0) }
+                }
+
+                for ((relPath, items) in relativeFileMap) {
+                    awaitIfPaused()
+                    if (!isActive) return@launch
+                    val presentFolderIndices = items.map { it.first }.distinct()
+                    val isPresentInAllFolders = presentFolderIndices.size == folders.size
+                    val fileInfos = mutableListOf<PropertiesState.DirectoryEntryFileInfo>()
+
+                    for ((folderIdx, holder) in items) {
+                        awaitIfPaused()
+                        if (!isActive) return@launch
+                        processedFiles++
+                        val elapsed = System.currentTimeMillis() - startTime
+                        val eta = if (elapsed > 400 && processedFiles > 0) {
+                            val avg = elapsed / processedFiles
+                            ((totalFilesToHash - processedFiles).coerceAtLeast(0L) * avg) / 1000L
+                        } else -1L
+                        val progress = CalculationProgress(
+                            isCalculating = true,
+                            current = processedFiles,
+                            total = totalFilesToHash,
+                            filesProcessed = processedFiles,
+                            totalFiles = totalFilesToHash,
+                            etaSeconds = eta
+                        )
+                        dirProgressFlow.value = progress
+                        checksumProgressFlow.value = progress
+                        val stepMsg = "Hashing $processedFiles / $totalFilesToHash ($configuredAlgo)..."
+                        dirStatusFlow.value = stepMsg
+                        checksumStatusFlow.value = stepMsg
+
+                        val hashValue = if (holder is LocalFileHolder) {
+                            computeConfiguredHash(holder, configuredAlgo)
+                        } else {
+                            ""
+                        }
+                        if (hashValue.isNotBlank() &&
+                            hashValue != globalClass.getString(R.string.error_calculating) &&
+                            hashedUniquePaths.add(holder.uniquePath)
+                        ) {
+                            checksumMap.getOrPut(hashValue) { mutableListOf() }.add(holder)
+                        }
+                        fileInfos.add(
+                            PropertiesState.DirectoryEntryFileInfo(
+                                folderIndex = folderIdx,
+                                folderName = folderLabels[folderIdx],
+                                folderPath = folders[folderIdx].uniquePath,
+                                holder = holder,
+                                md5 = hashValue,
+                                size = holder.size,
+                                lastModified = holder.lastModified,
+                                hashAlgorithm = configuredAlgo,
+                                sha256 = if (configuredAlgo == "SHA-256") hashValue else ""
+                            )
+                        )
+                    }
+
+                    val status = when {
+                        !isPresentInAllFolders -> {
+                            fileInfos.forEach { info ->
+                                uniqueCounts[info.folderName] = (uniqueCounts[info.folderName] ?: 0) + 1
+                            }
+                            PropertiesState.DirectoryEntryStatus.UNIQUE
+                        }
+                        else -> {
+                            val distinctSizes = fileInfos.map { it.size }.distinct()
+                            val distinctHashes = fileInfos.map { it.md5 }.distinct()
+                            val allValidHashes = fileInfos.all {
+                                it.md5.isNotBlank() && it.md5 != globalClass.getString(R.string.error_calculating)
+                            }
+                            if (distinctSizes.size == 1 && allValidHashes && distinctHashes.size == 1) {
+                                identicalCount++
+                                PropertiesState.DirectoryEntryStatus.IDENTICAL
+                            } else {
+                                modifiedCount++
+                                PropertiesState.DirectoryEntryStatus.MODIFIED
+                            }
+                        }
+                    }
+
+                    entries.add(
+                        PropertiesState.DirectoryComparisonEntry(
+                            relativePath = relPath,
+                            isFolder = false,
+                            status = status,
+                            entriesByFolder = fileInfos
+                        )
+                    )
+                    yield()
+                }
+
+                for (extraFile in standaloneLocalFiles) {
+                    awaitIfPaused()
+                    if (!isActive) return@launch
+                    processedFiles++
+                    val progress = CalculationProgress(
+                        isCalculating = true,
+                        current = processedFiles,
+                        total = totalFilesToHash,
+                        filesProcessed = processedFiles,
+                        totalFiles = totalFilesToHash
+                    )
+                    checksumProgressFlow.value = progress
+                    if (extraFile.uniquePath !in hashedUniquePaths) {
+                        val hashValue = computeConfiguredHash(extraFile, configuredAlgo)
+                        if (hashValue.isNotBlank() &&
+                            hashValue != globalClass.getString(R.string.error_calculating) &&
+                            hashedUniquePaths.add(extraFile.uniquePath)
+                        ) {
+                            checksumMap.getOrPut(hashValue) { mutableListOf() }.add(extraFile)
+                        }
+                    }
+                }
+
+                val sortedEntries = entries.sortedWith(
+                    compareBy<PropertiesState.DirectoryComparisonEntry> {
+                        when (it.status) {
+                            PropertiesState.DirectoryEntryStatus.MODIFIED -> 0
+                            PropertiesState.DirectoryEntryStatus.UNIQUE -> 1
+                            PropertiesState.DirectoryEntryStatus.IDENTICAL -> 2
+                        }
+                    }
+                        .thenBy { it.entriesByFolder.minOfOrNull { info -> info.folderIndex } ?: Int.MAX_VALUE }
+                        .thenBy { it.relativePath.lowercase() }
+                )
+
+                val totalUnique = uniqueCounts.values.sum()
+                val isIdentical = modifiedCount == 0 && totalUnique == 0
+
+                val statusSummary = if (isIdentical) {
+                    "$identicalCount identical ($configuredAlgo)"
+                } else {
+                    "$identicalCount identical • $modifiedCount different • $totalUnique unique ($configuredAlgo)"
+                }
+
+                val comparisonResult = PropertiesState.DirectoryComparisonResult(
+                    folderNames = folderLabels,
+                    folderPaths = folders.map { it.uniquePath },
+                    isIdentical = isIdentical,
+                    identicalCount = identicalCount,
+                    modifiedCount = modifiedCount,
+                    uniqueCountsByFolder = uniqueCounts,
+                    entries = sortedEntries,
+                    hashAlgorithm = configuredAlgo,
+                    timestamp = System.currentTimeMillis()
+                )
+                dirResultFlow.value = comparisonResult
+
+                val duplicateOnlyGroups = checksumMap.filter { it.value.size > 1 }.map { it.key to it.value.toList() }
+                val allGroups = checksumMap.entries
+                    .sortedWith(
+                        compareByDescending<Map.Entry<String, MutableList<ContentHolder>>> { it.value.size }
+                            .thenBy { it.value.firstOrNull()?.displayName?.lowercase() ?: "" }
+                    )
+                    .map { it.key to it.value.toList() }
+                duplicateGroupsFlow.value = allGroups
+
+                SavedDirectoryComparisonStore.save(comparisonResult)
+                SavedDirectoryComparisonStore.updateDuplicatesSnapshot(allGroups, null)
+
+                globalClass.mainActivityManager.recordClosedComparison(
+                    title = "Compare: ${folderLabels.joinToString(" vs ")}",
+                    subtitle = statusSummary,
+                    selectionPaths = allFiles.map { it.uniquePath }
+                )
+
+                dirStatusFlow.value = statusSummary
+                checksumStatusFlow.value = if (duplicateOnlyGroups.isEmpty()) {
+                    "${globalClass.getString(R.string.all_files_distinct)} ($configuredAlgo)"
+                } else {
+                    "${globalClass.getString(R.string.duplicates_found, duplicateOnlyGroups.size)} ($configuredAlgo)"
+                }
+                isCompleted.value = true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                val err = globalClass.getString(R.string.error_calculating)
+                dirStatusFlow.value = err
+                checksumStatusFlow.value = err
+            } finally {
+                countProgressFlow.value = CalculationProgress(isCalculating = false)
+                sizeProgressFlow.value = CalculationProgress(isCalculating = false)
+                checksumProgressFlow.value = CalculationProgress(isCalculating = false)
+                dirProgressFlow.value = CalculationProgress(isCalculating = false)
+            }
+        }
+        activeJobs.add(unifiedJob)
+    }
+
     private fun calculateDuplicates(
         contentHolders: List<ContentHolder>,
         checksumStatusFlow: MutableStateFlow<String>,
@@ -687,13 +1143,14 @@ class ContentPropertiesProvider(private val contentHolders: List<ContentHolder>)
         twoFileComparisonFlow: MutableStateFlow<PropertiesState.TwoFileChecksumComparison?>
     ) {
         val checksumJob = calculationScope.launch {
-            val configuredAlgo = globalClass.preferencesManager.comparisonHashAlgorithm.ifBlank { "xxHash3" }
+            val configuredAlgo = activeAlgorithm
             val directLocalFiles = contentHolders.filterIsInstance<LocalFileHolder>().filter { !it.isFolder }
             val localFiles = if (directLocalFiles.isNotEmpty()) {
                 directLocalFiles
             } else {
                 val nested = mutableListOf<LocalFileHolder>()
                 for (folder in contentHolders.filter { it.isFolder }) {
+                    awaitIfPaused()
                     if (!isActive) return@launch
                     collectNestedLocalFiles(folder, nested)
                 }
@@ -702,6 +1159,7 @@ class ContentPropertiesProvider(private val contentHolders: List<ContentHolder>)
 
             if (localFiles.isEmpty()) {
                 checksumStatusFlow.value = globalClass.getString(R.string.no_applicable_files)
+                isCompleted.value = true
                 return@launch
             }
             checksumProgressFlow.value =
@@ -712,6 +1170,7 @@ class ContentPropertiesProvider(private val contentHolders: List<ContentHolder>)
             val startTime = System.currentTimeMillis()
             try {
                 for (file in localFiles) {
+                    awaitIfPaused()
                     if (!isActive) return@launch
                     processed++
                     val now = System.currentTimeMillis()
@@ -728,7 +1187,6 @@ class ContentPropertiesProvider(private val contentHolders: List<ContentHolder>)
                         totalFiles = localFiles.size.toLong(),
                         etaSeconds = eta
                     )
-                    // For 2-file comparison, compute MD5 so the classic 2-File MD5 + SHA-256 comparison card is always populated
                     val hash = if (localFiles.size == 2 && configuredAlgo == "xxHash3") {
                         calculateMD5WithProgress(file) { _, _, _ -> }
                     } else {
@@ -780,6 +1238,7 @@ class ContentPropertiesProvider(private val contentHolders: List<ContentHolder>)
                 } else {
                     checksumStatusFlow.value = "${globalClass.getString(R.string.duplicates_found, duplicateOnlyGroups.size)} ($configuredAlgo)"
                 }
+                isCompleted.value = true
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -789,199 +1248,6 @@ class ContentPropertiesProvider(private val contentHolders: List<ContentHolder>)
             }
         }
         activeJobs.add(checksumJob)
-    }
-
-    private fun calculateDirectoryComparison(
-        folders: List<ContentHolder>,
-        statusFlow: MutableStateFlow<String>,
-        progressFlow: MutableStateFlow<CalculationProgress>,
-        resultFlow: MutableStateFlow<PropertiesState.DirectoryComparisonResult?>
-    ) {
-        val dirJob = calculationScope.launch {
-            progressFlow.value = CalculationProgress(isCalculating = true)
-            try {
-                val configuredAlgo = globalClass.preferencesManager.comparisonHashAlgorithm.ifBlank { "xxHash3" }
-
-                val nameCounts = folders.groupingBy { it.displayName }.eachCount()
-                val folderLabels = folders.map { folder ->
-                    if ((nameCounts[folder.displayName] ?: 0) > 1) {
-                        val parentName = (folder as? LocalFileHolder)?.file?.parentFile?.name
-                        if (!parentName.isNullOrBlank()) "${folder.displayName} ($parentName)" else "${folder.displayName} (${folder.uniquePath})"
-                    } else {
-                        folder.displayName
-                    }
-                }
-
-                // Only compare actual files (!child.isFolder) so intermediate directory nodes
-                // never inflate Identical or Unique file counts.
-                val relativeFileMap = linkedMapOf<String, MutableList<Pair<Int, ContentHolder>>>()
-                var totalFilesToProcess = 0L
-
-                suspend fun scanTree(rootFolderIndex: Int, currentFolder: ContentHolder, prefix: String) {
-                    if (!currentCoroutineContext().isActive) return
-                    try {
-                        val children = currentFolder.listContent()
-                        for (child in children) {
-                            if (!currentCoroutineContext().isActive) return
-                            val relPath = if (prefix.isEmpty()) child.displayName else "$prefix/${child.displayName}"
-                            if (child.isFolder) {
-                                scanTree(rootFolderIndex, child, relPath)
-                            } else {
-                                val list = relativeFileMap.getOrPut(relPath) { mutableListOf() }
-                                if (list.none { it.first == rootFolderIndex }) {
-                                    list.add(rootFolderIndex to child)
-                                    totalFilesToProcess++
-                                }
-                            }
-                        }
-                    } catch (_: Exception) {}
-                }
-
-                folders.forEachIndexed { idx, folder ->
-                    if (!isActive) return@launch
-                    scanTree(idx, folder, "")
-                }
-
-                var processedFiles = 0L
-                val startTime = System.currentTimeMillis()
-                val entries = mutableListOf<PropertiesState.DirectoryComparisonEntry>()
-                var identicalCount = 0
-                var modifiedCount = 0
-                val uniqueCounts = linkedMapOf<String, Int>().apply {
-                    folderLabels.forEach { put(it, 0) }
-                }
-
-                for ((relPath, items) in relativeFileMap) {
-                    if (!isActive) return@launch
-                    val presentFolderIndices = items.map { it.first }.distinct()
-                    val isPresentInAllFolders = presentFolderIndices.size == folders.size
-                    val fileInfos = mutableListOf<PropertiesState.DirectoryEntryFileInfo>()
-
-                    for ((folderIdx, holder) in items) {
-                        processedFiles++
-                        val elapsed = System.currentTimeMillis() - startTime
-                        val eta = if (elapsed > 400 && processedFiles > 0 && totalFilesToProcess > 0) {
-                            val avg = elapsed / processedFiles
-                            ((totalFilesToProcess - processedFiles).coerceAtLeast(0L) * avg) / 1000L
-                        } else -1L
-                        progressFlow.value = CalculationProgress(
-                            isCalculating = true,
-                            current = processedFiles,
-                            total = totalFilesToProcess.coerceAtLeast(1L),
-                            filesProcessed = processedFiles,
-                            totalFiles = totalFilesToProcess,
-                            etaSeconds = eta
-                        )
-
-                        val algoForEntry = if (!isPresentInAllFolders && configuredAlgo != "xxHash3") {
-                            "xxHash3"
-                        } else {
-                            configuredAlgo
-                        }
-                        val hashValue = if (holder is LocalFileHolder) {
-                            computeConfiguredHash(holder, algoForEntry)
-                        } else {
-                            ""
-                        }
-                        fileInfos.add(
-                            PropertiesState.DirectoryEntryFileInfo(
-                                folderIndex = folderIdx,
-                                folderName = folderLabels[folderIdx],
-                                folderPath = folders[folderIdx].uniquePath,
-                                holder = holder,
-                                md5 = hashValue,
-                                size = holder.size,
-                                lastModified = holder.lastModified,
-                                hashAlgorithm = algoForEntry,
-                                sha256 = if (algoForEntry == "SHA-256") hashValue else ""
-                            )
-                        )
-                    }
-
-                    val status = when {
-                        !isPresentInAllFolders -> {
-                            fileInfos.forEach { info ->
-                                uniqueCounts[info.folderName] = (uniqueCounts[info.folderName] ?: 0) + 1
-                            }
-                            PropertiesState.DirectoryEntryStatus.UNIQUE
-                        }
-                        else -> {
-                            val distinctSizes = fileInfos.map { it.size }.distinct()
-                            val distinctHashes = fileInfos.map { it.md5 }.distinct()
-                            val allValidHashes = fileInfos.all {
-                                it.md5.isNotBlank() && it.md5 != globalClass.getString(R.string.error_calculating)
-                            }
-                            if (distinctSizes.size == 1 && allValidHashes && distinctHashes.size == 1) {
-                                identicalCount++
-                                PropertiesState.DirectoryEntryStatus.IDENTICAL
-                            } else {
-                                modifiedCount++
-                                PropertiesState.DirectoryEntryStatus.MODIFIED
-                            }
-                        }
-                    }
-
-                    entries.add(
-                        PropertiesState.DirectoryComparisonEntry(
-                            relativePath = relPath,
-                            isFolder = false,
-                            status = status,
-                            entriesByFolder = fileInfos
-                        )
-                    )
-                    yield()
-                }
-
-                val sortedEntries = entries.sortedWith(
-                    compareBy<PropertiesState.DirectoryComparisonEntry> {
-                        when (it.status) {
-                            PropertiesState.DirectoryEntryStatus.MODIFIED -> 0
-                            PropertiesState.DirectoryEntryStatus.UNIQUE -> 1
-                            PropertiesState.DirectoryEntryStatus.IDENTICAL -> 2
-                        }
-                    }.thenBy { it.relativePath.lowercase() }
-                )
-
-                val totalUnique = uniqueCounts.values.sum()
-                val isIdentical = modifiedCount == 0 && totalUnique == 0
-
-                val statusSummary = if (isIdentical) {
-                    "Directories match ($identicalCount matching files • $configuredAlgo)"
-                } else {
-                    "$identicalCount matching, $modifiedCount mismatched, $totalUnique only in one directory ($configuredAlgo)"
-                }
-
-                val comparisonResult = PropertiesState.DirectoryComparisonResult(
-                    folderNames = folderLabels,
-                    folderPaths = folders.map { it.uniquePath },
-                    isIdentical = isIdentical,
-                    identicalCount = identicalCount,
-                    modifiedCount = modifiedCount,
-                    uniqueCountsByFolder = uniqueCounts,
-                    entries = sortedEntries,
-                    hashAlgorithm = configuredAlgo,
-                    timestamp = System.currentTimeMillis()
-                )
-                resultFlow.value = comparisonResult
-                SavedDirectoryComparisonStore.save(comparisonResult)
-
-                // Record in Closed Tabs History so user can reopen from Closed Tabs History at any time
-                globalClass.mainActivityManager.recordClosedComparison(
-                    title = "Compare: ${folderLabels.joinToString(" vs ")}",
-                    subtitle = statusSummary,
-                    selectionPaths = folders.map { it.uniquePath }
-                )
-
-                statusFlow.value = statusSummary
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                statusFlow.value = globalClass.getString(R.string.error_calculating)
-            } finally {
-                progressFlow.value = CalculationProgress(isCalculating = false)
-            }
-        }
-        activeJobs.add(dirJob)
     }
 
     private fun determineFileType(file: ContentHolder): String {
@@ -1177,7 +1443,7 @@ class ContentPropertiesProvider(private val contentHolders: List<ContentHolder>)
         onProgress: (Long, Long, Long) -> Unit
     ): String {
         if (file.isFolder) return emptyString
-        return computeFileSha256(file.file, onProgress)
+        return computeFileSha256(file.file, onProgress) { awaitIfPaused() }
     }
 
     private suspend fun calculateMD5WithProgress(
@@ -1233,7 +1499,8 @@ class ContentPropertiesProvider(private val contentHolders: List<ContentHolder>)
     companion object {
         suspend fun computeFileSha256(
             file: File,
-            onProgress: (Long, Long, Long) -> Unit = { _, _, _ -> }
+            onProgress: (Long, Long, Long) -> Unit = { _, _, _ -> },
+            onPauseCheck: (suspend () -> Unit)? = null
         ): String = withContext(IO) {
             if (!file.exists() || file.isDirectory) return@withContext emptyString
             val md = MessageDigest.getInstance("SHA-256")
@@ -1247,6 +1514,7 @@ class ContentPropertiesProvider(private val contentHolders: List<ContentHolder>)
                     val buffer = ByteArray(64 * 1024)
                     var read: Int
                     while (fis.read(buffer).also { read = it } isNot -1) {
+                        onPauseCheck?.invoke()
                         if (!currentCoroutineContext().isActive) break
                         md.update(buffer, 0, read)
                         bytesProcessed += read

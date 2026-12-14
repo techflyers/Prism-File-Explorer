@@ -1,24 +1,27 @@
 package com.techflyers.compose.file.explorer.screen.main.model
 
-import com.google.gson.annotations.SerializedName
-import java.util.Date
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 
+@Serializable
 data class GithubReleaseAsset(
-    @SerializedName("name")
+    @SerialName("name")
     val name: String,
-    @SerializedName("browser_download_url")
+    @SerialName("browser_download_url")
     val browserDownloadUrl: String
 )
 
+@Serializable
 data class GithubRelease(
-    @SerializedName("html_url")
+    @SerialName("html_url")
     val htmlUrl: String,
-    @SerializedName("tag_name")
+    @SerialName("tag_name")
     val tagName: String,
-    @SerializedName("body")
-    val body: String,
-    @SerializedName("published_at")
-    val publishedAt: Date,
-    @SerializedName("assets")
-    val assets: List<GithubReleaseAsset>
+    @SerialName("body")
+    val body: String = "",
+    // Kept as the raw ISO-8601 string; nothing reads it as a date.
+    @SerialName("published_at")
+    val publishedAt: String = "",
+    @SerialName("assets")
+    val assets: List<GithubReleaseAsset> = emptyList()
 )

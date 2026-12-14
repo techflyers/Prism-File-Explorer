@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
@@ -18,6 +19,9 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.DragHandle
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -86,7 +90,7 @@ fun BookmarksDialog(
 
                 if (loaded.size isNot originalList.size) {
                     globalClass.preferencesManager.bookmarks =
-                        loaded.map { it.uniquePath }.toSet()
+                        loaded.map { it.uniquePath }
                 }
             }
         }
@@ -97,9 +101,11 @@ fun BookmarksDialog(
                 initialPath = tab.activeFolder.uniquePath,
                 onDismissRequest = { showManualAddDialog = false },
                 onConfirm = { path ->
-                    globalClass.preferencesManager.bookmarks = globalClass.preferencesManager.bookmarks + path
+                    globalClass.preferencesManager.bookmarks = listOf(path) + globalClass.preferencesManager.bookmarks.filter { it != path }
                     val titles = globalClass.preferencesManager.bookmarkTitles
-                    bookmarks.add(0, LocalFileHolder(File(path), cachedName = titles[path]))
+                    if (bookmarks.none { it.uniquePath == path }) {
+                        bookmarks.add(0, LocalFileHolder(File(path), cachedName = titles[path]))
+                    }
                     globalClass.showMsg(globalClass.getString(R.string.added_to_bookmarks))
                 }
             )
@@ -171,7 +177,7 @@ fun BookmarksDialog(
                 OutlinedButton(
                     onClick = {
                         val path = tab.activeFolder.uniquePath
-                        globalClass.preferencesManager.bookmarks = globalClass.preferencesManager.bookmarks + path
+                        globalClass.preferencesManager.bookmarks = listOf(path) + globalClass.preferencesManager.bookmarks.filter { it != path }
                         val titles = globalClass.preferencesManager.bookmarkTitles
                         bookmarks.add(0, LocalFileHolder(File(path), cachedName = titles[path]))
                         globalClass.showMsg(globalClass.getString(R.string.added_to_bookmarks))
@@ -196,17 +202,23 @@ fun BookmarksDialog(
             Space(size = 8.dp)
 
             if (bookmarks.isNotEmpty()) {
+                val listState = rememberLazyListState()
+                val reorderableState = rememberReorderableLazyListState(listState) { from, to ->
+                    bookmarks.apply {
+                        add(to.index, removeAt(from.index))
+                    }
+                }
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     itemsIndexed(
                         items = bookmarks,
                         key = { _, item -> item.uniquePath }
                     ) { index, item ->
+                        ReorderableItem(reorderableState, key = item.uniquePath) { _ ->
                         Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .animateItem()
+                            Modifier.fillMaxWidth()
                         ) {
                             Row(
                                 modifier = Modifier
@@ -232,6 +244,22 @@ fun BookmarksDialog(
                                     ),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                if (bookmarks.size > 1) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DragHandle,
+                                        contentDescription = "Reorder bookmark",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                        modifier = Modifier
+                                            .padding(start = 12.dp)
+                                            .size(22.dp)
+                                            .draggableHandle(
+                                                onDragStopped = {
+                                                    globalClass.preferencesManager.bookmarks =
+                                                        bookmarks.map { it.uniquePath }
+                                                }
+                                            )
+                                    )
+                                }
                                 Box(modifier = Modifier.weight(1f)) {
                                     FileItemRow(
                                         item = item,
@@ -273,6 +301,7 @@ fun BookmarksDialog(
                                 modifier = Modifier.padding(start = 56.dp),
                                 thickness = 0.5.dp
                             )
+                        }
                         }
                     }
                 }

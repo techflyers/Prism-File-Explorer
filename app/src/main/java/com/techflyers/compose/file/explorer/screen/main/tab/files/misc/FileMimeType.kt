@@ -16,9 +16,19 @@ object FileMimeType {
 
     @JvmField
     val latexFileType = setOf("tex", "latex")
+    val latexMimeTypes = setOf("application/x-tex", "text/x-tex", "application/x-latex")
 
     @JvmField
     val officeFileType = setOf("doc", "docx", "xls", "xlsx", "ppt", "pptx")
+
+    @JvmField
+    val officeThumbnailFileType = setOf(
+        "doc", "docx", "docm", "dot", "dotx", "dotm",
+        "xls", "xlsx", "xlsm", "xlt", "xltx", "xltm",
+        "ppt", "pptx", "pptm", "pps", "ppsx", "pot", "potx", "potm",
+        "odt", "ott", "ods", "ots", "odp", "otp",
+        "rtf", "rtx"
+    )
 
     @JvmField
     val htmlFileType = setOf("html", "htm")
@@ -85,6 +95,11 @@ object FileMimeType {
         "wmf", "emf", "cdr", "odg", "swf"
     )
 
+    @JvmField
+    val model3dFileType = setOf(
+        "glb", "gltf", "obj", "stl", "ply", "3mf", "off"
+    )
+
     /**
      * All archive-like extensions — used for icon recognition and hasKnownExtension().
      * Covers lib7za pack+unpack formats, unpack-only formats, and common aliases.
@@ -145,9 +160,10 @@ object FileMimeType {
 
     @JvmField
     val codeFileType = setOf(
-        javaFileType, "xml", "py", "css", kotlinFileType, "cs", "xml", jsonFileType,
+        javaFileType, "xml", "nzb", "opml", "xsd", "xsl", "py", "css", kotlinFileType, "cs", "xml", jsonFileType,
         "js", "ts", "php", "rb", "pl", "sh", "cpp", "c", "h", "swift", "go", "rs",
-        "scala", "sql", "r", "ini", "yaml", "yml"
+        "scala", "sql", "r", "ini", "yaml", "yml",
+        "f", "for", "f77", "f90", "f95", "f03", "f08"
     )
 
     @JvmField
@@ -158,7 +174,7 @@ object FileMimeType {
 
     @JvmField
     val imageFileType = setOf(
-        "png", "jpeg", "jpg", "heic", "tiff", "gif", "webp", svgFileType, "bmp", "raw"
+        "png", "jpeg", "jpg", "heic", "heif", "avif", "jxl", "tiff", "gif", "webp", svgFileType, "bmp", "raw"
     )
 
     @JvmField

@@ -3,6 +3,17 @@ package com.techflyers.compose.file.explorer.screen.main.tab.files.search
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.ContentHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FilterConfigManager
 
+enum class SearchScope(val label: String) {
+    CURRENT_DIR("Current folder"),
+    CURRENT_AND_SUBDIRS("Current + subfolders"),
+    ALL_STORAGE("All storage");
+
+    companion object {
+        fun fromStored(value: String?): SearchScope =
+            entries.find { it.name == value } ?: CURRENT_AND_SUBDIRS
+    }
+}
+
 data class SearchOptions(
     val ignoreCase: Boolean = true,
     val useRegex: Boolean = false,
@@ -10,6 +21,7 @@ data class SearchOptions(
     val searchInFileContent: Boolean = false,
     val maxFileSize: Long = 50 * 1024 * 1024,
     val maxResults: Int = 1000,
+    val searchScope: SearchScope = SearchScope.CURRENT_AND_SUBDIRS,
     val selectedFormats: Set<SearchFileFilter> = emptySet(),
     val selectedFilterIds: Set<String> = emptySet()
 ) {

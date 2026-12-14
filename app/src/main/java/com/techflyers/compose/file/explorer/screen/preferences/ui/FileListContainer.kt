@@ -182,6 +182,16 @@ fun FileListContainer() {
         PreferenceDivider()
 
         PreferenceItem(
+            label = "Show folder sizes in list",
+            supportingText = "Calculate and display folder sizes in directory list rows",
+            icon = Icons.Rounded.Numbers,
+            switchState = prefs.showFolderSizeInList,
+            onSwitchChange = { prefs.showFolderSizeInList = it }
+        )
+
+        PreferenceDivider()
+
+        PreferenceItem(
             label = "Show \"..\" parent folder entry",
             supportingText = "Display a '..' row at the top of directory listings to quickly navigate up one level",
             icon = Icons.Rounded.SubdirectoryArrowLeft,
@@ -240,6 +250,38 @@ fun FileListContainer() {
             icon = Icons.Rounded.TextFields,
             switchState = prefs.hideFileExtensions,
             onSwitchChange = { prefs.hideFileExtensions = it }
+        )
+
+        PreferenceDivider()
+
+        val wrapLabels = listOf(
+            stringResource(R.string.filename_wrap_lines_off),
+            stringResource(R.string.filename_wrap_lines_n, 2),
+            stringResource(R.string.filename_wrap_lines_n, 3),
+            stringResource(R.string.filename_wrap_lines_n, 4),
+            stringResource(R.string.filename_wrap_lines_n, 5),
+            stringResource(R.string.unlimited)
+        )
+        val wrapValues = listOf(1, 2, 3, 4, 5, Int.MAX_VALUE)
+        val currentWrapIndex = wrapValues.indexOfFirst {
+            if (prefs.filenameMaxLines >= 6) it == Int.MAX_VALUE else it == prefs.filenameMaxLines.coerceIn(1, 5)
+        }.coerceAtLeast(0)
+
+        PreferenceItem(
+            label = stringResource(R.string.filename_wrap_lines),
+            supportingText = wrapLabels[currentWrapIndex],
+            icon = Icons.Rounded.TextFields,
+            onClick = {
+                prefs.singleChoiceDialog.show(
+                    title = globalClass.getString(R.string.filename_wrap_lines),
+                    description = "Allow long file names to wrap across multiple lines instead of truncating on a single line",
+                    choices = wrapLabels,
+                    selectedChoice = currentWrapIndex,
+                    onSelect = { idx ->
+                        prefs.setGlobalFilenameMaxLines(wrapValues.getOrElse(idx) { 1 })
+                    }
+                )
+            }
         )
 
         PreferenceDivider()

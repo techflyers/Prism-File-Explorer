@@ -12,15 +12,16 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
+import com.techflyers.compose.file.explorer.common.appJson
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.Serializable
 import java.io.IOException
 
 val Context.prefDataStore: DataStore<Preferences> by preferencesDataStore(name = "preferences")
 
+@Serializable
 data class PreferenceItem(
     val key: String,
     val value: String,
@@ -41,7 +42,7 @@ suspend fun exportPreferences(): String {
         PreferenceItem(
             key = key.name,
             value = when (value) {
-                is Set<*> -> Gson().toJson(value.toList())
+                is Set<*> -> appJson.encodeToString(value.map { it.toString() })
                 else -> value.toString()
             },
             type = when (value) {
@@ -56,13 +57,11 @@ suspend fun exportPreferences(): String {
         )
     }
 
-    return Gson().toJson(exportData)
+    return appJson.encodeToString(exportData)
 }
 
 suspend fun importPreferences(jsonData: String) {
-    val gson = Gson()
-    val type = object : TypeToken<List<PreferenceItem>>() {}.type
-    val importData: List<PreferenceItem> = gson.fromJson(jsonData, type)
+    val importData: List<PreferenceItem> = appJson.decodeFromString(jsonData)
 
     globalClass.prefDataStore.edit { preferences ->
         preferences.clear()
@@ -74,8 +73,7 @@ suspend fun importPreferences(jsonData: String) {
                 "float" -> preferences[floatPreferencesKey(item.key)] = item.value.toFloat()
                 "long" -> preferences[longPreferencesKey(item.key)] = item.value.toLong()
                 "stringSet" -> {
-                    val stringListType = object : TypeToken<List<String>>() {}.type
-                    val stringList: List<String> = gson.fromJson(item.value, stringListType)
+                    val stringList: List<String> = appJson.decodeFromString(item.value)
                     preferences[stringSetPreferencesKey(item.key)] = stringList.toSet()
                 }
             }
@@ -83,4 +81,9 @@ suspend fun importPreferences(jsonData: String) {
     }
 
     globalClass.preferencesManager.reloadFromDataStore()
+    LauncherAliasManager.applyLauncherAlias(
+        globalClass,
+        globalClass.preferencesManager.useCustomLauncherName,
+        globalClass.preferencesManager.customLauncherAliasId
+    )
 }

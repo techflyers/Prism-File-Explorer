@@ -73,6 +73,30 @@ internal object PptxRenderer {
         return doc
     }
 
+    /**
+     * Renders only the first slide directly onto a [Bitmap] for fast thumbnail generation
+     * using the built-in presentation renderer.
+     */
+    fun renderFirstSlideBitmap(bytes: ByteArray, targetWidth: Int = 480): Bitmap? {
+        val pkg = readPackage(bytes) ?: return null
+        val firstSlide = pkg.slidePaths().firstOrNull() ?: return null
+        val (slideW, slideH) = pkg.slideSize()
+        val scale = targetWidth.toFloat() / slideW.coerceAtLeast(1f)
+        val outW = targetWidth.coerceIn(64, 1024)
+        val outH = (slideH * scale).toInt().coerceIn(64, 1024)
+        val bitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.WHITE)
+        canvas.scale(scale, scale)
+        return runCatching {
+            pkg.drawSlide(canvas, firstSlide, 1)
+            bitmap
+        }.getOrElse {
+            bitmap.recycle()
+            null
+        }
+    }
+
     // ── Package ─────────────────────────────────────────────────────────────────
 
     private fun readPackage(bytes: ByteArray): Package? = runCatching {

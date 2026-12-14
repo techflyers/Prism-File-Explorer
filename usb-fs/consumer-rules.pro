@@ -1,0 +1,2 @@
+-keep class com.techflyers.usbfs.** { *; }
+-keepclassmembers class com.techflyers.usbfs.** { *; }

@@ -2,9 +2,8 @@ package com.techflyers.compose.file.explorer.screen.textEditor
 
 import android.content.Context
 import android.content.Intent
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
+import com.techflyers.compose.file.explorer.common.appJson
 import com.techflyers.compose.file.explorer.R
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
 import com.techflyers.compose.file.explorer.screen.preferences.constant.TerminalAppPreference
@@ -135,7 +134,7 @@ object FileRunner {
         return try {
             val json = globalClass.preferencesManager.customCodeRunners
             if (json.isBlank() || json == "{}") emptyMap()
-            else Gson().fromJson(json, object : TypeToken<Map<String, String>>() {}.type)
+            else appJson.decodeFromString<Map<String, String>>(json)
         } catch (_: Exception) { emptyMap() }
     }
 

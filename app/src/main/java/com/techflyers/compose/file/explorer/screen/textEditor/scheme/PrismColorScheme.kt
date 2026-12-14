@@ -1,15 +1,11 @@
 package com.techflyers.compose.file.explorer.screen.textEditor.scheme
 
 import android.content.Context
-import android.os.Build
 import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.techflyers.compose.file.explorer.common.isDarkTheme
+import com.techflyers.compose.file.explorer.theme.appColorScheme
 import io.github.rosemoe.sora.langs.textmate.TextMateColorScheme
 import io.github.rosemoe.sora.langs.textmate.registry.ThemeRegistry
 import io.github.rosemoe.sora.widget.CodeEditor
@@ -17,21 +13,8 @@ import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 
 object PrismColorScheme {
 
-    fun resolveMaterialColorScheme(context: Context, isDark: Boolean = context.isDarkTheme()): ColorScheme {
-        return if (isDark) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                dynamicDarkColorScheme(context)
-            } else {
-                darkColorScheme()
-            }
-        } else {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                dynamicLightColorScheme(context)
-            } else {
-                lightColorScheme()
-            }
-        }
-    }
+    fun resolveMaterialColorScheme(context: Context, isDark: Boolean = context.isDarkTheme()): ColorScheme =
+        appColorScheme(context, isDark)
 
     fun applyTheme(codeEditor: CodeEditor, context: Context, isTextMate: Boolean = true) {
         val isSystemDark = context.isDarkTheme()

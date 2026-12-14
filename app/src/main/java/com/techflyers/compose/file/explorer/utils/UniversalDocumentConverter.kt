@@ -16,9 +16,6 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.text.style.UnderlineSpan
 import android.util.Xml
-import org.apache.poi.hssf.usermodel.HSSFWorkbook
-import org.apache.poi.hwpf.extractor.WordExtractor
-import org.apache.poi.hslf.usermodel.HSLFSlideShow
 import org.xmlpull.v1.XmlPullParser
 import java.io.BufferedReader
 import java.io.File
@@ -49,15 +46,13 @@ object UniversalDocumentConverter {
         // Any failure returns null and the built-in renderers below take over, unchanged.
         com.techflyers.compose.file.explorer.office.OfficeEngine.tryConvert(context, sourceUri, name)?.let { return Uri.fromFile(it) }
         return when {
-            mimeType.startsWith("image/") || name.endsWithAny(".png", ".jpg", ".jpeg", ".webp", ".bmp", ".heic") ->
+            mimeType.startsWith("image/") || name.endsWithAny(".png", ".jpg", ".jpeg", ".webp", ".bmp", ".heic", ".heif", ".avif", ".jxl") ->
                 convertImageToPdf(context, sourceUri)
             name.endsWith(".docx") -> convertDocxToPdf(context, sourceUri)
             name.endsWith(".xlsx") -> convertZipXmlToPdf(context, sourceUri, DocFlavor.XLSX)
             name.endsWith(".pptx") -> convertPptxToPdf(context, sourceUri)
             name.endsWith(".odt")  -> convertZipXmlToPdf(context, sourceUri, DocFlavor.ODT)
-            name.endsWith(".doc")  -> convertLegacyWordToPdf(context, sourceUri)
-            name.endsWith(".xls")  -> convertLegacyXlsToPdf(context, sourceUri)
-            name.endsWith(".ppt")  -> convertLegacyPptToPdf(context, sourceUri)
+            name.endsWithAny(".doc", ".xls", ".ppt") -> legacyFormatNotice(context, name)
             mimeType.startsWith("text/") || name.endsWithAny(".txt", ".csv", ".log", ".rtf", ".md") ->
                 convertTextToPdf(context, sourceUri)
             else -> convertTextToPdf(context, sourceUri)
@@ -154,7 +149,7 @@ object UniversalDocumentConverter {
         ZipInputStream(bytes.inputStream()).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
-                entries[entry.name] = zip.readBytes()
+                entries[entry.name.removePrefix("/")] = zip.readBytes()
             }
         }
         val docXml = entries["word/document.xml"]
@@ -499,59 +494,21 @@ object UniversalDocumentConverter {
         return result
     }
 
-    // ── Legacy POI formats ─────────────────────────────────────────────────────
+    // ── Legacy binary formats (.doc / .xls / .ppt) ────────────────────────────
+    // Only the LibreOffice engine (tried first in convertToPdf) can render these. Without it we show a
+    // one-page notice instead of a lossy or blank result.
 
-    private fun convertLegacyWordToPdf(context: Context, uri: Uri): Uri {
-        val paras = context.contentResolver.openInputStream(uri)?.use { stream ->
-            runCatching { WordExtractor(stream).use { it.paragraphText.toList() } }.getOrDefault(emptyList())
-        } ?: emptyList()
-        val paint = bodyPaint()
-        val blocks = paras.filter { it.isNotBlank() }.map { DocBlock.Para(SpannableStringBuilder(it.trim())) }
-        return writePdf(context, renderBlocks(blocks, paint), "Doc")
-    }
-
-    private fun convertLegacyXlsToPdf(context: Context, uri: Uri): Uri {
-        val blocks = context.contentResolver.openInputStream(uri)?.use { stream ->
-            runCatching {
-                HSSFWorkbook(stream).use { wb ->
-                    // Every sheet, and address cells by COLUMN INDEX (getCell) so blank cells keep
-                    // the columns aligned instead of collapsing (row.map skips missing cells).
-                    (0 until wb.numberOfSheets).flatMap { si ->
-                        val sheet = wb.getSheetAt(si)
-                        val rows = sheet.mapNotNull { row ->
-                            val lastCol = row.lastCellNum.toInt()
-                            if (lastCol <= 0) null
-                            else (0 until lastCol).map { c -> row.getCell(c)?.toString()?.trim() ?: "" }
-                        }
-                        if (rows.isEmpty()) emptyList()
-                        else {
-                            val header = SpannableStringBuilder(wb.getSheetName(si) ?: "Sheet ${si + 1}")
-                            header.setSpan(StyleSpan(Typeface.BOLD), 0, header.length, 0)
-                            listOf(DocBlock.Para(header, headingLevel = 1, spaceAfter = 6f), DocBlock.Table(rows))
-                        }
-                    }
-                }
-            }.getOrDefault(emptyList())
-        } ?: emptyList()
-        val paint = bodyPaint()
-        return writePdf(context, renderBlocks(blocks.ifEmpty { listOf(DocBlock.Para(SpannableStringBuilder("(empty)"))) }, paint), "Xls")
-    }
-
-    private fun convertLegacyPptToPdf(context: Context, uri: Uri): Uri {
-        val texts = context.contentResolver.openInputStream(uri)?.use { stream ->
-            runCatching {
-                HSLFSlideShow(stream).use { ss ->
-                    ss.slides.flatMap { slide ->
-                        slide.shapes.mapNotNull { shape ->
-                            (shape as? org.apache.poi.sl.usermodel.TextShape<*, *>)?.text?.trim()
-                        }.filter { it.isNotBlank() }
-                    }
-                }
-            }.getOrDefault(emptyList())
-        } ?: emptyList()
-        val paint = bodyPaint()
-        val blocks = texts.map { DocBlock.Para(SpannableStringBuilder(it)) }
-        return writePdf(context, renderBlocks(blocks.ifEmpty { listOf(DocBlock.Para(SpannableStringBuilder("(empty)"))) }, paint), "Ppt")
+    private fun legacyFormatNotice(context: Context, name: String): Uri {
+        val title = SpannableStringBuilder("This file uses an old Office format")
+        title.setSpan(StyleSpan(Typeface.BOLD), 0, title.length, 0)
+        val ext = name.substringAfterLast('.', "").uppercase()
+        val blocks = listOf(
+            DocBlock.Para(title, headingLevel = 1, spaceAfter = 10f),
+            DocBlock.Para(SpannableStringBuilder("$ext files (from Office 97–2003) can be shown with the LibreOffice engine.")),
+            DocBlock.Para(SpannableStringBuilder("To view it: install the LibreOffice engine in Settings (about 45 MB), then open the file again.")),
+            DocBlock.Para(SpannableStringBuilder("Or use \"Open with\" to view it in another app."))
+        )
+        return writePdf(context, renderBlocks(blocks, bodyPaint()), "Legacy")
     }
 
     // ── Rendering engine ───────────────────────────────────────────────────────
@@ -610,9 +567,7 @@ object UniversalDocumentConverter {
                         .setLineSpacing(2f, block.lineSpacingMult)
                         .setIncludePad(false)
                     // Justified text (Word's "both") — only left-aligned runs can be justified.
-                    if (block.justify && block.alignment == Layout.Alignment.ALIGN_NORMAL &&
-                        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O
-                    ) {
+                    if (block.justify && block.alignment == Layout.Alignment.ALIGN_NORMAL) {
                         builder.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
                     }
                     val layout = builder.build()
@@ -694,6 +649,265 @@ object UniversalDocumentConverter {
         textSize = 9f
         color = Color.DKGRAY
         typeface = Typeface.MONOSPACE
+    }
+
+    // ── Thumbnail first-page Bitmap renderers (built-in viewer engine) ─────────
+
+    fun renderDocxFirstPageBitmap(bytes: ByteArray, targetWidth: Int = 480): android.graphics.Bitmap? {
+        val blocks = runCatching { parseDocx(bytes) }.getOrNull() ?: return null
+        return renderBlocksFirstPageBitmap(blocks, bodyPaint(), targetWidth = targetWidth, landscape = false)
+    }
+
+    fun renderXlsxFirstPageBitmap(bytes: ByteArray, targetWidth: Int = 480): android.graphics.Bitmap? {
+        val blocks = runCatching { parseXlsx(bytes) }.getOrNull() ?: return null
+        return renderBlocksFirstPageBitmap(blocks, bodyPaint(), targetWidth = targetWidth, landscape = true)
+    }
+
+    fun renderPptxFirstPageBitmap(bytes: ByteArray, targetWidth: Int = 480): android.graphics.Bitmap? {
+        val blocks = runCatching { parsePptx(bytes) }.getOrNull() ?: return null
+        return renderBlocksFirstPageBitmap(blocks, bodyPaint(), targetWidth = targetWidth, landscape = true)
+    }
+
+    fun renderOdtFirstPageBitmap(bytes: ByteArray, targetWidth: Int = 480): android.graphics.Bitmap? {
+        val blocks = runCatching { parseOdt(bytes) }.getOrNull() ?: return null
+        return renderBlocksFirstPageBitmap(blocks, bodyPaint(), targetWidth = targetWidth, landscape = false)
+    }
+
+    fun renderTextPageBitmap(
+        title: String?,
+        paragraphs: List<String>,
+        targetWidth: Int = 480
+    ): android.graphics.Bitmap? {
+        if (title.isNullOrBlank() && paragraphs.isEmpty()) return null
+        val blocks = ArrayList<DocBlock>(paragraphs.size + 1)
+        if (!title.isNullOrBlank()) {
+            val ssb = SpannableStringBuilder(title.trim())
+            ssb.setSpan(StyleSpan(Typeface.BOLD), 0, ssb.length, 0)
+            blocks.add(DocBlock.Para(ssb, headingLevel = 1, spaceAfter = 10f))
+        }
+        for (p in paragraphs) {
+            if (p.isNotBlank()) {
+                blocks.add(DocBlock.Para(SpannableStringBuilder(p), spaceAfter = 6f))
+            }
+        }
+        if (blocks.isEmpty()) return null
+        return renderBlocksFirstPageBitmap(blocks, bodyPaint(), targetWidth = targetWidth, landscape = false)
+    }
+
+    fun renderTablePageBitmap(
+        sheetName: String?,
+        rows: List<List<String>>,
+        targetWidth: Int = 480
+    ): android.graphics.Bitmap? {
+        if (rows.isEmpty()) return null
+        val blocks = ArrayList<DocBlock>(2)
+        if (!sheetName.isNullOrBlank()) {
+            val ssb = SpannableStringBuilder(sheetName.trim())
+            ssb.setSpan(StyleSpan(Typeface.BOLD), 0, ssb.length, 0)
+            blocks.add(DocBlock.Para(ssb, headingLevel = 2, spaceAfter = 8f))
+        }
+        blocks.add(DocBlock.Table(rows))
+        return renderBlocksFirstPageBitmap(blocks, bodyPaint(), targetWidth = targetWidth, landscape = true)
+    }
+
+    fun renderSlidePageBitmap(
+        title: String?,
+        lines: List<String>,
+        embeddedImage: android.graphics.Bitmap? = null,
+        targetWidth: Int = 480
+    ): android.graphics.Bitmap? {
+        if (title.isNullOrBlank() && lines.isEmpty() && embeddedImage == null) return null
+        val outW = targetWidth.coerceAtLeast(120)
+        val outH = (outW * 9f / 16f).toInt().coerceAtLeast(90)
+        val pageW = 720f
+        val pageH = 405f
+        val margin = 36f
+        val contentW = (pageW - 2 * margin).toInt()
+
+        val bitmap = android.graphics.Bitmap.createBitmap(outW, outH, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bitmap)
+        canvas.drawColor(Color.WHITE)
+
+        val scale = outW.toFloat() / pageW
+        canvas.save()
+        canvas.scale(scale, scale)
+
+        // Subtle accent header bar so slide previews read like presentation slides.
+        val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD24726.toInt() }
+        canvas.drawRect(0f, 0f, pageW, 10f, accentPaint)
+
+        var y = margin + 8f
+        if (!title.isNullOrBlank()) {
+            val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = 24f
+                color = 0xFF1F2328.toInt()
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            }
+            val layout = StaticLayout.Builder
+                .obtain(title.trim(), 0, title.trim().length, titlePaint, contentW)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setMaxLines(2)
+                .setIncludePad(false)
+                .build()
+            canvas.save()
+            canvas.translate(margin, y)
+            layout.draw(canvas)
+            canvas.restore()
+            y += layout.height + 16f
+        }
+
+        val hasImage = embeddedImage != null && !embeddedImage.isRecycled && embeddedImage.width > 0 && embeddedImage.height > 0
+        val textColW = if (hasImage) (contentW * 0.56f).toInt() else contentW
+        val bodySlidePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 14f
+            color = 0xFF333840.toInt()
+            typeface = Typeface.SANS_SERIF
+        }
+        var textY = y
+        for (line in lines.take(10)) {
+            if (textY >= pageH - margin) break
+            val bullet = "• ${line.trim()}"
+            val layout = StaticLayout.Builder
+                .obtain(bullet, 0, bullet.length, bodySlidePaint, textColW)
+                .setLineSpacing(2f, 1.2f)
+                .setMaxLines(3)
+                .setIncludePad(false)
+                .build()
+            canvas.save()
+            canvas.translate(margin, textY)
+            layout.draw(canvas)
+            canvas.restore()
+            textY += layout.height + 8f
+        }
+
+        if (hasImage && embeddedImage != null) {
+            val imgLeft = margin + textColW + 16f
+            val availW = (pageW - margin - imgLeft).coerceAtLeast(80f)
+            val availH = (pageH - margin - y).coerceAtLeast(80f)
+            val imgRatio = embeddedImage.width.toFloat() / embeddedImage.height.toFloat()
+            var drawW = availW
+            var drawH = drawW / imgRatio
+            if (drawH > availH) {
+                drawH = availH
+                drawW = drawH * imgRatio
+            }
+            val dst = android.graphics.RectF(imgLeft, y, imgLeft + drawW, y + drawH)
+            canvas.drawBitmap(embeddedImage, null, dst, Paint(Paint.FILTER_BITMAP_FLAG))
+        }
+
+        canvas.restore()
+        return bitmap
+    }
+
+    private fun renderBlocksFirstPageBitmap(
+        blocks: List<DocBlock>,
+        defaultPaint: TextPaint,
+        targetWidth: Int,
+        landscape: Boolean
+    ): android.graphics.Bitmap? {
+        if (blocks.isEmpty()) return null
+        val pageW = if (landscape) PAGE_H else PAGE_W
+        val pageH = if (landscape) PAGE_W else PAGE_H
+        val margin = if (landscape) 32f else MARGIN
+        val textW = (pageW - 2 * margin).toInt()
+
+        val outW = targetWidth.coerceAtLeast(120)
+        val outH = (outW * (pageH.toFloat() / pageW.toFloat())).toInt().coerceAtLeast(90)
+        val bitmap = android.graphics.Bitmap.createBitmap(outW, outH, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bitmap)
+        canvas.drawColor(Color.WHITE)
+
+        val scale = outW.toFloat() / pageW.toFloat()
+        canvas.save()
+        canvas.scale(scale, scale)
+
+        var y = margin
+        val maxY = pageH - margin
+
+        for (block in blocks) {
+            if (y >= maxY) {
+                if (block is DocBlock.ImageBlock && !block.bitmap.isRecycled) block.bitmap.recycle()
+                continue
+            }
+            when (block) {
+                is DocBlock.Para -> {
+                    if (block.text.isEmpty()) {
+                        y += 13f
+                        continue
+                    }
+                    y += block.spaceBefore
+                    val paint = if (block.headingLevel > 0) headingPaint(block.headingLevel) else defaultPaint
+                    val indent = block.leftIndent.coerceIn(0f, textW - 40f)
+                    val width = (textW - indent).toInt().coerceAtLeast(40)
+                    val builder = StaticLayout.Builder
+                        .obtain(block.text, 0, block.text.length, paint, width)
+                        .setAlignment(block.alignment)
+                        .setLineSpacing(2f, block.lineSpacingMult)
+                        .setIncludePad(false)
+                    if (block.justify && block.alignment == Layout.Alignment.ALIGN_NORMAL) {
+                        builder.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
+                    }
+                    val layout = builder.build()
+                    canvas.save()
+                    canvas.clipRect(0f, 0f, pageW.toFloat(), maxY)
+                    canvas.translate(margin + indent, y)
+                    layout.draw(canvas)
+                    canvas.restore()
+                    y += layout.height + block.spaceAfter
+                }
+                is DocBlock.ImageBlock -> {
+                    val bmp = block.bitmap
+                    if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) continue
+                    var drawW = textW.toFloat().coerceAtMost(bmp.width.toFloat())
+                    var drawH = drawW * bmp.height / bmp.width
+                    val availH = (maxY - y).coerceAtLeast(60f)
+                    if (drawH > availH) {
+                        drawH = availH
+                        drawW = drawH * bmp.width / bmp.height
+                    }
+                    val left = margin + (textW - drawW) / 2f
+                    val dst = android.graphics.RectF(left, y, left + drawW, y + drawH)
+                    canvas.drawBitmap(bmp, null, dst, Paint(Paint.FILTER_BITMAP_FLAG))
+                    y += drawH + 10f
+                    bmp.recycle()
+                }
+                is DocBlock.Table -> {
+                    if (block.rows.isEmpty()) continue
+                    val maxCols = block.rows.maxOf { it.size }.coerceIn(1, 12)
+                    val colW = textW.toFloat() / maxCols
+                    val cellPaint = cellPaint().apply {
+                        textSize = when { maxCols > 9 -> 7.5f; maxCols > 6 -> 8.5f; else -> 9.5f }
+                    }
+                    val charW = cellPaint.measureText("0").coerceAtLeast(1f)
+                    val maxChars = ((colW - 6f) / charW).toInt().coerceAtLeast(2)
+                    val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb(80, 0, 0, 0); strokeWidth = 0.5f
+                    }
+                    val headerBgPaint = Paint().apply { color = 0xFFF0F3F8.toInt() }
+                    val rowH = 17f
+
+                    for ((rowIdx, row) in block.rows.take(40).withIndex()) {
+                        if (y + rowH > maxY) break
+                        if (rowIdx == 0) {
+                            canvas.drawRect(margin, y, margin + textW, y + rowH, headerBgPaint)
+                        }
+                        canvas.drawLine(margin, y, margin + textW, y, linePaint)
+                        row.take(maxCols).forEachIndexed { colIdx, cell ->
+                            val x = margin + colIdx * colW
+                            val clipped = if (cell.length > maxChars) cell.take((maxChars - 1).coerceAtLeast(1)) + "…" else cell
+                            canvas.drawText(clipped, x + 3f, y + rowH - 5f, cellPaint)
+                            if (colIdx > 0) canvas.drawLine(x, y, x, y + rowH, linePaint)
+                        }
+                        y += rowH
+                    }
+                    canvas.drawLine(margin, y, margin + textW, y, linePaint)
+                    y += 12f
+                }
+            }
+        }
+
+        canvas.restore()
+        return bitmap
     }
 
     // ── Output helpers ─────────────────────────────────────────────────────────

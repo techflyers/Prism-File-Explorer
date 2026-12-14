@@ -1,27 +1,58 @@
 package com.techflyers.compose.file.explorer.screen.main.tab.files.service.remote
 
 import android.content.Context
-import jcifs.CIFSContext
-import jcifs.CIFSException
-import jcifs.config.PropertyConfiguration
-import jcifs.context.BaseContext
-import jcifs.smb.NtlmPasswordAuthenticator
-import jcifs.smb.SSPContext
-import jcifs.smb.SmbAuthException
-import jcifs.smb.SmbException
-import jcifs.smb.SmbFile
-import org.bouncycastle.asn1.ASN1ObjectIdentifier
+import com.hierynomus.msdtyp.AccessMask
+import com.hierynomus.mserref.NtStatus
+import com.hierynomus.mssmb.SMB1NotSupportedException
+import com.hierynomus.mssmb2.SMB2CreateDisposition
+import com.hierynomus.mssmb2.SMB2ImpersonationLevel
+import com.hierynomus.mssmb2.SMB2MessageCommandCode
+import com.hierynomus.mssmb2.SMB2ShareAccess
+import com.hierynomus.mssmb2.SMBApiException
+import com.hierynomus.protocol.transport.TransportException
+import com.hierynomus.smbj.SMBClient
+import com.hierynomus.smbj.SmbConfig
+import com.hierynomus.smbj.auth.AuthenticationContext
+import com.hierynomus.smbj.common.SMBRuntimeException
+import com.hierynomus.smbj.session.Session
+import com.hierynomus.smbj.share.DiskShare
+import com.hierynomus.smbj.share.NamedPipe as SmbjNamedPipe
+import com.hierynomus.smbj.share.PipeShare
+import com.rapid7.client.dcerpc.Interface
+import com.rapid7.client.dcerpc.RPCException
+import com.rapid7.client.dcerpc.io.PacketOutput
+import com.rapid7.client.dcerpc.io.ndr.Alignment
+import com.rapid7.client.dcerpc.mserref.SystemErrorCode
+import com.rapid7.client.dcerpc.mssrvs.ServerService
+import com.rapid7.client.dcerpc.mssrvs.messages.NetrShareEnumRequest
+import com.rapid7.client.dcerpc.mssrvs.objects.ShareInfo0
+import com.rapid7.client.dcerpc.mssrvs.objects.ShareInfo1
+import com.rapid7.client.dcerpc.objects.WChar
+import com.rapid7.client.dcerpc.transport.RPCTransport
+import com.rapid7.client.dcerpc.transport.exceptions.RPCFaultException
+import com.rapid7.helper.smbj.io.SMB2Exception
+import com.rapid7.helper.smbj.share.NamedPipe as RpcNamedPipe
+import java.io.Closeable
 import java.io.File
 import java.io.FileNotFoundException
-import java.net.URI
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.UnknownHostException
 import java.util.Date
-import java.util.Properties
+import java.util.EnumSet
+import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 
 class LanRemoteClient(
     private val context: Context,
     private val conn: NetworkConnectionModel
 ) : RemoteClient {
-    private var cifsContext: CIFSContext? = null
+    private var client: SMBClient? = null
+    private var session: Session? = null
+    private val shares = HashMap<String, DiskShare>()
+    private var forcedBlankAuthMethod: String? = null
 
     private data class EndpointParts(
         val host: String,
@@ -29,432 +60,847 @@ class LanRemoteClient(
         val configuredRoot: String
     )
 
-    /**
-     * Strips duplicate protocol schemas, UNC backslashes, leading redundant hostnames,
-     * and port prefixes (e.g. ":1445/share", "1445/share", "\\host:port\share") from path inputs.
-     */
-    private fun sanitizePathPrefix(rawPath: String, host: String, port: Int): String {
-        var s = rawPath.trim().replace('\\', '/')
-        if (s.startsWith("smb://", ignoreCase = true)) {
-            s = s.substring(6)
-        }
-        s = s.trimStart('/')
-
-        // Strip host if present at beginning of path (e.g. "192.168.1.100/share" or "[fe80::1]/share")
-        if (host.isNotBlank()) {
-            val bracketHost = "[$host]"
-            if (s.startsWith(bracketHost, ignoreCase = true)) {
-                s = s.substring(bracketHost.length).trimStart('/')
-            } else if (s.startsWith(host, ignoreCase = true)) {
-                s = s.substring(host.length).trimStart('/')
+    internal companion object {
+        /**
+         * Strips duplicate protocol schemas, UNC backslashes, leading redundant hostnames,
+         * and port prefixes (e.g. ":1445/share", "1445/share", "\\host:port\share") from path inputs.
+         */
+        private fun sanitizePathPrefix(rawPath: String, host: String, port: Int): String {
+            var s = rawPath.trim().replace('\\', '/')
+            if (s.startsWith("smb://", ignoreCase = true)) {
+                s = s.substring(6)
             }
-        }
+            s = s.trimStart('/')
 
-        // Strip port prefix if present (e.g. ":1445/share", ":1445", "1445/share", or any ":<digits>/")
-        val portStr = port.toString()
-        if (s.startsWith(":$portStr/", ignoreCase = true) || s.equals(":$portStr", ignoreCase = true)) {
-            s = s.substring(portStr.length + 1).trimStart('/')
-        } else if (s.startsWith(":") && s.contains('/')) {
-            val potentialPort = s.substring(1).substringBefore('/')
-            if (potentialPort.isNotEmpty() && potentialPort.all { it.isDigit() }) {
-                s = s.substringAfter('/').trimStart('/')
+            // Strip host if present at beginning of path (e.g. "192.168.1.100/share" or "[fe80::1]/share")
+            if (host.isNotBlank()) {
+                val bracketHost = "[$host]"
+                if (s.startsWith(bracketHost, ignoreCase = true)) {
+                    s = s.substring(bracketHost.length).trimStart('/')
+                } else if (s.startsWith(host, ignoreCase = true) && s.getOrNull(host.length).let { it == null || it == '/' || it == ':' }) {
+                    s = s.substring(host.length).trimStart('/')
+                }
             }
-        } else if (s.startsWith("$portStr/", ignoreCase = true) || s.equals(portStr, ignoreCase = true)) {
-            s = s.substring(portStr.length).trimStart('/')
+
+            // Strip port prefix if present (e.g. ":1445/share", ":1445", "1445/share", or any ":<digits>/")
+            val portStr = port.toString()
+            if (s.startsWith(":$portStr/", ignoreCase = true) || s.equals(":$portStr", ignoreCase = true)) {
+                s = s.substring(portStr.length + 1).trimStart('/')
+            } else if (s.startsWith(":") && s.contains('/')) {
+                val potentialPort = s.substring(1).substringBefore('/')
+                if (potentialPort.isNotEmpty() && potentialPort.all { it.isDigit() }) {
+                    s = s.substringAfter('/').trimStart('/')
+                }
+            } else if (s.startsWith("$portStr/", ignoreCase = true) || s.equals(portStr, ignoreCase = true)) {
+                s = s.substring(portStr.length).trimStart('/')
+            }
+
+            return s.trim('/')
         }
 
-        return s.trim('/')
-    }
+        private fun parseEndpoint(conn: NetworkConnectionModel): EndpointParts {
+            var rawHost = conn.host.trim().replace('\\', '/')
+            if (rawHost.startsWith("smb://", ignoreCase = true)) {
+                rawHost = rawHost.substring(6)
+            }
+            rawHost = rawHost.trimStart('/')
 
-    private fun parseEndpoint(): EndpointParts {
-        var rawHost = conn.host.trim().replace('\\', '/')
-        if (rawHost.startsWith("smb://", ignoreCase = true)) {
-            rawHost = rawHost.substring(6)
-        }
-        rawHost = rawHost.trimStart('/')
+            val hostPortPart = rawHost.substringBefore('/')
+            val embeddedPath = rawHost.substringAfter('/', "").trim('/')
 
-        val hostPortPart = rawHost.substringBefore('/')
-        val embeddedPath = rawHost.substringAfter('/', "").trim('/')
+            var parsedHost = hostPortPart
+            var parsedPort = conn.port
 
-        var parsedHost = hostPortPart
-        var parsedPort = conn.port
-
-        // Handle IPv6 bracket notation [fe80::1]:port or [fe80::1]
-        if (hostPortPart.startsWith("[")) {
-            val endBracket = hostPortPart.indexOf(']')
-            if (endBracket > 0) {
-                parsedHost = hostPortPart.substring(1, endBracket)
-                val after = hostPortPart.substring(endBracket + 1)
-                if (after.startsWith(":")) {
-                    val p = after.substring(1).toIntOrNull()
-                    if (p != null && p > 0 && (parsedPort <= 0 || parsedPort == 445)) {
+            // Handle IPv6 bracket notation [fe80::1]:port or [fe80::1]
+            if (hostPortPart.startsWith("[")) {
+                val endBracket = hostPortPart.indexOf(']')
+                if (endBracket > 0) {
+                    parsedHost = hostPortPart.substring(1, endBracket)
+                    val after = hostPortPart.substring(endBracket + 1)
+                    if (after.startsWith(":")) {
+                        val p = after.substring(1).toIntOrNull()
+                        if (p != null && p > 0 && (parsedPort <= 0 || parsedPort == 445)) {
+                            parsedPort = p
+                        }
+                    }
+                }
+            } else if (hostPortPart.contains(':')) {
+                val h = hostPortPart.substringBeforeLast(':')
+                val p = hostPortPart.substringAfterLast(':').toIntOrNull()
+                if (h.isNotBlank() && p != null && p > 0) {
+                    parsedHost = h
+                    if (parsedPort <= 0 || parsedPort == 445) {
                         parsedPort = p
                     }
                 }
             }
-        } else if (hostPortPart.contains(':')) {
-            val h = hostPortPart.substringBeforeLast(':')
-            val p = hostPortPart.substringAfterLast(':').toIntOrNull()
-            if (h.isNotBlank() && p != null && p > 0) {
-                parsedHost = h
-                if (parsedPort <= 0 || parsedPort == 445) {
-                    parsedPort = p
+
+            val effectivePort = if (parsedPort > 0) parsedPort else 445
+            val explicitRoot = sanitizePathPrefix(conn.rootPath, parsedHost, effectivePort)
+            val cleanEmbedded = sanitizePathPrefix(embeddedPath, parsedHost, effectivePort)
+
+            val combinedRoot = when {
+                cleanEmbedded.isEmpty() && explicitRoot.isEmpty() -> ""
+                cleanEmbedded.isEmpty() -> explicitRoot
+                explicitRoot.isEmpty() -> cleanEmbedded
+                explicitRoot.equals(cleanEmbedded, ignoreCase = true) ||
+                    explicitRoot.startsWith("$cleanEmbedded/", ignoreCase = true) -> explicitRoot
+                cleanEmbedded.startsWith("$explicitRoot/", ignoreCase = true) -> cleanEmbedded
+                else -> "$cleanEmbedded/$explicitRoot"
+            }
+
+            return EndpointParts(
+                host = parsedHost,
+                port = effectivePort,
+                configuredRoot = combinedRoot
+            )
+        }
+
+        /**
+         * Resolves a caller-supplied [path] against the connection's configured root share/folder
+         * without duplicating [EndpointParts.configuredRoot] when [path] already begins with it,
+         * handling ancestors, UNC syntax, protocol prefixes, and relative sub-paths safely.
+         */
+        fun resolveCombinedPath(conn: NetworkConnectionModel, path: String): String {
+            val endpoint = parseEndpoint(conn)
+            val configuredRoot = endpoint.configuredRoot
+            val requestPath = sanitizePathPrefix(path, endpoint.host, endpoint.port)
+
+            return when {
+                configuredRoot.isEmpty() && requestPath.isEmpty() -> ""
+                configuredRoot.isEmpty() -> requestPath
+                requestPath.isEmpty() -> configuredRoot
+                requestPath.equals(configuredRoot, ignoreCase = true) -> configuredRoot
+                requestPath.startsWith("$configuredRoot/", ignoreCase = true) -> requestPath
+                configuredRoot.startsWith("$requestPath/", ignoreCase = true) -> requestPath
+                else -> "$configuredRoot/$requestPath"
+            }
+        }
+
+        const val FILE_ATTRIBUTE_DIRECTORY = 0x10L
+
+        /** Parent prefix for the paths of items listed in [path]; the root listing includes the configured share/base path. */
+        fun listingParent(conn: NetworkConnectionModel, path: String): String {
+            val combinedResolved = resolveCombinedPath(conn, path)
+            return when {
+                path == "/" || path.isBlank() -> if (combinedResolved.isNotEmpty()) "/$combinedResolved" else ""
+                else -> "/" + path.trim().replace('\\', '/').trim('/')
+            }
+        }
+
+        private val RECONNECT_NT_STATUSES = setOf(
+            NtStatus.STATUS_USER_SESSION_DELETED,
+            NtStatus.STATUS_NETWORK_SESSION_EXPIRED,
+            NtStatus.STATUS_NETWORK_NAME_DELETED,
+            NtStatus.STATUS_CONNECTION_RESET,
+            NtStatus.STATUS_CONNECTION_DISCONNECTED,
+            NtStatus.STATUS_FILE_CLOSED,
+            NtStatus.STATUS_PIPE_NOT_AVAILABLE,
+            NtStatus.STATUS_PIPE_BUSY,
+            NtStatus.STATUS_INVALID_PIPE_STATE
+        )
+
+        private val IOCTL_FALLBACK_NT_STATUSES = setOf(
+            NtStatus.STATUS_ACCESS_DENIED,
+            NtStatus.STATUS_NOT_SUPPORTED,
+            NtStatus.STATUS_NOT_IMPLEMENTED,
+            NtStatus.STATUS_INVALID_PARAMETER,
+            NtStatus.STATUS_INVALID_PIPE_STATE
+        )
+
+        internal fun formatSmbStatusMessage(
+            status: NtStatus?,
+            statusCode: Long?,
+            command: SMB2MessageCommandCode?,
+            action: String,
+            isShareEnumeration: Boolean = false
+        ): String {
+            val effectiveStatus = status ?: statusCode?.let { runCatching { NtStatus.valueOf(it) }.getOrNull() }
+            val hex = statusCode?.let { "0x" + (it and 0xFFFFFFFFL).toString(16).uppercase().padStart(8, '0') }
+            val label = effectiveStatus?.takeIf { it.name != "UNKNOWN" && it.name != "STATUS_UNKNOWN" }?.name ?: hex ?: "UNKNOWN"
+
+            return when (effectiveStatus) {
+                NtStatus.STATUS_ACCESS_DENIED -> if (isShareEnumeration) {
+                    "Access denied while listing SMB shares ($label). Enter valid credentials or set Remote Path to '/ShareName'."
+                } else {
+                    "Access denied by SMB server while $action ($label)."
+                }
+                NtStatus.STATUS_LOGON_FAILURE,
+                NtStatus.STATUS_ACCOUNT_DISABLED,
+                NtStatus.STATUS_PASSWORD_EXPIRED,
+                NtStatus.STATUS_LOGON_TYPE_NOT_GRANTED ->
+                    "SMB authentication failed ($label). Check your username, password, or domain."
+                NtStatus.STATUS_BAD_NETWORK_NAME,
+                NtStatus.STATUS_BAD_NETWORK_PATH ->
+                    "SMB share not found or inaccessible ($label). Check the share name in Remote Path."
+                NtStatus.STATUS_OBJECT_NAME_NOT_FOUND,
+                NtStatus.STATUS_OBJECT_PATH_NOT_FOUND,
+                NtStatus.STATUS_NO_SUCH_FILE ->
+                    "SMB file or folder not found ($label)."
+                NtStatus.STATUS_OBJECT_NAME_COLLISION ->
+                    "A file or folder with that name already exists on the SMB server ($label)."
+                NtStatus.STATUS_SHARING_VIOLATION,
+                NtStatus.STATUS_FILE_LOCK_CONFLICT ->
+                    "SMB file is currently in use by another process ($label)."
+                NtStatus.STATUS_DISK_FULL ->
+                    "SMB server storage is full ($label)."
+                NtStatus.STATUS_NOT_SUPPORTED,
+                NtStatus.STATUS_NOT_IMPLEMENTED ->
+                    "SMB server does not support this operation (${command?.name ?: "SMB2"}: $label)."
+                else -> "SMB error while $action (${command?.name ?: "SMB2"}: $label)."
+            }
+        }
+
+        internal fun translateSmbException(
+            error: Throwable,
+            action: String,
+            isShareEnumeration: Boolean = false
+        ): IOException {
+            val smb2 = generateSequence(error) { it.cause }.filterIsInstance<SMB2Exception>().firstOrNull()
+            if (smb2 != null) {
+                val msg = formatSmbStatusMessage(smb2.status, smb2.statusCode, smb2.failedCommand, action, isShareEnumeration)
+                return IOException(msg, error)
+            }
+            val api = generateSequence(error) { it.cause }.filterIsInstance<SMBApiException>().firstOrNull()
+            if (api != null) {
+                val msg = formatSmbStatusMessage(api.status, api.statusCode, api.failedCommand, action, isShareEnumeration)
+                return if (api.status == NtStatus.STATUS_OBJECT_NAME_NOT_FOUND ||
+                    api.status == NtStatus.STATUS_OBJECT_PATH_NOT_FOUND ||
+                    api.status == NtStatus.STATUS_NO_SUCH_FILE
+                ) {
+                    FileNotFoundException(msg).apply { initCause(error) }
+                } else {
+                    IOException(msg, error)
                 }
             }
+            val rpcFault = generateSequence(error) { it.cause }.filterIsInstance<RPCFaultException>().firstOrNull()
+            if (rpcFault != null) {
+                return IOException("SMB RPC error while $action: ${rpcFault.message ?: "fault"}", error)
+            }
+            val rpc = generateSequence(error) { it.cause }.filterIsInstance<RPCException>().firstOrNull()
+            if (rpc != null) {
+                return when (rpc.errorCode) {
+                    SystemErrorCode.ERROR_ACCESS_DENIED -> IOException(
+                        "Access denied while listing SMB shares (ERROR_ACCESS_DENIED). Enter valid credentials or set Remote Path to '/ShareName'.",
+                        error
+                    )
+                    SystemErrorCode.ERROR_INVALID_PARAMETER -> IOException(
+                        "SMB server rejected share enumeration (ERROR_INVALID_PARAMETER). Enter the share name directly in Remote Path (e.g. '/ShareName').",
+                        error
+                    )
+                    else -> IOException("SMB RPC error while $action: ${rpc.message ?: "error"}", error)
+                }
+            }
+            if (error is IOException) return error
+            return IOException("SMB error while $action: ${error.message ?: error.javaClass.simpleName}", error)
         }
-
-        val effectivePort = if (parsedPort > 0) parsedPort else 445
-        val explicitRoot = sanitizePathPrefix(conn.rootPath, parsedHost, effectivePort)
-        val cleanEmbedded = sanitizePathPrefix(embeddedPath, parsedHost, effectivePort)
-
-        val combinedRoot = when {
-            cleanEmbedded.isEmpty() && explicitRoot.isEmpty() -> ""
-            cleanEmbedded.isEmpty() -> explicitRoot
-            explicitRoot.isEmpty() -> cleanEmbedded
-            explicitRoot.equals(cleanEmbedded, ignoreCase = true) ||
-                explicitRoot.startsWith("$cleanEmbedded/", ignoreCase = true) -> explicitRoot
-            cleanEmbedded.startsWith("$explicitRoot/", ignoreCase = true) -> cleanEmbedded
-            else -> "$cleanEmbedded/$explicitRoot"
-        }
-
-        return EndpointParts(
-            host = parsedHost,
-            port = effectivePort,
-            configuredRoot = combinedRoot
-        )
     }
 
-    private fun createCifsContext(
-        enableSmb2: Boolean = conn.effectiveSmbEnableSmb2,
-        authOverride: String? = null
-    ): CIFSContext {
-        val connTimeoutMs = (conn.effectiveConnectTimeoutSec.coerceAtLeast(3) * 1000).toString()
-        val readTimeoutMs = (conn.effectiveReadTimeoutSec.coerceAtLeast(5) * 1000).toString()
+    private fun parseEndpoint() = parseEndpoint(conn)
 
-        val prop = Properties().apply {
-            setProperty("jcifs.smb.client.enableSMB2", enableSmb2.toString())
-            setProperty("jcifs.smb.client.useSMB2Negotiation", enableSmb2.toString())
-            setProperty("jcifs.smb.client.disableSMB1", "false")
-            setProperty("jcifs.smb.client.minVersion", "SMB1")
-            setProperty("jcifs.smb.client.maxVersion", if (enableSmb2) "SMB311" else "SMB1")
-            setProperty("jcifs.smb.client.ipcSigningEnforced", "false")
-            setProperty("jcifs.smb.client.signingEnforced", "false")
-            // DFS referral queries cause STATUS_OBJECT_PATH_INVALID (0xC0000039 / "The specified path is invalid")
-            // on standalone Windows/Samba/NAS servers when non-root paths or non-standard ports are accessed.
-            setProperty("jcifs.smb.client.dfs.disabled", "true")
-            setProperty("jcifs.smb.client.responseTimeout", readTimeoutMs)
-            setProperty("jcifs.smb.client.soTimeout", readTimeoutMs)
-            setProperty("jcifs.smb.client.connTimeout", connTimeoutMs)
-            setProperty("jcifs.netbios.cachePolicy", "600")
-            setProperty("jcifs.resolveOrder", "LMHOSTS,DNS,WINS,BCAST")
-            if (conn.effectiveKeepAliveSec > 0) {
-                setProperty(
-                    "jcifs.smb.client.sessionTimeout",
-                    (conn.effectiveKeepAliveSec.coerceAtLeast(15) * 1000).toString()
-                )
-            }
-        }
+    private fun resolveCombinedPath(path: String) = resolveCombinedPath(conn, path)
 
-        val base = BaseContext(PropertyConfiguration(prop))
-        val authMethod = (authOverride ?: conn.effectiveAuthMethod).uppercase()
-
+    private fun authContext(method: String, splitAtDomain: Boolean = true): AuthenticationContext {
         return when {
-            authMethod == "ANONYMOUS" -> base.withAnonymousCredentials()
-            authMethod == "GUEST" -> base.withCredentials(
-                PrismNtlmAuthenticator(null, null, null, NtlmPasswordAuthenticator.AuthenticationType.GUEST)
-            )
+            method == "ANONYMOUS" -> AuthenticationContext.anonymous()
+            method == "GUEST" -> AuthenticationContext.guest()
             conn.username.isNotBlank() -> {
                 val explicitDomain = conn.effectiveSmbDomain.trim()
                 val rawUser = conn.username.trim()
                 val domain = when {
                     explicitDomain.isNotEmpty() -> explicitDomain
                     rawUser.contains("\\") -> rawUser.substringBefore("\\")
-                    rawUser.contains("@") -> rawUser.substringAfter("@")
+                    splitAtDomain && rawUser.contains("@") -> rawUser.substringAfter("@")
                     else -> null
                 }
                 val user = when {
                     rawUser.contains("\\") -> rawUser.substringAfter("\\")
-                    rawUser.contains("@") && explicitDomain.isEmpty() -> rawUser.substringBefore("@")
+                    splitAtDomain && rawUser.contains("@") && explicitDomain.isEmpty() -> rawUser.substringBefore("@")
                     else -> rawUser
                 }
-                base.withCredentials(PrismNtlmAuthenticator(domain, user, conn.password))
+                AuthenticationContext(user, conn.password.toCharArray(), domain)
             }
-            else -> base.withAnonymousCredentials()
+            else -> AuthenticationContext.guest()
+        }
+    }
+
+    private fun createClient(multiProtocolNegotiate: Boolean = false): SMBClient {
+        val connTimeoutMs = conn.effectiveConnectTimeoutSec.coerceAtLeast(3) * 1000
+        val readTimeoutSec = conn.effectiveReadTimeoutSec.coerceAtLeast(5).toLong()
+        val config = SmbConfig.builder()
+            .withTimeout(readTimeoutSec, TimeUnit.SECONDS)
+            .withSoTimeout(readTimeoutSec, TimeUnit.SECONDS)
+            .withDfsEnabled(false)
+            .withMultiProtocolNegotiate(multiProtocolNegotiate || !conn.effectiveSmbEnableSmb2)
+            .withSocketFactory(ConnectTimeoutSocketFactory(connTimeoutMs))
+            .build()
+        return SMBClient(config)
+    }
+
+    private fun connectTcp(resolvedHost: String, port: Int): com.hierynomus.smbj.connection.Connection {
+        return try {
+            createClient(multiProtocolNegotiate = false).also { client = it }.connect(resolvedHost, port)
+        } catch (first: Exception) {
+            disconnect()
+            if (first is SMB1NotSupportedException || first is TransportException) {
+                try {
+                    createClient(multiProtocolNegotiate = true).also { client = it }.connect(resolvedHost, port)
+                } catch (second: Exception) {
+                    disconnect()
+                    throw second
+                }
+            } else {
+                throw first
+            }
         }
     }
 
     @Synchronized
-    private fun getContext(): CIFSContext {
-        cifsContext?.let { return it }
-        return createCifsContext().also { cifsContext = it }
+    private fun session(): Session {
+        session?.takeIf { it.connection.isConnected }?.let { return it }
+        disconnect()
+        val endpoint = parseEndpoint()
+        val resolvedHost = resolveHost(endpoint.host)
+        val connection = connectTcp(resolvedHost, endpoint.port)
+
+        val primary = conn.effectiveAuthMethod.uppercase()
+        val methods = when {
+            forcedBlankAuthMethod != null -> listOf(forcedBlankAuthMethod!!)
+            conn.username.isBlank() && primary == "ANONYMOUS" -> listOf("ANONYMOUS", "GUEST")
+            conn.username.isBlank() -> listOf("GUEST", "ANONYMOUS")
+            else -> listOf(primary)
+        }
+
+        var lastError: Exception? = null
+        for (method in methods) {
+            try {
+                return connection.authenticate(authContext(method, splitAtDomain = true)).also { session = it }
+            } catch (e: Exception) {
+                if (e is SMBApiException &&
+                    e.status == NtStatus.STATUS_LOGON_FAILURE &&
+                    conn.username.contains("@") &&
+                    conn.effectiveSmbDomain.isBlank()
+                ) {
+                    // Support Microsoft Accounts / full UPN logins (e.g. user@outlook.com) without domain splitting.
+                    try {
+                        return connection.authenticate(authContext(method, splitAtDomain = false)).also { session = it }
+                    } catch (upnErr: Exception) {
+                        lastError = upnErr
+                        continue
+                    }
+                }
+                if (e is SMBApiException || e is SMBRuntimeException) {
+                    lastError = e
+                } else {
+                    disconnect()
+                    throw e
+                }
+            }
+        }
+        disconnect()
+        throw translateSmbException(lastError ?: IOException("SMB authentication failed"), "authenticating")
+    }
+
+    /** DNS first, then a NetBIOS broadcast for bare names like "NAS", as jcifs-ng's resolve order did. */
+    private fun resolveHost(host: String): String = try {
+        InetAddress.getByName(host)
+        host
+    } catch (e: UnknownHostException) {
+        LanSmbScanner.resolveNetbiosName(host)?.hostAddress ?: throw e
+    }
+
+    private fun shouldReconnectOn(error: Throwable, s: Session): Boolean {
+        if (!s.connection.isConnected) return true
+        if (generateSequence(error) { it.cause }.any { it is TransportException }) return true
+        val smb2Status = generateSequence(error) { it.cause }.filterIsInstance<SMB2Exception>().firstOrNull()?.status
+        if (smb2Status != null && smb2Status in RECONNECT_NT_STATUSES) return true
+        val apiStatus = generateSequence(error) { it.cause }.filterIsInstance<SMBApiException>().firstOrNull()?.status
+        if (apiStatus != null && apiStatus in RECONNECT_NT_STATUSES) return true
+        return false
+    }
+
+    private fun <T> withSession(action: (Session) -> T): T {
+        val s = session()
+        return try {
+            action(s)
+        } catch (e: Exception) {
+            if (!shouldReconnectOn(e, s)) throw e
+            disconnect()
+            action(session())
+        }
+    }
+
+    @Synchronized
+    private fun diskShare(s: Session, name: String): DiskShare {
+        shares[name]?.takeIf { it.isConnected }?.let { return it }
+        val share = s.connectShare(name) as? DiskShare
+            ?: throw IOException("'$name' is not a disk share")
+        shares[name] = share
+        return share
+    }
+
+    /** Runs [action] with the share and the share-relative path ("a\b"; "" is the share root). */
+    private fun <T> onShare(path: String, actionName: String = "accessing share", action: (DiskShare, String) -> T): T {
+        val parts = resolveCombinedPath(path).split('/').filter { it.isNotEmpty() }
+        if (parts.isEmpty()) throw IOException("No SMB share in path '$path'")
+        return try {
+            withSession { s -> action(diskShare(s, parts[0]), parts.drop(1).joinToString("\\")) }
+        } catch (e: Exception) {
+            throw translateSmbException(e, actionName)
+        }
     }
 
     /**
-     * Resolves a caller-supplied [path] against the connection's configured root share/folder
-     * without duplicating [EndpointParts.configuredRoot] when [path] already begins with it,
-     * handling ancestors, UNC syntax, protocol prefixes, and relative sub-paths safely.
+     * Named-pipe RPC transport for srvsvc share enumeration that:
+     * 1. Properly closes the pipe and IPC$ share after enumeration (preventing handle leaks).
+     * 2. Falls back from SMB2_IOCTL (FSCTL_PIPE_TRANSCEIVE) to SMB2_WRITE + SMB2_READ when servers
+     *    reject IOCTL on named pipes (e.g. STATUS_ACCESS_DENIED / 3221225506 or STATUS_NOT_SUPPORTED).
      */
-    private fun resolveCombinedPath(path: String): String {
-        val endpoint = parseEndpoint()
-        val configuredRoot = endpoint.configuredRoot
-        val requestPath = sanitizePathPrefix(path, endpoint.host, endpoint.port)
+    private class SmbPipeRpcTransport private constructor(
+        private val pipeShare: PipeShare,
+        private val rpcPipe: RpcNamedPipe?,
+        private val smbjPipe: SmbjNamedPipe?,
+        initialUseWriteRead: Boolean
+    ) : RPCTransport(), Closeable {
+        private var useWriteRead = initialUseWriteRead
 
-        return when {
-            configuredRoot.isEmpty() && requestPath.isEmpty() -> ""
-            configuredRoot.isEmpty() -> requestPath
-            requestPath.isEmpty() -> configuredRoot
-            requestPath.equals(configuredRoot, ignoreCase = true) -> configuredRoot
-            requestPath.startsWith("$configuredRoot/", ignoreCase = true) -> requestPath
-            configuredRoot.startsWith("$requestPath/", ignoreCase = true) -> requestPath
-            else -> "$configuredRoot/$requestPath"
-        }
-    }
-
-    private fun buildUrl(path: String, isDirectory: Boolean = false): String {
-        val endpoint = parseEndpoint()
-        val hostPart = if (endpoint.host.contains(':') && !endpoint.host.startsWith('[')) {
-            "[${endpoint.host}]"
-        } else {
-            endpoint.host
-        }
-        val portPart = if (endpoint.port == 445 || endpoint.port <= 0) "" else ":${endpoint.port}"
-        val combined = resolveCombinedPath(path)
-
-        val encodedPath = if (combined.isEmpty()) {
-            ""
-        } else {
-            combined.split('/')
-                .filter { it.isNotEmpty() }
-                .joinToString("/") { segment ->
-                    try {
-                        URI(null, null, segment, null).rawPath ?: segment
-                    } catch (_: Throwable) {
-                        segment
-                    }
-                }
-        }
-
-        val trailing = if (encodedPath.isEmpty() || isDirectory) "/" else ""
-        return "smb://$hostPart$portPart/$encodedPath$trailing"
-    }
-
-    private fun <T> executeWithFallback(action: (CIFSContext) -> T): T {
-        val initialCtx = getContext()
-        try {
-            return action(initialCtx)
-        } catch (authEx: SmbAuthException) {
-            // If guest/empty credentials failed, try anonymous or guest fallback once
-            val fallbackAuth = when {
-                conn.username.isBlank() && conn.effectiveAuthMethod.uppercase() != "GUEST" -> "GUEST"
-                conn.username.isBlank() && conn.effectiveAuthMethod.uppercase() == "GUEST" -> "ANONYMOUS"
-                else -> null
-            }
-            if (fallbackAuth != null) {
+        override fun transact(inBuf: ByteArray, outBuf: ByteArray): Int {
+            if (!useWriteRead && rpcPipe != null) {
                 try {
-                    val altCtx = createCifsContext(authOverride = fallbackAuth)
-                    val result = action(altCtx)
-                    synchronized(this) { cifsContext = altCtx }
-                    return result
-                } catch (_: Throwable) {
-                }
-            }
-            throw authEx
-        } catch (e: Throwable) {
-            // If SMB2/3 negotiation failed against a legacy SMB1 NAS, try SMB1 fallback once
-            if (conn.effectiveSmbEnableSmb2) {
-                try {
-                    val smb1Ctx = createCifsContext(enableSmb2 = false)
-                    val result = action(smb1Ctx)
-                    synchronized(this) { cifsContext = smb1Ctx }
-                    return result
-                } catch (_: Throwable) {
-                }
-            }
-            throw e
-        }
-    }
-
-    override fun connect() {
-        executeWithFallback { ctx ->
-            val testUrl = buildUrl("", isDirectory = true)
-            val rootFile = SmbFile(testUrl, ctx)
-            val combined = resolveCombinedPath("")
-            if (combined.isEmpty()) {
-                // Server root ("smb://host:port/"): verify by enumerating shares or connecting
-                try {
-                    rootFile.listFiles()
-                } catch (e: SmbAuthException) {
-                    throw e
-                } catch (_: Throwable) {
-                    rootFile.connect()
-                }
-            } else {
-                try {
-                    rootFile.connect()
-                } catch (authEx: SmbAuthException) {
-                    throw authEx
-                } catch (e: Exception) {
-                    // If connecting directly to configured share/subfolder failed, test whether server root is reachable
-                    // to provide a clear error message distinguishing host/port connection failure from bad share/path.
-                    val serverRootUrl = "smb://${parseEndpoint().let { ep ->
-                        val h = if (ep.host.contains(':') && !ep.host.startsWith('[')) "[${ep.host}]" else ep.host
-                        val p = if (ep.port == 445 || ep.port <= 0) "" else ":${ep.port}"
-                        "$h$p/"
-                    }}"
-                    try {
-                        val serverFile = SmbFile(serverRootUrl, ctx)
-                        serverFile.connect()
-                        // Server is reachable, so the problem is specifically the remote path/share
-                        throw SmbException(
-                            "Connected to SMB server, but remote path '$combined' is invalid or not accessible: ${e.message ?: e.javaClass.simpleName}",
-                            e
-                        )
-                    } catch (probeEx: Exception) {
-                        if (probeEx is SmbAuthException) throw probeEx
-                        // Server root also unreachable, rethrow original error
+                    val res = rpcPipe.transact(inBuf)
+                    val len = minOf(res.size, outBuf.size)
+                    System.arraycopy(res, 0, outBuf, 0, len)
+                    return len
+                } catch (e: SMB2Exception) {
+                    if (e.status !in IOCTL_FALLBACK_NT_STATUSES &&
+                        e.failedCommand != SMB2MessageCommandCode.SMB2_IOCTL
+                    ) {
                         throw e
                     }
+                    useWriteRead = true
+                } catch (e: SMBApiException) {
+                    if (e.status !in IOCTL_FALLBACK_NT_STATUSES &&
+                        e.failedCommand != SMB2MessageCommandCode.SMB2_IOCTL
+                    ) {
+                        throw e
+                    }
+                    useWriteRead = true
                 }
             }
+            write(inBuf)
+            return read(outBuf)
+        }
+
+        override fun write(buf: ByteArray) {
+            when {
+                rpcPipe != null -> rpcPipe.write(buf)
+                smbjPipe != null -> smbjPipe.write(buf)
+                else -> throw IOException("No open SMB named pipe")
+            }
+        }
+
+        override fun read(buf: ByteArray): Int {
+            return when {
+                rpcPipe != null -> {
+                    val res = rpcPipe.read()
+                    val len = minOf(res.size, buf.size)
+                    System.arraycopy(res, 0, buf, 0, len)
+                    len
+                }
+                smbjPipe != null -> smbjPipe.read(buf)
+                else -> throw IOException("No open SMB named pipe")
+            }
+        }
+
+        override fun close() {
+            try { rpcPipe?.close() } catch (_: Throwable) {}
+            try { smbjPipe?.close() } catch (_: Throwable) {}
+            try { pipeShare.close() } catch (_: Throwable) {}
+        }
+
+        companion object {
+            fun openAndBind(session: Session, forceWriteRead: Boolean = false): SmbPipeRpcTransport {
+                val pipeShare = session.connectShare("IPC$") as? PipeShare
+                    ?: throw IOException("IPC$ is not a named pipe share")
+                var transport: SmbPipeRpcTransport? = null
+                try {
+                    transport = if (!forceWriteRead) {
+                        try {
+                            val rpcPipe = RpcNamedPipe(session, pipeShare, "srvsvc")
+                            SmbPipeRpcTransport(pipeShare, rpcPipe, null, initialUseWriteRead = false)
+                        } catch (e: SMB2Exception) {
+                            // Some servers reject FILE_OPEN_IF + MAXIMUM_ALLOWED on \srvsvc; retry with explicit RW + FILE_OPEN.
+                            if (e.status == NtStatus.STATUS_ACCESS_DENIED || e.status == NtStatus.STATUS_NOT_SUPPORTED) {
+                                val pipe = pipeShare.open(
+                                    "srvsvc",
+                                    SMB2ImpersonationLevel.Impersonation,
+                                    EnumSet.of(AccessMask.FILE_READ_DATA, AccessMask.FILE_WRITE_DATA, AccessMask.FILE_READ_ATTRIBUTES),
+                                    null,
+                                    EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ, SMB2ShareAccess.FILE_SHARE_WRITE),
+                                    SMB2CreateDisposition.FILE_OPEN,
+                                    null
+                                )
+                                SmbPipeRpcTransport(pipeShare, null, pipe, initialUseWriteRead = true)
+                            } else {
+                                throw e
+                            }
+                        }
+                    } else {
+                        val pipe = pipeShare.open(
+                            "srvsvc",
+                            SMB2ImpersonationLevel.Impersonation,
+                            EnumSet.of(AccessMask.FILE_READ_DATA, AccessMask.FILE_WRITE_DATA, AccessMask.FILE_READ_ATTRIBUTES),
+                            null,
+                            EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ, SMB2ShareAccess.FILE_SHARE_WRITE),
+                            SMB2CreateDisposition.FILE_OPEN,
+                            null
+                        )
+                        SmbPipeRpcTransport(pipeShare, null, pipe, initialUseWriteRead = true)
+                    }
+                    transport.bind(Interface.SRVSVC_V3_0, Interface.NDR_32BIT_V2)
+                    return transport
+                } catch (e: Throwable) {
+                    if (transport != null) {
+                        transport.close()
+                    } else {
+                        try { pipeShare.close() } catch (_: Throwable) {}
+                    }
+                    throw e
+                }
+            }
+        }
+    }
+
+    private class CustomShareEnumRequest1(
+        private val serverName: String?,
+        private val prefMaxLen: Long,
+        private val resume: Long?
+    ) : NetrShareEnumRequest.NetShareEnumRequest1(prefMaxLen, resume) {
+        override fun marshal(out: PacketOutput) {
+            if (serverName.isNullOrEmpty()) {
+                out.writeNull()
+            } else {
+                val wServer = WChar.NullTerminated.of(serverName)
+                if (out.writeReferentID(wServer)) {
+                    out.writeMarshallable(wServer)
+                }
+                out.align(Alignment.FOUR)
+            }
+            val level = shareEnumLevel.infoLevel
+            out.writeInt(level)
+            out.writeInt(level)
+            out.writeReferentID()
+            out.writeInt(0)
+            out.writeNull()
+            out.writeInt(prefMaxLen)
+            if (out.writeReferentID(resume)) {
+                out.writeInt(resume!!)
+            }
+        }
+    }
+
+    private class CustomShareEnumRequest0(
+        private val serverName: String?,
+        private val prefMaxLen: Long,
+        private val resume: Long?
+    ) : NetrShareEnumRequest.NetShareEnumRequest0(prefMaxLen, resume) {
+        override fun marshal(out: PacketOutput) {
+            if (serverName.isNullOrEmpty()) {
+                out.writeNull()
+            } else {
+                val wServer = WChar.NullTerminated.of(serverName)
+                if (out.writeReferentID(wServer)) {
+                    out.writeMarshallable(wServer)
+                }
+                out.align(Alignment.FOUR)
+            }
+            val level = shareEnumLevel.infoLevel
+            out.writeInt(level)
+            out.writeInt(level)
+            out.writeReferentID()
+            out.writeInt(0)
+            out.writeNull()
+            out.writeInt(prefMaxLen)
+            if (out.writeReferentID(resume)) {
+                out.writeInt(resume!!)
+            }
+        }
+    }
+
+    private fun callCustomShareEnum1(
+        transport: RPCTransport,
+        serverName: String?,
+        prefMaxLen: Long,
+        initialResume: Long?,
+        normalizedParent: String
+    ): List<RemoteFileItem> {
+        val items = mutableListOf<RemoteFileItem>()
+        var resume = initialResume
+        while (true) {
+            val resp = transport.call(CustomShareEnumRequest1(serverName, prefMaxLen, resume))
+            val ret = resp.returnValue
+            if (!SystemErrorCode.ERROR_SUCCESS.`is`(ret) && !SystemErrorCode.ERROR_MORE_DATA.`is`(ret)) {
+                throw RPCException("NetrShareEnum[1]", ret)
+            }
+            val entries = resp.shareEnumStruct?.shareInfoContainer?.buffer
+            if (entries != null) {
+                for (info: ShareInfo1 in entries) {
+                    val name = info.netName?.value ?: continue
+                    if (info.type and 0xFFFF != 0 || name.equals("IPC$", true) || name.equals("print$", true)) {
+                        continue
+                    }
+                    items.add(RemoteFileItem(name, "$normalizedParent/$name", isDirectory = true, size = 0L, modified = Date()))
+                }
+            }
+            if (!SystemErrorCode.ERROR_MORE_DATA.`is`(ret) || resp.resumeHandle == null) break
+            resume = resp.resumeHandle
+        }
+        return items
+    }
+
+    private fun callCustomShareEnum0(
+        transport: RPCTransport,
+        serverName: String?,
+        prefMaxLen: Long,
+        initialResume: Long?,
+        normalizedParent: String
+    ): List<RemoteFileItem> {
+        val items = mutableListOf<RemoteFileItem>()
+        var resume = initialResume
+        while (true) {
+            val resp = transport.call(CustomShareEnumRequest0(serverName, prefMaxLen, resume))
+            val ret = resp.returnValue
+            if (!SystemErrorCode.ERROR_SUCCESS.`is`(ret) && !SystemErrorCode.ERROR_MORE_DATA.`is`(ret)) {
+                throw RPCException("NetrShareEnum[0]", ret)
+            }
+            val entries = resp.shareEnumStruct?.shareInfoContainer?.buffer
+            if (entries != null) {
+                for (info: ShareInfo0 in entries) {
+                    val name = info.netName?.value ?: continue
+                    if (name.equals("IPC$", true) || name.equals("print$", true)) {
+                        continue
+                    }
+                    items.add(RemoteFileItem(name, "$normalizedParent/$name", isDirectory = true, size = 0L, modified = Date()))
+                }
+            }
+            if (!SystemErrorCode.ERROR_MORE_DATA.`is`(ret) || resp.resumeHandle == null) break
+            resume = resp.resumeHandle
+        }
+        return items
+    }
+
+    private fun enumerateSharesWithSession(s: Session, normalizedParent: String): List<RemoteFileItem> {
+        val serverUnc = "\\\\${parseEndpoint().host}"
+        fun isFallbackWorthy(err: Throwable): Boolean {
+            return err is RPCException ||
+                err is RPCFaultException ||
+                err is SMB2Exception ||
+                err is SMBApiException
+        }
+
+        fun tryEnum(forceWriteRead: Boolean): List<RemoteFileItem> {
+            return SmbPipeRpcTransport.openAndBind(s, forceWriteRead = forceWriteRead).use { transport ->
+                val svc = ServerService(transport)
+                var lastError: Exception? = null
+                try {
+                    return@use svc.shares1.mapNotNull { info ->
+                        val name = info.netName ?: return@mapNotNull null
+                        // Low 16 bits are the share type: 0 = disk. Printers, pipes and IPC are skipped.
+                        if (info.type and 0xFFFF != 0 || name.equals("IPC$", true) || name.equals("print$", true)) {
+                            return@mapNotNull null
+                        }
+                        RemoteFileItem(name, "$normalizedParent/$name", isDirectory = true, size = 0L, modified = Date())
+                    }
+                } catch (e: Exception) {
+                    if (!isFallbackWorthy(e)) throw e
+                    lastError = e
+                }
+
+                // Some servers (e.g. macOS smbd, Samba, ksmbd, NAS) reject NULL ServerName or 1MB buffer
+                // with ERROR_INVALID_PARAMETER (0x57) or deny level 1 while allowing level 0.
+                val attempts: List<(RPCTransport) -> List<RemoteFileItem>> = listOf(
+                    { t -> callCustomShareEnum1(t, serverUnc, 0xFFFFFFFFL, 0L, normalizedParent) },
+                    { t -> callCustomShareEnum1(t, serverUnc, 0xFFFFFFFFL, null, normalizedParent) },
+                    { t ->
+                        ServerService(t).shares0.mapNotNull { info ->
+                            val name = info.netName ?: return@mapNotNull null
+                            if (name.equals("IPC$", true) || name.equals("print$", true)) {
+                                return@mapNotNull null
+                            }
+                            RemoteFileItem(name, "$normalizedParent/$name", isDirectory = true, size = 0L, modified = Date())
+                        }
+                    },
+                    { t -> callCustomShareEnum0(t, serverUnc, 0xFFFFFFFFL, 0L, normalizedParent) },
+                    { t -> callCustomShareEnum0(t, serverUnc, 0xFFFFFFFFL, null, normalizedParent) }
+                )
+
+                for (attempt in attempts) {
+                    try {
+                        return@use SmbPipeRpcTransport.openAndBind(s, forceWriteRead = forceWriteRead).use { t ->
+                            attempt(t)
+                        }
+                    } catch (e: Exception) {
+                        if (!isFallbackWorthy(e)) throw e
+                        lastError = e
+                    }
+                }
+                throw lastError!!
+            }
+        }
+
+        return try {
+            tryEnum(forceWriteRead = false)
+        } catch (e: Exception) {
+            val smbStatus = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<SMB2Exception>().firstOrNull()?.status
+                ?: generateSequence<Throwable>(e) { it.cause }.filterIsInstance<SMBApiException>().firstOrNull()?.status
+            if (smbStatus in IOCTL_FALLBACK_NT_STATUSES) {
+                tryEnum(forceWriteRead = true)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun isAccessDeniedError(error: Throwable): Boolean {
+        val smb2 = generateSequence(error) { it.cause }.filterIsInstance<SMB2Exception>().firstOrNull()
+        if (smb2?.status == NtStatus.STATUS_ACCESS_DENIED) return true
+        val api = generateSequence(error) { it.cause }.filterIsInstance<SMBApiException>().firstOrNull()
+        if (api?.status == NtStatus.STATUS_ACCESS_DENIED) return true
+        val rpc = generateSequence(error) { it.cause }.filterIsInstance<RPCException>().firstOrNull()
+        return rpc?.errorCode == SystemErrorCode.ERROR_ACCESS_DENIED
+    }
+
+
+    override fun connect() {
+        withSession { }
+        val combined = resolveCombinedPath("")
+        if (combined.isEmpty()) return
+        try {
+            onShare("", "validating SMB path") { share, sub ->
+                if (sub.isNotEmpty() && !share.folderExists(sub)) throw FileNotFoundException(sub)
+            }
+        } catch (e: Exception) {
+            // The session is up, so the server is reachable: the problem is the share or path.
+            throw IOException(
+                "Connected to SMB server, but remote path '$combined' is invalid or not accessible: ${e.message ?: e.javaClass.simpleName}",
+                e
+            )
         }
     }
 
     @Synchronized
     override fun disconnect() {
+        shares.clear()
         try {
-            cifsContext?.close()
+            session?.close()
         } catch (_: Throwable) {
         }
-        cifsContext = null
+        try {
+            client?.close()
+        } catch (_: Throwable) {
+        }
+        session = null
+        client = null
     }
 
     override fun listDirectory(path: String): List<RemoteFileItem> {
-        return executeWithFallback { ctx ->
-            val url = buildUrl(path, isDirectory = true)
-            val dir = SmbFile(url, ctx)
-            val files = dir.listFiles() ?: emptyArray()
-            val combinedResolved = resolveCombinedPath(path)
-            val isServerRoot = combinedResolved.isEmpty()
+        val normalizedParent = listingParent(conn, path)
 
-            val normalizedParent = when {
-                path == "/" || path.isBlank() -> if (combinedResolved.isNotEmpty()) "/$combinedResolved" else ""
-                else -> "/" + path.trim().replace('\\', '/').trim('/')
+        if (resolveCombinedPath(path).isEmpty()) {
+            try {
+                return withSession { s -> enumerateSharesWithSession(s, normalizedParent) }
+            } catch (e: Exception) {
+                // If blank-username auth picked anonymous/guest and got STATUS_ACCESS_DENIED on srvsvc, try the other mode once.
+                if (conn.username.isBlank() && isAccessDeniedError(e)) {
+                    val alternate = if (session?.isAnonymous == true) "GUEST" else "ANONYMOUS"
+                    val previousForced = forcedBlankAuthMethod
+                    try {
+                        forcedBlankAuthMethod = alternate
+                        disconnect()
+                        return withSession { s -> enumerateSharesWithSession(s, normalizedParent) }
+                    } catch (altError: Exception) {
+                        forcedBlankAuthMethod = previousForced
+                        disconnect()
+                        throw translateSmbException(altError, "listing SMB shares", isShareEnumeration = true)
+                    }
+                }
+                throw translateSmbException(e, "listing SMB shares", isShareEnumeration = true)
             }
-            files.mapNotNull { file ->
-                val rawName = file.name ?: return@mapNotNull null
-                val cleanName = rawName.trimEnd('/')
-                if (cleanName.isBlank() || cleanName == "." || cleanName == "..") {
-                    return@mapNotNull null
-                }
+        }
 
-                // Filter out IPC$ and non-disk administrative pipes/printers when listing server root shares
-                if (isServerRoot) {
-                    if (cleanName.equals("IPC$", ignoreCase = true) ||
-                        cleanName.equals("print$", ignoreCase = true)
-                    ) {
-                        return@mapNotNull null
-                    }
-                    val smbType = try { file.type } catch (_: Throwable) { SmbFile.TYPE_SHARE }
-                    if (smbType == SmbFile.TYPE_PRINTER ||
-                        smbType == SmbFile.TYPE_NAMED_PIPE ||
-                        smbType == SmbFile.TYPE_COMM
-                    ) {
-                        return@mapNotNull null
-                    }
-                }
-
-                val isDir = try {
-                    isServerRoot || file.isDirectory || rawName.endsWith("/")
-                } catch (_: Throwable) {
-                    isServerRoot || rawName.endsWith("/")
-                }
-
-                val size = if (isDir) 0L else try { file.length() } catch (_: Throwable) { 0L }
-                val modified = try {
-                    val ts = file.lastModified()
-                    if (ts > 0L) Date(ts) else Date()
-                } catch (_: Throwable) {
-                    Date()
-                }
-                val itemPath = "$normalizedParent/$cleanName"
-
+        return onShare(path, "listing directory '$path'") { share, sub ->
+            share.list(sub).mapNotNull { entry ->
+                val name = entry.fileName
+                if (name.isNullOrBlank() || name == "." || name == "..") return@mapNotNull null
+                val isDir = entry.fileAttributes and FILE_ATTRIBUTE_DIRECTORY != 0L
+                val ts = entry.lastWriteTime?.toEpochMillis() ?: 0L
                 RemoteFileItem(
-                    name = cleanName,
-                    path = itemPath,
+                    name = name,
+                    path = "$normalizedParent/$name",
                     isDirectory = isDir,
-                    size = size,
-                    modified = modified
+                    size = if (isDir) 0L else entry.endOfFile,
+                    modified = if (ts > 0L) Date(ts) else Date()
                 )
             }
         }
     }
 
     override fun createDirectory(path: String) {
-        executeWithFallback { ctx ->
-            val url = buildUrl(path, isDirectory = true)
-            val smbFile = SmbFile(url, ctx)
-            if (!smbFile.exists()) {
-                smbFile.mkdirs()
+        onShare(path, "creating directory '$path'") { share, sub ->
+            var current = ""
+            for (part in sub.split('\\').filter { it.isNotEmpty() }) {
+                current = if (current.isEmpty()) part else "$current\\$part"
+                if (!share.folderExists(current)) share.mkdir(current)
             }
         }
     }
 
     override fun delete(path: String, isDir: Boolean) {
-        executeWithFallback { ctx ->
-            val url = buildUrl(path, isDirectory = isDir)
-            val smbFile = SmbFile(url, ctx)
-            if (smbFile.exists()) {
-                smbFile.delete()
-            } else if (!isDir) {
-                val dirFile = SmbFile(buildUrl(path, isDirectory = true), ctx)
-                if (dirFile.exists()) dirFile.delete()
+        onShare(path, "deleting '$path'") { share, sub ->
+            // A path that resolves to the share root must never wipe the whole share.
+            if (sub.isEmpty()) throw IOException("Refusing to delete SMB share root '$path'")
+            when {
+                share.fileExists(sub) -> share.rm(sub)
+                share.folderExists(sub) -> share.rmdir(sub, true)
             }
         }
     }
 
-    override fun deleteRecursive(path: String, isDir: Boolean) {
-        executeWithFallback { ctx ->
-            // jcifs-ng SmbFile.delete() on a directory URL (ending with '/') recursively deletes its contents!
-            val targetAsDir = SmbFile(buildUrl(path, isDirectory = true), ctx)
-            val targetAsFile = SmbFile(buildUrl(path, isDirectory = false), ctx)
-            when {
-                isDir && targetAsDir.exists() -> targetAsDir.delete()
-                targetAsFile.exists() -> {
-                    if (targetAsFile.isDirectory) {
-                        targetAsDir.delete()
-                    } else {
-                        targetAsFile.delete()
-                    }
-                }
-                targetAsDir.exists() -> targetAsDir.delete()
-            }
-        }
-    }
+    // delete() already removes folders recursively, as jcifs-ng did.
+    override fun deleteRecursive(path: String, isDir: Boolean) = delete(path, isDir)
 
     override fun downloadFile(remotePath: String, localPath: String, onProgress: (Double) -> Unit) {
-        executeWithFallback { ctx ->
-            val url = buildUrl(remotePath, isDirectory = false)
-            val smbFile = SmbFile(url, ctx)
-            val totalSize = try { smbFile.length() } catch (_: Throwable) { -1L }
+        onShare(remotePath, "downloading '$remotePath'") { share, sub ->
+            if (sub.isEmpty()) throw IOException("Cannot download SMB share root '$remotePath'")
             val localFile = File(localPath)
             localFile.parentFile?.mkdirs()
-
-            onProgress(0.0)
-            var bytesCopied = 0L
-            smbFile.inputStream.use { input ->
-                localFile.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var read: Int
-                    while (input.read(buffer).also { read = it } != -1) {
-                        output.write(buffer, 0, read)
-                        bytesCopied += read
-                        if (totalSize > 0) {
-                            onProgress((bytesCopied.toDouble() / totalSize).coerceIn(0.0, 1.0))
+            try {
+                share.openFile(
+                    sub, setOf(AccessMask.GENERIC_READ), null, SMB2ShareAccess.ALL,
+                    SMB2CreateDisposition.FILE_OPEN, null
+                ).use { smbFile ->
+                    val totalSize = try { smbFile.fileInformation.standardInformation.endOfFile } catch (_: Throwable) { -1L }
+                    onProgress(0.0)
+                    var bytesCopied = 0L
+                    smbFile.inputStream.use { input ->
+                        localFile.outputStream().use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            var read: Int
+                            while (input.read(buffer).also { read = it } != -1) {
+                                output.write(buffer, 0, read)
+                                bytesCopied += read
+                                if (totalSize > 0) {
+                                    onProgress((bytesCopied.toDouble() / totalSize).coerceIn(0.0, 1.0))
+                                }
+                            }
                         }
                     }
                 }
+                onProgress(1.0)
+            } catch (e: Throwable) {
+                runCatching { if (localFile.exists()) localFile.delete() }
+                throw e
             }
-            onProgress(1.0)
         }
     }
 
@@ -471,21 +917,24 @@ class LanRemoteClient(
             }
         }
 
-        executeWithFallback { ctx ->
-            val url = buildUrl(remotePath, isDirectory = false)
-            val smbFile = SmbFile(url, ctx)
-
+        onShare(remotePath, "uploading '$remotePath'") { share, sub ->
+            if (sub.isEmpty()) throw IOException("Cannot upload to SMB share root '$remotePath'")
             onProgress(0.0)
             var bytesCopied = 0L
-            localFile.inputStream().use { input ->
-                smbFile.outputStream.use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var read: Int
-                    while (input.read(buffer).also { read = it } != -1) {
-                        output.write(buffer, 0, read)
-                        bytesCopied += read
-                        if (totalSize > 0) {
-                            onProgress((bytesCopied.toDouble() / totalSize).coerceIn(0.0, 1.0))
+            share.openFile(
+                sub, setOf(AccessMask.GENERIC_WRITE), null, SMB2ShareAccess.ALL,
+                SMB2CreateDisposition.FILE_OVERWRITE_IF, null
+            ).use { smbFile ->
+                localFile.inputStream().use { input ->
+                    smbFile.outputStream.use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var read: Int
+                        while (input.read(buffer).also { read = it } != -1) {
+                            output.write(buffer, 0, read)
+                            bytesCopied += read
+                            if (totalSize > 0) {
+                                onProgress((bytesCopied.toDouble() / totalSize).coerceIn(0.0, 1.0))
+                            }
                         }
                     }
                 }
@@ -502,153 +951,112 @@ class LanRemoteClient(
             } catch (_: Throwable) {
             }
         }
-        executeWithFallback { ctx ->
-            val url = buildUrl(path, isDirectory = false)
-            val smbFile = SmbFile(url, ctx)
-            if (!smbFile.exists()) {
-                smbFile.createNewFile()
+        onShare(path, "creating file '$path'") { share, sub ->
+            if (sub.isEmpty()) throw IOException("Cannot create SMB share root '$path'")
+            if (!share.fileExists(sub)) {
+                share.openFile(
+                    sub, setOf(AccessMask.GENERIC_WRITE), null, SMB2ShareAccess.ALL,
+                    SMB2CreateDisposition.FILE_CREATE, null
+                ).close()
             }
         }
     }
 
     override fun rename(fromPath: String, toPath: String) {
-        executeWithFallback { ctx ->
-            val probeFile = SmbFile(buildUrl(fromPath, isDirectory = false), ctx)
-            val isDir = try {
-                probeFile.isDirectory
-            } catch (_: Throwable) {
-                false
-            }
-            val fromFile = SmbFile(buildUrl(fromPath, isDirectory = isDir), ctx)
-            val toFile = SmbFile(buildUrl(toPath, isDirectory = isDir), ctx)
-            fromFile.renameTo(toFile)
+        val fromShare = resolveCombinedPath(fromPath).substringBefore('/')
+        val toParts = resolveCombinedPath(toPath).split('/').filter { it.isNotEmpty() }
+        if (toParts.size < 2 || !toParts[0].equals(fromShare, ignoreCase = true)) {
+            throw IOException("Cannot rename '$fromPath' to '$toPath': target must be inside the same SMB share")
+        }
+        onShare(fromPath, "renaming '$fromPath'") { share, sub ->
+            if (sub.isEmpty()) throw IOException("Cannot rename SMB share root '$fromPath'")
+            share.open(
+                sub, setOf(AccessMask.DELETE), null, SMB2ShareAccess.ALL,
+                SMB2CreateDisposition.FILE_OPEN, null
+            ).use { it.rename(toParts.drop(1).joinToString("\\")) }
         }
     }
 
     override fun exists(path: String): Boolean {
         return try {
-            executeWithFallback { ctx ->
-                val combined = resolveCombinedPath(path)
-                if (combined.isEmpty()) {
-                    true
-                } else {
-                    val fileCandidate = SmbFile(buildUrl(path, isDirectory = false), ctx)
-                    if (fileCandidate.exists()) {
-                        true
-                    } else {
-                        SmbFile(buildUrl(path, isDirectory = true), ctx).exists()
-                    }
+            if (resolveCombinedPath(path).isEmpty()) {
+                true
+            } else {
+                onShare(path, "checking existence of '$path'") { share, sub ->
+                    sub.isEmpty() || share.fileExists(sub) || share.folderExists(sub)
                 }
             }
         } catch (_: Throwable) {
             false
         }
     }
-}
 
-/**
- * Custom [NtlmPasswordAuthenticator] that handles non-Windows/embedded SMB2 servers
- * (such as Android SMB servers, Samba, NAS appliances, and macOS file sharing) where
- * the server responds with STATUS_SUCCESS with an empty security blob after NTLMSSP
- * Authenticate (Type 3) rather than a wrapping SPNEGO NegTokenTarg.
- *
- * In vanilla JCIFS-NG, SpnegoContext requires a final NegTokenTarg from the server to set
- * completed=true; when an empty STATUS_SUCCESS is returned, SpnegoContext.isEstablished()
- * remains false, which causes JCIFS-NG to loop back and re-enter NtlmContext with an empty
- * token, throwing "SmbException: Invalid state".
- *
- * This authenticator wraps the SSPContext in a [LenientSpnegoContext] that marks the
- * context as established once the NTLMSSP Type 3 (Authenticate) message has been produced,
- * allowing session setup to complete cleanly.
- */
-class PrismNtlmAuthenticator : NtlmPasswordAuthenticator {
-    constructor() : super()
-    constructor(type: AuthenticationType) : super(type)
-    constructor(domain: String?, user: String?, pass: String?) : super(domain, user, pass)
-    constructor(domain: String?, user: String?, pass: String?, type: AuthenticationType) : super(domain, user, pass, type)
+    override fun openRandomAccess(remotePath: String, knownSize: Long): RemoteRandomAccess {
+        return onShare(remotePath, "opening '$remotePath' for random access") { share, sub ->
+            if (sub.isEmpty()) throw IOException("Cannot open SMB share root '$remotePath'")
+            val smbFile = share.openFile(
+                sub, setOf(AccessMask.GENERIC_READ), null, SMB2ShareAccess.ALL,
+                SMB2CreateDisposition.FILE_OPEN, null
+            )
+            val fileSize = if (knownSize > 0L) knownSize else try {
+                smbFile.fileInformation.standardInformation.endOfFile
+            } catch (_: Throwable) {
+                -1L
+            }
+            object : RemoteRandomAccess {
+                override val size: Long = fileSize
+                @Volatile private var closed = false
 
-    override fun clone(): PrismNtlmAuthenticator {
-        val copy = PrismNtlmAuthenticator(userDomain, username, password)
-        cloneInternal(this, copy)
-        return copy
-    }
+                override fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (closed) throw IOException("SMB random access closed")
+                    if (length <= 0) return 0
+                    if (size >= 0L && position >= size) return -1
+                    synchronized(this@LanRemoteClient) {
+                        if (closed) throw IOException("SMB random access closed")
+                        var totalRead = 0
+                        while (totalRead < length) {
+                            val pos = position + totalRead
+                            if (size >= 0L && pos >= size) break
+                            val n = smbFile.read(buffer, pos, offset + totalRead, length - totalRead)
+                            if (n <= 0) break
+                            totalRead += n
+                        }
+                        return if (totalRead == 0) -1 else totalRead
+                    }
+                }
 
-    override fun createContext(
-        context: CIFSContext?,
-        targetHost: String?,
-        targetDomain: String?,
-        token: ByteArray?,
-        isSigning: Boolean
-    ): SSPContext {
-        val delegate = super.createContext(context, targetHost, targetDomain, token, isSigning)
-        return LenientSpnegoContext(delegate)
-    }
-}
-
-/**
- * A decorating [SSPContext] that delegates all operations to JCIFS-NG's SPNEGO context,
- * but returns [isEstablished] = true once the outgoing NTLMSSP Type 3 (Authenticate)
- * message has been generated. This prevents "SmbException: Invalid state" when servers
- * return STATUS_SUCCESS with an empty payload.
- */
-private class LenientSpnegoContext(private val delegate: SSPContext) : SSPContext {
-    private var type3Generated = false
-
-    private fun containsType3(bytes: ByteArray?): Boolean {
-        if (bytes == null || bytes.size < 12) return false
-        val pattern = byteArrayOf(
-            'N'.code.toByte(), 'T'.code.toByte(), 'L'.code.toByte(), 'M'.code.toByte(),
-            'S'.code.toByte(), 'S'.code.toByte(), 'P'.code.toByte(), 0, 3, 0, 0, 0
-        )
-        for (i in 0..bytes.size - pattern.size) {
-            var match = true
-            for (j in pattern.indices) {
-                if (bytes[i + j] != pattern[j]) {
-                    match = false
-                    break
+                override fun close() {
+                    if (!closed) {
+                        closed = true
+                        synchronized(this@LanRemoteClient) {
+                            try { smbFile.close() } catch (_: Throwable) {}
+                        }
+                    }
                 }
             }
-            if (match) return true
         }
-        return false
     }
+}
 
-    override fun isEstablished(): Boolean {
-        return delegate.isEstablished || type3Generated
-    }
+/** smbj connects its socket without a timeout, so an unreachable host would hang for minutes. */
+private class ConnectTimeoutSocketFactory(private val timeoutMs: Int) : SocketFactory() {
+    override fun createSocket(): Socket = Socket()
 
-    @Throws(CIFSException::class)
-    override fun initSecContext(token: ByteArray?, off: Int, len: Int): ByteArray? {
-        val out = delegate.initSecContext(token, off, len)
-        if (out != null && containsType3(out)) {
-            type3Generated = true
+    override fun createSocket(host: String, port: Int): Socket =
+        Socket().apply { connect(InetSocketAddress(host, port), timeoutMs) }
+
+    override fun createSocket(host: String, port: Int, localHost: InetAddress?, localPort: Int): Socket =
+        Socket().apply {
+            bind(InetSocketAddress(localHost, localPort))
+            connect(InetSocketAddress(host, port), timeoutMs)
         }
-        return out
-    }
 
-    @Throws(CIFSException::class)
-    override fun getSigningKey(): ByteArray? = delegate.signingKey
+    override fun createSocket(host: InetAddress, port: Int): Socket =
+        Socket().apply { connect(InetSocketAddress(host, port), timeoutMs) }
 
-    override fun getNetbiosName(): String? = delegate.netbiosName
-
-    @Throws(CIFSException::class)
-    override fun dispose() = delegate.dispose()
-
-    override fun isSupported(oid: ASN1ObjectIdentifier?): Boolean = delegate.isSupported(oid)
-
-    override fun isPreferredMech(oid: ASN1ObjectIdentifier?): Boolean = delegate.isPreferredMech(oid)
-
-    override fun getFlags(): Int = delegate.flags
-
-    override fun getSupportedMechs(): Array<ASN1ObjectIdentifier> = delegate.supportedMechs
-
-    override fun supportsIntegrity(): Boolean = delegate.supportsIntegrity()
-
-    @Throws(CIFSException::class)
-    override fun calculateMIC(data: ByteArray?): ByteArray? = delegate.calculateMIC(data)
-
-    @Throws(CIFSException::class)
-    override fun verifyMIC(data: ByteArray?, mic: ByteArray?) = delegate.verifyMIC(data, mic)
-
-    override fun isMICAvailable(): Boolean = delegate.isMICAvailable
+    override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress?, localPort: Int): Socket =
+        Socket().apply {
+            bind(InetSocketAddress(localAddress, localPort))
+            connect(InetSocketAddress(address, port), timeoutMs)
+        }
 }

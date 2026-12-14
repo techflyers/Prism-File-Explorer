@@ -86,7 +86,8 @@ internal object OfficeEngineRuntime {
         }
     }
 
-    fun convertToPdf(context: Context, input: File, output: File, password: String? = null) {
+    /** [format] is a LibreOffice export type such as "pdf" or "xlsx". */
+    fun convertToPdf(context: Context, input: File, output: File, password: String? = null, format: String = "pdf") {
         val app = context.applicationContext
         val office = ensureStarted(app)
         val inUrl = Uri.fromFile(input).toString()
@@ -113,9 +114,9 @@ internal object OfficeEngineRuntime {
         try {
             output.parentFile?.mkdirs()
             output.delete()
-            doc.saveAs(outUrl, "pdf", "")
+            doc.saveAs(outUrl, format, "")
             if (!output.isFile || output.length() == 0L) {
-                throw ConversionException(office.getError() ?: "Failed to export PDF")
+                throw ConversionException(office.getError() ?: "Failed to export $format")
             }
         } finally {
             doc.destroy()

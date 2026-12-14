@@ -4,14 +4,13 @@ import android.content.Context
 import net.schmizz.sshj.SSHClient
 import net.schmizz.sshj.transport.verification.HostKeyVerifier
 import net.schmizz.sshj.userauth.keyprovider.KeyProvider
-import org.bouncycastle.jce.provider.BouncyCastleProvider
+import com.techflyers.compose.file.explorer.screen.main.tab.files.service.remote.SftpRemoteClient
 import org.bouncycastle.openssl.jcajce.JcaPEMWriter
 import java.io.File
 import java.io.StringWriter
 import java.security.KeyPairGenerator
 import java.security.PublicKey
 import java.security.SecureRandom
-import java.security.Security
 import java.util.Base64
 
 /**
@@ -26,14 +25,9 @@ object WebShareTunnelKeys {
     private const val KEY_FILE_NAME = "id_rsa.pem"
     private const val HOST_PUB_KEY_FILE = "localhost.run.pub"
 
-    init {
-        if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) == null) {
-            Security.addProvider(BouncyCastleProvider())
-        }
-    }
-
     @Synchronized
     fun getOrGeneratePrivateKeyPem(context: Context): String {
+        SftpRemoteClient.ensureBouncyCastle()
         val dir = File(context.filesDir, WEBSHARE_DIR)
         if (!dir.exists()) {
             dir.mkdirs()

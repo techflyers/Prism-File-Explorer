@@ -2,7 +2,9 @@ package com.techflyers.compose.file.explorer.screen.main.tab.files.ui
 
 import android.os.Environment
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.MarqueeAnimationMode
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -22,6 +24,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -29,6 +32,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -164,28 +168,50 @@ fun BreadcrumbBar(tab: FilesTab) {
                 }
             }
 
-            if (multilineWrap) {
-                FlowRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 2.dp),
-                    verticalArrangement = Arrangement.Center
+            @Composable
+            fun TreeToggleButton() {
+                IconButton(
+                    onClick = { tab.isTreeViewEnabled = !tab.isTreeViewEnabled },
+                    modifier = Modifier.size(if (multilineWrap) 34.dp else 38.dp)
                 ) {
-                    Box(modifier = Modifier.align(Alignment.CenterVertically)) {
-                        HomeBreadcrumbButton()
-                    }
-                    tab.currentPathSegments.forEachIndexed { index, item ->
+                    Icon(
+                        imageVector = Icons.Rounded.AccountTree,
+                        contentDescription = "Toggle directory tree view",
+                        tint = if (tab.isTreeViewEnabled) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            if (multilineWrap) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FlowRow(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 2.dp),
+                        verticalArrangement = Arrangement.Center
+                    ) {
                         Box(modifier = Modifier.align(Alignment.CenterVertically)) {
-                            BreadcrumbSegmentItem(
-                                index = index,
-                                item = item,
-                                highlightedIndex = highlightedIndex,
-                                highlightedPathListItemColor = highlightedPathListItemColor,
-                                multilineWrap = true,
-                                tab = tab
-                            )
+                            HomeBreadcrumbButton()
+                        }
+                        tab.currentPathSegments.forEachIndexed { index, item ->
+                            Box(modifier = Modifier.align(Alignment.CenterVertically)) {
+                                BreadcrumbSegmentItem(
+                                    index = index,
+                                    item = item,
+                                    highlightedIndex = highlightedIndex,
+                                    highlightedPathListItemColor = highlightedPathListItemColor,
+                                    multilineWrap = true,
+                                    tab = tab
+                                )
+                            }
                         }
                     }
+                    TreeToggleButton()
                 }
             } else {
                 Row(
@@ -267,6 +293,7 @@ fun BreadcrumbBar(tab: FilesTab) {
                             )
                         }
                     }
+                    TreeToggleButton()
                 }
             }
         }
@@ -357,7 +384,6 @@ private fun BreadcrumbSegmentItem(
         ) {
             Text(
                 modifier = Modifier
-                    .then(if (multilineWrap) Modifier.widthIn(max = 220.dp) else Modifier)
                     .clip(RoundedCornerShape(8.dp))
                     .combinedClickable(
                         onClick = {
@@ -393,6 +419,14 @@ private fun BreadcrumbSegmentItem(
                             isHistorySegment -> 0.45f
                             else -> 0.8f
                         }
+                    )
+                    .then(
+                        if (isCurrentFolder) {
+                            Modifier.basicMarquee(
+                                iterations = Int.MAX_VALUE,
+                                animationMode = MarqueeAnimationMode.Immediately
+                            )
+                        } else Modifier
                     ),
                 text = item.displayName
                     .orIf(stringResource(id = R.string.internal_storage)) {
@@ -403,7 +437,7 @@ private fun BreadcrumbSegmentItem(
                     },
                 fontSize = 14.sp,
                 lineHeight = 18.sp,
-                maxLines = if (multilineWrap) 3 else 1,
+                maxLines = if (multilineWrap) 2 else 1,
                 softWrap = multilineWrap,
                 overflow = TextOverflow.Ellipsis,
                 fontWeight = if (isHighlighted || isCopyHereTarget) FontWeight.Medium else FontWeight.Normal,

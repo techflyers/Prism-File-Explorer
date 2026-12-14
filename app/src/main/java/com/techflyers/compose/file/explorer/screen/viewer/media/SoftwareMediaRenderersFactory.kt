@@ -3,6 +3,7 @@ package com.techflyers.compose.file.explorer.screen.viewer.media
 import android.content.Context
 import android.os.Handler
 import androidx.annotation.OptIn
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
@@ -126,6 +127,15 @@ object SoftwareMediaRenderersFactory {
             )
             if (defaultList.size <= 1) {
                 return defaultList.toMutableList()
+            }
+
+            // Samsung's c2.sec.flac.decoder mislabels its output when asked for float PCM, and the
+            // player plays it as loud noise. Google's FLAC decoder handles float output correctly.
+            if (mimeType == MimeTypes.AUDIO_FLAC) {
+                val (google, others) = defaultList.partition { info ->
+                    info.name.lowercase().let { it.startsWith("c2.android.") || it.startsWith("omx.google.") }
+                }
+                return (google + others).toMutableList()
             }
 
             return if (preferSoftware && !requiresSecureDecoder && !requiresTunnelingDecoder) {

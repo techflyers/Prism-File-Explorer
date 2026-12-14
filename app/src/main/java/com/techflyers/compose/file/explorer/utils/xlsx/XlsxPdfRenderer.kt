@@ -1,5 +1,7 @@
 package com.techflyers.compose.file.explorer.utils.xlsx
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
@@ -27,7 +29,7 @@ object XlsxPdfRenderer {
         }
         var pageNo = 1
         for (sheet in sheets) {
-            val layout = SheetLayout(sheet, extraRows = 0, extraCols = 0)
+            val layout = SheetLayout(sheet, extraRows = 0, extraCols = 0, painter = painter)
             val usedCols = (sheet.maxCol + 1).coerceIn(1, layout.nCols)
             val usedRows = (sheet.maxRow + 1).coerceIn(1, layout.nRows)
             // Pixels at 96 dpi → PDF points at 72.
@@ -74,5 +76,67 @@ object XlsxPdfRenderer {
             }
         }
         return doc
+    }
+
+    /**
+     * Renders the first page of the first non-empty visible sheet directly onto a [Bitmap]
+     * using the same [XlsxPainter] styling (fills, fonts, borders, merges) as the built-in viewer.
+     */
+    fun renderFirstPageBitmap(wb: XlsxWorkbook, targetWidth: Int = 480): Bitmap? {
+        val sheet = wb.sheets.firstOrNull { !it.hidden && it.maxRow >= 0 }
+            ?: wb.sheets.firstOrNull { it.maxRow >= 0 }
+            ?: return null
+
+        val painter = XlsxPainter(wb, PaintTheme(false, 0xFFFFFFFF.toInt(), 0xFF000000.toInt(), 0xFFD9D9D9.toInt()))
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 11f
+            color = 0xFF5E6068.toInt()
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        val layout = SheetLayout(sheet, extraRows = 0, extraCols = 0, painter = painter)
+        val usedCols = (sheet.maxCol + 1).coerceIn(1, layout.nCols)
+        val usedRows = (sheet.maxRow + 1).coerceIn(1, layout.nRows)
+
+        val base = 0.75f
+        val usedW = layout.colX[usedCols] * base
+        val availW = PageW - 2 * Margin
+        val scale = base * (availW / usedW.coerceAtLeast(1f)).coerceIn(MinScale, 1f)
+
+        var endCol = 0
+        while (endCol + 1 < usedCols && (layout.colX[endCol + 2] - layout.colX[0]) * scale <= availW) {
+            endCol++
+        }
+        val bandW = (layout.colX[endCol + 1] - layout.colX[0]) * scale
+
+        val outW = targetWidth.coerceAtLeast(120)
+        val outH = (outW * (PageH.toFloat() / PageW.toFloat())).toInt().coerceAtLeast(90)
+        val bitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(0xFFFFFFFF.toInt())
+
+        val bitmapScale = outW.toFloat() / PageW.toFloat()
+        canvas.save()
+        canvas.scale(bitmapScale, bitmapScale)
+        canvas.drawText(sheet.name, Margin, Margin + 10f, titlePaint)
+
+        var y = Margin + TitleH
+        var r = 0
+        while (r < usedRows) {
+            val h = layout.rowH(r) * scale
+            if (y + h > PageH - Margin && r > 0) break
+            if (h > 0f) {
+                canvas.save()
+                canvas.translate(Margin, y)
+                canvas.clipRect(0f, Margin + TitleH - y, bandW, PageH - Margin - y)
+                painter.drawRow(canvas, layout, r, scale, 0f, bandW, freeze = false) { m ->
+                    r == maxOf(m.r1, 0)
+                }
+                canvas.restore()
+            }
+            y += h
+            r++
+        }
+        canvas.restore()
+        return bitmap
     }
 }

@@ -30,7 +30,9 @@ data class CellData(
 class RowData(
     var heightPt: Float? = null,
     var hidden: Boolean = false,
-    var style: Int = -1
+    var style: Int = -1,
+    /** False when Excel auto-fits the row; then [heightPt] is only the height the writer guessed. */
+    var customHeight: Boolean = false
 ) {
     val cells = java.util.TreeMap<Int, CellData>()
 }

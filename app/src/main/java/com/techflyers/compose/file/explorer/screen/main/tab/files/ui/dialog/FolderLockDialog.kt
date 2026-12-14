@@ -1,28 +1,27 @@
 package com.techflyers.compose.file.explorer.screen.main.tab.files.ui.dialog
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.EnhancedEncryption
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -368,26 +367,46 @@ enum class FolderLockDialogMode { UNLOCK, CREATE, RESET_CONFIRM, REMOVE }
 
 @Composable
 private fun PatternPad(current: String, onDot: (Int) -> Unit) {
-    val dots = (0..8).toList()
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(3),
-        modifier = Modifier.size(180.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    val primary = MaterialTheme.colorScheme.primary
+    val idle = MaterialTheme.colorScheme.surfaceVariant
+    var finger by remember { mutableStateOf<Offset?>(null) }
+    val addDot by rememberUpdatedState(onDot)
+    // Swipe across dots (or tap them); the pattern is the same digit string as before, so old locks still match.
+    Canvas(
+        modifier = Modifier
+            .size(220.dp)
+            .pointerInput(Unit) {
+                val cell = size.width / 3f
+                fun dotAt(p: Offset): Int? {
+                    val c = (p.x / cell).toInt()
+                    val r = (p.y / cell).toInt()
+                    if (c !in 0..2 || r !in 0..2) return null
+                    val center = Offset((c + 0.5f) * cell, (r + 0.5f) * cell)
+                    return if ((p - center).getDistance() <= cell * 0.4f) r * 3 + c else null
+                }
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    finger = down.position
+                    dotAt(down.position)?.let(addDot)
+                    while (true) {
+                        val change = awaitPointerEvent().changes.firstOrNull() ?: break
+                        if (!change.pressed) break
+                        change.consume()
+                        finger = change.position
+                        dotAt(change.position)?.let(addDot)
+                    }
+                    finger = null
+                }
+            }
     ) {
-        itemsIndexed(dots) { index, _ ->
-            val selected = current.contains(index.toString())
-            Box(
-                modifier = Modifier
-                    .aspectRatio(1f)
-                    .clip(CircleShape)
-                    .background(
-                        if (selected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.surfaceVariant
-                    )
-                    .clickable { onDot(index) },
-                contentAlignment = Alignment.Center
-            ) {}
-        }
+        val cell = size.width / 3f
+        fun center(i: Int) = Offset((i % 3 + 0.5f) * cell, (i / 3 + 0.5f) * cell)
+        val seq = current.mapNotNull { it.digitToIntOrNull() }
+        val stroke = 6.dp.toPx()
+        seq.zipWithNext().forEach { (a, b) -> drawLine(primary, center(a), center(b), stroke, StrokeCap.Round) }
+        val tip = finger
+        if (tip != null && seq.isNotEmpty()) drawLine(primary.copy(alpha = 0.5f), center(seq.last()), tip, stroke, StrokeCap.Round)
+        for (i in 0..8) drawCircle(if (i in seq) primary else idle, radius = cell * 0.22f, center = center(i))
     }
 }

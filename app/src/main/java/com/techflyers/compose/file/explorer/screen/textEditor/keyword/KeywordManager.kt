@@ -1,13 +1,11 @@
 package com.techflyers.compose.file.explorer.screen.textEditor.keyword
 
 import android.content.Context
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import com.techflyers.compose.file.explorer.App.Companion.logger
+import com.techflyers.compose.file.explorer.common.appJson
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.InputStreamReader
 
 object KeywordManager {
     private const val KEYWORDS_ASSET_PATH = "textmate/keywords.json"
@@ -23,8 +21,7 @@ object KeywordManager {
                     ?: context.assets.open(KEYWORDS_ASSET_PATH)
 
                 stream.use { s ->
-                    val typeToken = object : TypeToken<Map<String, List<String>>>() {}.type
-                    keywords = Gson().fromJson(InputStreamReader(s), typeToken) ?: emptyMap()
+                    keywords = appJson.decodeFromString<Map<String, List<String>>>(s.bufferedReader().readText())
                 }
                 keywordRegistryInitialized.complete(Unit)
             } catch (e: Exception) {

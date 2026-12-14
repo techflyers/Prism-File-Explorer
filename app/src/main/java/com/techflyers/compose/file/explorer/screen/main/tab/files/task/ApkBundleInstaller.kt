@@ -170,6 +170,8 @@ object ApkBundleInstaller {
         totalSplitsCount = 0
         currentSplitIndex = 0
         activeSessionId = -1
+        activeBundlePath = null
+        activePackageName = null
     }
 
     internal fun onUserConfirmationRequired(sessionId: Int) {

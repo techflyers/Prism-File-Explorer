@@ -1,7 +1,9 @@
 package com.techflyers.compose.file.explorer.screen.textEditor.holder
 
 import com.techflyers.compose.file.explorer.common.emptyString
+import kotlinx.serialization.Serializable
 
+@Serializable
 data class SymbolHolder(
     var label: String,
     var onClick: String = label,

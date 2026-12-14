@@ -25,6 +25,15 @@ data class RemoteFileItem(
         }
 }
 
+interface RemoteRandomAccess : java.io.Closeable {
+    val size: Long
+    /**
+     * Reads up to [length] bytes starting at [position] into [buffer] starting at [offset].
+     * Returns the number of bytes read, or -1 at end-of-file.
+     */
+    fun readAt(position: Long, buffer: ByteArray, offset: Int, length: Int): Int
+}
+
 interface RemoteClient {
     fun connect()
     fun disconnect()
@@ -33,6 +42,8 @@ interface RemoteClient {
     fun delete(path: String, isDir: Boolean)
     fun downloadFile(remotePath: String, localPath: String, onProgress: (Double) -> Unit)
     fun uploadFile(localPath: String, remotePath: String, onProgress: (Double) -> Unit)
+
+    fun openRandomAccess(remotePath: String, knownSize: Long = -1L): RemoteRandomAccess? = null
 
     fun createFile(path: String)
 

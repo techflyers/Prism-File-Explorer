@@ -6,10 +6,6 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MaterialTheme.typography
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -22,10 +18,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.screen.preferences.constant.ThemePreference
-
-private val DarkColorScheme = darkColorScheme()
-
-private val LightColorScheme = lightColorScheme()
 
 @Composable
 fun FileExplorerTheme(
@@ -41,29 +33,13 @@ fun FileExplorerTheme(
         manager.theme == ThemePreference.DARK.ordinal
     }
 
-    fun getTheme(): ColorScheme {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            when (manager.theme) {
-                ThemePreference.LIGHT.ordinal -> dynamicLightColorScheme(context)
-                ThemePreference.DARK.ordinal -> dynamicDarkColorScheme(context)
-                else -> if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(
-                    context
-                )
-            }
-        } else {
-            when (manager.theme) {
-                ThemePreference.LIGHT.ordinal -> LightColorScheme
-                ThemePreference.DARK.ordinal -> DarkColorScheme
-                else -> if (darkTheme) DarkColorScheme else LightColorScheme
-            }
-        }
-    }
+    fun getTheme(): ColorScheme = appColorScheme(context, darkTheme)
 
     var colorScheme by remember {
         mutableStateOf(getTheme())
     }
 
-    LaunchedEffect(manager.theme) {
+    LaunchedEffect(manager.theme, manager.dynamicColor, darkTheme) {
         colorScheme = getTheme()
     }
 

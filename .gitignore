@@ -21,3 +21,5 @@ perf_sandbox
 # Keystores
 *.jks
 *.keystore
+# Local APK hand-off copies
+dist/

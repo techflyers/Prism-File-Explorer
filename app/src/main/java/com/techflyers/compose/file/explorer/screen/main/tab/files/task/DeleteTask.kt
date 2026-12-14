@@ -8,6 +8,7 @@ import com.techflyers.compose.file.explorer.common.toFormattedDate
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.ContentHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.RemoteFileHolder
+import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.UsbFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.ZipFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType.apkFileType
 import com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder
@@ -140,6 +141,7 @@ class DeleteTask(
             is ShizukuFileHolder -> handleShizukuFileDeletion()
             is ZipFileHolder -> handleZipFileDeletion()
             is RemoteFileHolder -> handleRemoteFileDeletion()
+            is UsbFileHolder -> handleUsbFileDeletion()
             else -> {
                 markAsFailed(globalClass.getString(R.string.unsupported_source_type))
                 return
@@ -527,6 +529,48 @@ class DeleteTask(
                 try {
                     val remote = itemToDelete.source as RemoteFileHolder
                     remote.client.deleteRecursive(remote.remotePath, remote.isFolder)
+                    itemToDelete.status = TaskContentStatus.SUCCESS
+                } catch (e: Exception) {
+                    logger.logError(e)
+                    markAsFailed(
+                        globalClass.resources.getString(
+                            R.string.task_summary_failed,
+                            e.message ?: emptyString
+                        )
+                    )
+                    return
+                }
+            }
+        }
+    }
+
+    private fun handleUsbFileDeletion() {
+        pendingContent.forEachIndexed { index, itemToDelete ->
+            if (aborted) {
+                markAsAborted()
+                return
+            }
+
+            if (itemToDelete.status == TaskContentStatus.PENDING) {
+                val progressPercent = (index.toFloat() / pendingContent.size).coerceIn(0f, 0.99f)
+                val pct = (progressPercent * 100).toInt()
+
+                progressMonitor.apply {
+                    contentName = itemToDelete.source.displayName
+                    remainingContent = pendingContent.size - (index + 1)
+                    progress = progressPercent
+                    processName = "${globalClass.getString(R.string.deleting)} ($pct%)"
+                }
+
+                try {
+                    val usb = itemToDelete.source as UsbFileHolder
+                    if (!usb.volume.deleteRecursive(usb.usbPath)) {
+                        throw Exception(
+                            if (usb.volume.isReadOnly) "USB volume is mounted read-only"
+                            else "Failed to delete '${usb.displayName}' from USB drive"
+                        )
+                    }
+                    usb.volume.sync()
                     itemToDelete.status = TaskContentStatus.SUCCESS
                 } catch (e: Exception) {
                     logger.logError(e)

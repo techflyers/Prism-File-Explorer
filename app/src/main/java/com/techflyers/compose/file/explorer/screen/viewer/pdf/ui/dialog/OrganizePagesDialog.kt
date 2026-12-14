@@ -4,6 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.Build
+import com.techflyers.compose.file.explorer.screen.viewer.document.core.PlatformPdf
+import com.techflyers.compose.file.explorer.screen.viewer.pdf.core.MuPdfEngine
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -103,11 +106,42 @@ fun OrganizePagesDialog(
 
     LaunchedEffect(currentFile) {
         withContext(Dispatchers.IO) {
-            runCatching {
-                val pfd = context.contentResolver.openFileDescriptor(Uri.fromFile(currentFile), "r")
-                pfd?.use { descriptor ->
-                    PdfRenderer(descriptor).use { renderer ->
-                        val count = renderer.pageCount
+            val renderedWithPlatform = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                runCatching {
+                    val pfd = context.contentResolver.openFileDescriptor(Uri.fromFile(currentFile), "r")
+                    pfd?.use { descriptor ->
+                        PdfRenderer(descriptor).use { renderer ->
+                            val count = renderer.pageCount
+                            val initialList = (0 until count).map { PageItem(originalIndex = it) }
+                            withContext(Dispatchers.Main) {
+                                pageList = initialList
+                                originalPageList = initialList
+                            }
+
+                            for (i in 0 until count) {
+                                renderer.openPage(i).use { page ->
+                                    val w = 120
+                                    val h = ((page.height.toFloat() / page.width.coerceAtLeast(1)) * w).toInt().coerceIn(120, 180)
+                                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                    bmp.eraseColor(android.graphics.Color.WHITE)
+                                    PlatformPdf.renderPageBitmap(page, bmp)
+                                    withContext(Dispatchers.Main) {
+                                        thumbnails[i] = bmp
+                                    }
+                                }
+                            }
+                        }
+                        true
+                    } ?: false
+                }.getOrDefault(false)
+            } else {
+                false
+            }
+
+            if (!renderedWithPlatform) {
+                runCatching {
+                    MuPdfEngine.useDocument(currentFile) { doc ->
+                        val count = doc.countPages()
                         val initialList = (0 until count).map { PageItem(originalIndex = it) }
                         withContext(Dispatchers.Main) {
                             pageList = initialList
@@ -115,15 +149,15 @@ fun OrganizePagesDialog(
                         }
 
                         for (i in 0 until count) {
-                            renderer.openPage(i).use { page ->
-                                val w = 120
-                                val h = ((page.height.toFloat() / page.width) * w).toInt().coerceIn(120, 180)
-                                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                                bmp.eraseColor(android.graphics.Color.WHITE)
-                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                withContext(Dispatchers.Main) {
-                                    thumbnails[i] = bmp
-                                }
+                            val bmp = MuPdfEngine.renderPageBitmap(
+                                doc = doc,
+                                pageIndex = i,
+                                targetWidth = 120,
+                                minHeight = 120,
+                                maxHeight = 180
+                            )
+                            withContext(Dispatchers.Main) {
+                                thumbnails[i] = bmp
                             }
                         }
                     }

@@ -33,6 +33,7 @@ import com.techflyers.compose.file.explorer.screen.viewer.html.HtmlViewerActivit
 import com.techflyers.compose.file.explorer.screen.viewer.image.ImageViewerActivity
 import com.techflyers.compose.file.explorer.screen.viewer.latex.LatexViewerActivity
 import com.techflyers.compose.file.explorer.screen.viewer.markdown.MarkdownViewerActivity
+import com.techflyers.compose.file.explorer.screen.viewer.model3d.ModelViewerActivity
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.PdfViewerActivity
 import com.techflyers.compose.file.explorer.screen.viewer.spreadsheet.SpreadsheetViewerActivity
 import com.techflyers.compose.file.explorer.screen.viewer.text.TextViewerActivity
@@ -206,6 +207,16 @@ class OpenWithDispatchActivity : BaseActivity() {
         // 1. PDF
         if (lowerExt == "pdf" || mimeType == "application/pdf") {
             startViewer(PdfViewerActivity::class.java, uri, mimeType, localFile)
+            return
+        }
+
+        // 1b. 3D Models (GLB, glTF, OBJ, STL, PLY, 3MF, OFF)
+        if (FileMimeType.model3dFileType.contains(lowerExt) ||
+            mimeType.startsWith("model/") ||
+            mimeType == "application/sla" ||
+            mimeType == "application/vnd.ms-pki.stl"
+        ) {
+            startViewer(ModelViewerActivity::class.java, uri, mimeType, localFile)
             return
         }
 
@@ -408,7 +419,7 @@ class OpenWithDispatchActivity : BaseActivity() {
                         startViewer(MarkdownViewerActivity::class.java, uri, detectedMime, ensuredFile)
                         return
                     }
-                    label in setOf("latex") || detectedMime.contains("tex") -> {
+                    label in setOf("latex") || detectedMime in FileMimeType.latexMimeTypes -> {
                         startViewer(LatexViewerActivity::class.java, uri, detectedMime, ensuredFile)
                         return
                     }
@@ -416,7 +427,7 @@ class OpenWithDispatchActivity : BaseActivity() {
                         startViewer(PdfViewerActivity::class.java, uri, detectedMime, ensuredFile)
                         return
                     }
-                    detectedMime.startsWith("image/") || label in setOf("png", "jpeg", "gif", "webp", "bmp", "tiff", "svg", "ico") -> {
+                    detectedMime.startsWith("image/") || label in setOf("png", "jpeg", "gif", "webp", "bmp", "tiff", "svg", "ico", "avif", "jxl", "heic", "heif") -> {
                         startViewer(ImageViewerActivity::class.java, uri, detectedMime, ensuredFile)
                         return
                     }
@@ -493,10 +504,10 @@ class OpenWithDispatchActivity : BaseActivity() {
             action = Intent.ACTION_VIEW
             setDataAndType(uri, mimeType)
             clipData = android.content.ClipData.newRawUri("", uri)
+            // No MULTIPLE_TASK: the same file reuses its open viewer window (#123).
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_NEW_DOCUMENT or
-                        Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
                         Intent.FLAG_GRANT_READ_URI_PERMISSION or
                         Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )

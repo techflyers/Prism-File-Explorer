@@ -109,7 +109,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -209,6 +212,8 @@ fun Toolbar(
         TopToolbarConfigUtils.parseButtonConfigs(prefs.topToolbarButtonsConfig)
     }
     val showSubtitle = prefs.showToolbarSubtitle
+    val isSelectionActive = isFilesTab &&
+            ((activeTab as FilesTab).selectedFiles.isNotEmpty() || activeTab.selectedFilesCount > 0)
 
     Row(
         modifier = Modifier
@@ -365,7 +370,7 @@ fun Toolbar(
                 }
 
                 TopToolbarButtonItem.SEARCH.id -> {
-                    if (itemConfig.isEnabled) {
+                    if (itemConfig.isEnabled && !isSelectionActive) {
                         if (isFilesTab) {
                             val filesTab = activeTab as FilesTab
                             val enableBottomToolbar = prefs.enableBottomToolbar && !isLandscape
@@ -397,7 +402,7 @@ fun Toolbar(
                 }
 
                 TopToolbarButtonItem.CREATE_NEW.id -> {
-                    if (itemConfig.isEnabled && isFilesTab) {
+                    if (itemConfig.isEnabled && isFilesTab && !isSelectionActive) {
                         val filesTab = activeTab as FilesTab
                         val enableBottomToolbar = prefs.enableBottomToolbar && !isLandscape
                         if (!enableBottomToolbar && !disableTabBar) {
@@ -416,7 +421,7 @@ fun Toolbar(
                 }
 
                 TopToolbarButtonItem.FILTER_RIBBON.id -> {
-                    if (itemConfig.isEnabled && isFilesTab) {
+                    if (itemConfig.isEnabled && isFilesTab && !isSelectionActive) {
                         val filesTab = activeTab as FilesTab
                         if (filesTab.activeFolder !is VirtualFileHolder) {
                             TooltipIconButton(
@@ -445,13 +450,13 @@ fun Toolbar(
                 }
 
                 TopToolbarButtonItem.SORT.id -> {
-                    if (itemConfig.isEnabled && isFilesTab) {
+                    if (itemConfig.isEnabled && isFilesTab && !isSelectionActive) {
                         QuickSortButton(activeTab as FilesTab, modifier = buttonModifier)
                     }
                 }
 
                 TopToolbarButtonItem.TASKS.id -> {
-                    if (itemConfig.isEnabled && isFilesTab) {
+                    if (itemConfig.isEnabled && isFilesTab && !isSelectionActive) {
                         val filesTab = activeTab as FilesTab
                         TooltipIconButton(
                             tooltip = stringResource(R.string.tasks),
@@ -467,7 +472,7 @@ fun Toolbar(
                 }
 
                 TopToolbarButtonItem.BOOKMARKS.id -> {
-                    if (itemConfig.isEnabled && isFilesTab) {
+                    if (itemConfig.isEnabled && isFilesTab && !isSelectionActive) {
                         val filesTab = activeTab as FilesTab
                         TooltipIconButton(
                             tooltip = stringResource(R.string.bookmarks),
@@ -483,7 +488,7 @@ fun Toolbar(
                 }
 
                 TopToolbarButtonItem.VIEW_TYPE.id -> {
-                    if (itemConfig.isEnabled && isFilesTab) {
+                    if (itemConfig.isEnabled && isFilesTab && !isSelectionActive) {
                         val filesTab = activeTab as FilesTab
                         TooltipIconButton(
                             tooltip = stringResource(R.string.view_type),
@@ -733,22 +738,17 @@ fun MoreOptionsButton(modifier: Modifier = Modifier) {
 
                         TopToolbarOverflowItem.SELECT_ALL.id -> {
                             if (activeTab is FilesTab) {
-                                val isAllSelected = activeTab.activeFolderContent.isNotEmpty() &&
-                                        activeTab.selectedFiles.size == activeTab.activeFolderContent.size
+                                val selectionVersion = activeTab.dragSelectionVersion
+                                val visibleSnapshot = activeTab.contentSnapshot
+                                val isAllSelected = remember(selectionVersion, activeTab.selectedFilesCount, visibleSnapshot) {
+                                    activeTab.areAllVisibleFilesSelected()
+                                }
                                 DropdownMenuItem(
                                     text = {
                                         Text(text = stringResource(if (isAllSelected) R.string.deselect_all else R.string.select_all))
                                     },
                                     onClick = {
-                                        if (isAllSelected) {
-                                            activeTab.unselectAllFiles()
-                                        } else {
-                                            activeTab.unselectAllFiles(false)
-                                            activeTab.activeFolderContent.forEach {
-                                                activeTab.selectedFiles[it.uniquePath] = it
-                                            }
-                                            activeTab.quickReloadFiles()
-                                        }
+                                        activeTab.selectAllFiles(invertIfAllSelected = true)
                                         showOptionsMenu = false
                                     },
                                     leadingIcon = {
@@ -1183,41 +1183,17 @@ fun QuickSortButton(tab: FilesTab, modifier: Modifier = Modifier) {
                         )
                     }
                 )
-
-                HorizontalDivider()
-
-                // Options...
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = stringResource(R.string.options_ellipsis),
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Medium
-                        )
-                    },
-                    onClick = {
-                        showMenu = false
-                        showOptionsDialog = true
-                    }
-                )
             }
         }
     } // end TooltipBox
-
-    if (showOptionsDialog) {
-        FileSortingMenuDialog(
-            show = true,
-            tab = tab,
-            onDismissRequest = {
-                showOptionsDialog = false
-            }
-        )
-    }
 }
 
 @Composable
 fun FilesTabSubtitleIndicator(filesTab: FilesTab) {
     val selectedCount = filesTab.selectedFilesCount.coerceAtLeast(filesTab.selectedFiles.size)
+    val isFiltered = filesTab.isFilterActive()
+    val displayFolders = if (isFiltered) filesTab.filteredFoldersCount else filesTab.foldersCount
+    val displayFiles = if (isFiltered) filesTab.filteredFilesCount else filesTab.filesCount
     if (selectedCount > 0) {
         val selectedFolders = filesTab.selectedFiles.values.count { it.isFolder }
         val selectedFilesCount = filesTab.selectedFiles.values.count { !it.isFolder }
@@ -1283,15 +1259,15 @@ fun FilesTabSubtitleIndicator(filesTab: FilesTab) {
                 )
             }
         }
-    } else if (filesTab.foldersCount == 0 && filesTab.filesCount == 0) {
+    } else if (displayFolders == 0 && displayFiles == 0) {
         Icon(
             imageVector = Icons.Rounded.Block,
             contentDescription = null,
             modifier = Modifier.size(10.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
         )
-    } else if (globalClass.preferencesManager.deepEmptyFolderCheck &&
-        filesTab.foldersCount > 0 && filesTab.filesCount == 0 &&
+    } else if (!isFiltered && globalClass.preferencesManager.deepEmptyFolderCheck &&
+        displayFolders > 0 && displayFiles == 0 &&
         filesTab.activeFolder is LocalFileHolder &&
         com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FolderHierarchyChecker.isFolderEmptyWithin((filesTab.activeFolder as LocalFileHolder).file)
     ) {
@@ -1317,7 +1293,7 @@ fun FilesTabSubtitleIndicator(filesTab: FilesTab) {
                     modifier = Modifier.size(9.dp)
                 )
                 Text(
-                    text = "${filesTab.foldersCount}",
+                    text = "$displayFolders",
                     fontSize = 11.sp,
                     lineHeight = 16.sp
                 )
@@ -1332,7 +1308,7 @@ fun FilesTabSubtitleIndicator(filesTab: FilesTab) {
                     modifier = Modifier.size(9.dp)
                 )
                 Text(
-                    text = "${filesTab.filesCount}",
+                    text = "$displayFiles",
                     fontSize = 11.sp,
                     lineHeight = 16.sp
                 )
@@ -1386,17 +1362,18 @@ fun InlineLandscapeTabBar(
     LaunchedEffect(tabs) {
         if (list.size == tabs.size) {
             tabs.forEachIndexed { idx, tab ->
-                if (list[idx] != tab.id) {
-                    list[idx] = tab.id
+                if (list[idx] != tab.slotId) {
+                    list[idx] = tab.slotId
                 }
             }
         } else {
             list.clear()
-            list.addAll(tabs.map { it.id })
+            list.addAll(tabs.map { it.slotId })
         }
     }
 
     val plusOnLeft = globalClass.preferencesManager.tabBarPlusButtonOnLeft
+    val viewConfig = LocalViewConfiguration.current
 
     Row(
         modifier = modifier.height(34.dp),
@@ -1421,12 +1398,12 @@ fun InlineLandscapeTabBar(
             state = tabLayoutState,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            itemsIndexed(list, key = { _, item -> item }) { index, id ->
-                tabs.find { it.id == id }?.let { tab ->
-                    ReorderableItem(reorderableLazyListState, key = tab.id) { isDragged ->
-                        if (isDragged && draggedItem != id) {
-                            draggedItem = id
-                        } else if (!isDragged && draggedItem == id) {
+            itemsIndexed(list, key = { _, slotId -> slotId }) { index, slotId ->
+                tabs.find { it.slotId == slotId }?.let { tab ->
+                    ReorderableItem(reorderableLazyListState, key = tab.slotId) { isDragged ->
+                        if (isDragged && draggedItem != slotId) {
+                            draggedItem = slotId
+                        } else if (!isDragged && draggedItem == slotId) {
                             draggedItem = -1
                         }
 
@@ -1472,11 +1449,14 @@ fun InlineLandscapeTabBar(
                             label = "landscapeTabAlpha"
                         )
 
-                        var showTabHeaderMenu by remember(tab.id) {
+                        var showTabHeaderMenu by remember(tab.slotId) {
                             mutableStateOf(false)
                         }
-                        var lastClickTime by remember(tab.id) {
+                        var lastClickTime by remember(tab.slotId) {
                             mutableLongStateOf(0L)
+                        }
+                        var dragMovedBeyondSlop by remember(tab.slotId) {
+                            mutableStateOf(false)
                         }
 
                         LaunchedEffect(isDragged, draggedItem, reorderableLazyListState.isAnyItemDragging) {
@@ -1525,15 +1505,35 @@ fun InlineLandscapeTabBar(
                                         }
                                     }
                                 )
+                                .pointerInput(tab.slotId) {
+                                    awaitPointerEventScope {
+                                        var downPos: androidx.compose.ui.geometry.Offset? = null
+                                        val slopThreshold = viewConfig.touchSlop * 2.5f
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            val first = event.changes.firstOrNull() ?: continue
+                                            if (first.pressed && downPos == null) {
+                                                downPos = first.position
+                                                dragMovedBeyondSlop = false
+                                            } else if (first.pressed && downPos != null) {
+                                                if ((first.position - downPos).getDistance() > slopThreshold) {
+                                                    dragMovedBeyondSlop = true
+                                                }
+                                            } else if (!first.pressed) {
+                                                downPos = null
+                                            }
+                                        }
+                                    }
+                                }
                                 .padding(horizontal = 12.dp)
                                 .longPressDraggableHandle(
                                     onDragStarted = {
                                         showTabHeaderMenu = false
                                     },
                                     onDragStopped = {
-                                        val didReorder = from > -1 && to > -1 && from != to
+                                        val didReorderOrMove = (from > -1 && to > -1 && from != to) || dragMovedBeyondSlop
                                         lastDragFinishedTime = android.os.SystemClock.uptimeMillis()
-                                        if (!didReorder) {
+                                        if (!didReorderOrMove) {
                                             if (!isSelected) {
                                                 mainActivityManager.selectTabAt(index, true)
                                             }
@@ -1541,6 +1541,7 @@ fun InlineLandscapeTabBar(
                                         } else {
                                             showTabHeaderMenu = false
                                         }
+                                        dragMovedBeyondSlop = false
                                     }
                                 )
                                 .then(

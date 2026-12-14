@@ -6,9 +6,11 @@ import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.rounded.FormatIndentIncrease
 import androidx.compose.material.icons.automirrored.rounded.WrapText
 import androidx.compose.material.icons.rounded.AirlineStops
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Numbers
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.RemoveRedEye
 import androidx.compose.material.icons.rounded.Search
@@ -50,12 +52,34 @@ fun OptionsMenu(expanded: Boolean, codeEditor: CodeEditor, onDismissRequest: () 
             androidx.compose.material3.DropdownMenuItem(
                 text = { Text(text = stringResource(R.string.format)) },
                 onClick = {
-                    codeEditor.formatCodeAsync()
-                    onDismissRequest()
+                    executePrettyPrintOrPrompt(
+                        codeEditor = codeEditor,
+                        isReadOnly = preferences.readOnly,
+                        onPromptUnlock = { textEditorManager.showPrettyPrintUnlockDialog = true },
+                        onDismissMenu = onDismissRequest
+                    )
                 },
                 leadingIcon = { Icon(Icons.AutoMirrored.Rounded.FormatAlignLeft, null) }
             )
         }
+
+        androidx.compose.material3.DropdownMenuItem(
+            text = { Text(text = stringResource(R.string.auto_detect_language)) },
+            onClick = {
+                textEditorManager.autoDetectLanguageForEditor(codeEditor)
+                onDismissRequest()
+            },
+            leadingIcon = { Icon(Icons.Rounded.AutoFixHigh, null) }
+        )
+
+        androidx.compose.material3.DropdownMenuItem(
+            text = { Text(text = stringResource(R.string.select_language)) },
+            onClick = {
+                textEditorManager.showLanguageSelectorDialog = true
+                onDismissRequest()
+            },
+            leadingIcon = { Icon(Icons.Rounded.Code, null) }
+        )
 
         androidx.compose.material3.DropdownMenuItem(
             text = { Text(text = stringResource(R.string.word_wrap)) },
@@ -91,6 +115,21 @@ fun OptionsMenu(expanded: Boolean, codeEditor: CodeEditor, onDismissRequest: () 
                         codeEditor.editable = !newValue
                         onDismissRequest()
                     }
+                })
+            }
+        )
+
+        androidx.compose.material3.DropdownMenuItem(
+            text = { Text(text = stringResource(R.string.always_open_read_only)) },
+            onClick = {
+                preferences.openReadOnlyByDefault = !preferences.openReadOnlyByDefault
+                onDismissRequest()
+            },
+            leadingIcon = { Icon(Icons.Rounded.Lock, null) },
+            trailingIcon = {
+                Checkbox(preferences.openReadOnlyByDefault, {
+                    preferences.openReadOnlyByDefault = it
+                    onDismissRequest()
                 })
             }
         )

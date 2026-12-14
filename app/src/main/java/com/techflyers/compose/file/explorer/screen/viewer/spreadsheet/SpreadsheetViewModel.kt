@@ -81,16 +81,23 @@ class SpreadsheetViewModel : ViewModel() {
             }
             val (wb, localUri) = withContext(Dispatchers.IO) {
                 val local = runCatching { mirrorToCache(context, uri, name) }.getOrDefault(uri)
-                val isLegacy = name.lowercase().let { it.endsWith(".xls") || it.endsWith(".csv") || it.endsWith(".tsv") }
+                val isOldXls = name.lowercase().endsWith(".xls")
+                val isLegacy = name.lowercase().let { it.endsWith(".csv") || it.endsWith(".tsv") }
                 val book = runCatching {
-                    if (isLegacy) fromLegacy(SpreadsheetParser.parse(context, local))
+                    if (isOldXls) {
+                        // Old binary .xls: LibreOffice turns it into .xlsx, which the full viewer reads.
+                        com.techflyers.compose.file.explorer.office.OfficeEngine.tryConvertToXlsx(context, local, name)
+                            ?.inputStream()?.use { XlsxReader.read(it) }
+                            // Read-only: saving patches the source file, which is still the binary .xls.
+                            ?.let { XlsxWorkbook(it.sheets, it.styles, it.sharedStrings, editable = false) }
+                    } else if (isLegacy) fromLegacy(SpreadsheetParser.parse(context, local))
                     else context.contentResolver.openInputStream(local)?.use { XlsxReader.read(it) }
                 }.getOrNull()
                 book to local
             }
             val visible = wb?.sheets?.any { !it.hidden } == true
             _state.value = if (wb == null || !visible) {
-                UiState(fileName = name, fileUri = localUri, sourceUri = uri, sourceFilePath = resolvedPath, isLoading = false, error = "Couldn't read this spreadsheet.")
+                UiState(fileName = name, fileUri = localUri, sourceUri = uri, sourceFilePath = resolvedPath, isLoading = false, error = if (name.lowercase().endsWith(".xls") && !com.techflyers.compose.file.explorer.office.OfficeEngine.isActive(context)) "Old .xls spreadsheets need the LibreOffice engine (Settings). Or use Open with to view it in another app." else "Couldn't read this spreadsheet.")
             } else {
                 UiState(fileName = name, fileUri = localUri, sourceUri = uri, sourceFilePath = resolvedPath, workbook = wb, isLoading = false)
             }

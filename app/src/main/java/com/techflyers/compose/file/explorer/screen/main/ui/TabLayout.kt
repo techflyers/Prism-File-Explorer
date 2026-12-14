@@ -45,9 +45,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -133,13 +137,13 @@ fun TabLayout(
     LaunchedEffect(tabs) {
         if (list.size == tabs.size) {
             tabs.forEachIndexed { idx, tab ->
-                if (list[idx] != tab.id) {
-                    list[idx] = tab.id
+                if (list[idx] != tab.slotId) {
+                    list[idx] = tab.slotId
                 }
             }
         } else {
             list.clear()
-            list.addAll(tabs.map { it.id })
+            list.addAll(tabs.map { it.slotId })
         }
     }
 
@@ -159,6 +163,7 @@ fun TabLayout(
                 Icon(imageVector = Icons.Rounded.Add, contentDescription = "Add Tab")
             }
         }
+        val viewConfig = LocalViewConfiguration.current
         LazyRow(
             modifier = Modifier
                 .weight(1f)
@@ -170,12 +175,12 @@ fun TabLayout(
             ),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            itemsIndexed(list, key = { _, item -> item }) { index, id ->
-                tabs.find { it.id == id }?.let { tab ->
-                    ReorderableItem(reorderableLazyListState, key = tab.id) { isDragged ->
-                        if (isDragged && draggedItem isNot id) {
-                            draggedItem = id
-                        } else if (!isDragged && draggedItem == id) {
+            itemsIndexed(list, key = { _, slotId -> slotId }) { index, slotId ->
+                tabs.find { it.slotId == slotId }?.let { tab ->
+                    ReorderableItem(reorderableLazyListState, key = tab.slotId) { isDragged ->
+                        if (isDragged && draggedItem isNot slotId) {
+                            draggedItem = slotId
+                        } else if (!isDragged && draggedItem == slotId) {
                             draggedItem = -1
                         }
 
@@ -218,11 +223,14 @@ fun TabLayout(
                             targetValue = if ((isSelected || isCopyHereDestination || isDragHovered) && draggedItem == -1) 1f else 0.5f
                         )
 
-                        var showTabHeaderMenu by remember(tab.id) {
+                        var showTabHeaderMenu by remember(tab.slotId) {
                             mutableStateOf(false)
                         }
-                        var lastClickTime by remember(tab.id) {
+                        var lastClickTime by remember(tab.slotId) {
                             mutableLongStateOf(0L)
+                        }
+                        var dragMovedBeyondSlop by remember(tab.slotId) {
+                            mutableStateOf(false)
                         }
 
                         LaunchedEffect(isDragged, draggedItem, reorderableLazyListState.isAnyItemDragging) {
@@ -271,15 +279,35 @@ fun TabLayout(
                                         }
                                     }
                                 )
+                                .pointerInput(tab.slotId) {
+                                    awaitPointerEventScope {
+                                        var downPos: androidx.compose.ui.geometry.Offset? = null
+                                        val slopThreshold = viewConfig.touchSlop * 2.5f
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            val first = event.changes.firstOrNull() ?: continue
+                                            if (first.pressed && downPos == null) {
+                                                downPos = first.position
+                                                dragMovedBeyondSlop = false
+                                            } else if (first.pressed && downPos != null) {
+                                                if ((first.position - downPos).getDistance() > slopThreshold) {
+                                                    dragMovedBeyondSlop = true
+                                                }
+                                            } else if (!first.pressed) {
+                                                downPos = null
+                                            }
+                                        }
+                                    }
+                                }
                                 .padding(horizontal = 16.dp)
                                 .longPressDraggableHandle(
                                     onDragStarted = {
                                         showTabHeaderMenu = false
                                     },
                                     onDragStopped = {
-                                        val didReorder = from > -1 && to > -1 && from != to
+                                        val didReorderOrMove = (from > -1 && to > -1 && from != to) || dragMovedBeyondSlop
                                         lastDragFinishedTime = android.os.SystemClock.uptimeMillis()
-                                        if (!didReorder) {
+                                        if (!didReorderOrMove) {
                                             if (!isSelected) {
                                                 mainActivityManager.selectTabAt(index, true)
                                             }
@@ -287,6 +315,7 @@ fun TabLayout(
                                         } else {
                                             showTabHeaderMenu = false
                                         }
+                                        dragMovedBeyondSlop = false
                                     }
                                 )
                                 .then(

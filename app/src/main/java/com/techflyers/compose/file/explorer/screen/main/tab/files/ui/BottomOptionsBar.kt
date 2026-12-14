@@ -162,23 +162,14 @@ fun BottomOptionsBar(tab: FilesTab, forceLandscapeOverride: Boolean = false) {
 
             if (isRecycleBin) {
                 Row(Modifier.fillMaxWidth()) {
+                    val isAllSelected = tab.dragSelectionVersion >= 0 && tab.areAllVisibleFilesSelected()
                     SelectionRibbonIconButton(
-                        tooltip = stringResource(R.string.select_all),
-                        onClick = {
-                            if (tab.selectedFiles.size == tab.activeFolderContent.size) {
-                                tab.unselectAllFiles()
-                            } else {
-                                tab.unselectAllFiles(false)
-                                tab.activeFolderContent.forEach {
-                                    tab.selectedFiles[it.uniquePath] = it
-                                }
-                                tab.quickReloadFiles()
-                            }
-                        }
+                        tooltip = stringResource(if (isAllSelected) R.string.deselect_all else R.string.select_all),
+                        onClick = { tab.selectAllFiles(invertIfAllSelected = true) }
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.SelectAll,
-                            contentDescription = stringResource(R.string.select_all)
+                            contentDescription = stringResource(if (isAllSelected) R.string.deselect_all else R.string.select_all)
                         )
                     }
                     SelectionRibbonIconButton(
@@ -232,23 +223,14 @@ fun BottomOptionsBar(tab: FilesTab, forceLandscapeOverride: Boolean = false) {
                 fun RowScope.RenderSelectionItem(actionId: String) {
                     when (actionId) {
                         BottomBarSelectionAction.SELECT_ALL.id -> {
+                            val isAllSelected = tab.dragSelectionVersion >= 0 && tab.areAllVisibleFilesSelected()
                             SelectionRibbonIconButton(
-                                tooltip = stringResource(R.string.select_all),
-                                onClick = {
-                                    if (tab.selectedFiles.size == tab.activeFolderContent.size) {
-                                        tab.unselectAllFiles()
-                                    } else {
-                                        tab.unselectAllFiles(false)
-                                        tab.activeFolderContent.forEach {
-                                            tab.selectedFiles[it.uniquePath] = it
-                                        }
-                                        tab.quickReloadFiles()
-                                    }
-                                }
+                                tooltip = stringResource(if (isAllSelected) R.string.deselect_all else R.string.select_all),
+                                onClick = { tab.selectAllFiles(invertIfAllSelected = true) }
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.SelectAll,
-                                    contentDescription = stringResource(R.string.select_all)
+                                    contentDescription = stringResource(if (isAllSelected) R.string.deselect_all else R.string.select_all)
                                 )
                             }
                         }
@@ -484,16 +466,12 @@ fun BottomOptionsBar(tab: FilesTab, forceLandscapeOverride: Boolean = false) {
             }
 
             if (state.showMoreOptionsButton && tab.selectedFiles.isNotEmpty()) {
-                BottomOptionsBarButton(Icons.Rounded.SelectAll, stringResource(R.string.select_all)) {
-                    if (tab.selectedFiles.size == tab.activeFolderContent.size) {
-                        tab.unselectAllFiles()
-                    } else {
-                        tab.unselectAllFiles(false)
-                        tab.activeFolderContent.forEach {
-                            tab.selectedFiles[it.uniquePath] = it
-                        }
-                        tab.quickReloadFiles()
-                    }
+                val isAllSelected = tab.dragSelectionVersion >= 0 && tab.areAllVisibleFilesSelected()
+                BottomOptionsBarButton(
+                    Icons.Rounded.SelectAll,
+                    stringResource(if (isAllSelected) R.string.deselect_all else R.string.select_all)
+                ) {
+                    tab.selectAllFiles(invertIfAllSelected = true)
                 }
 
                 BottomOptionsBarButton(Icons.Rounded.MoreVert, stringResource(R.string.options)) {

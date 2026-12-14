@@ -197,8 +197,8 @@ class VideoPlayerActivity : ViewerActivity() {
         val builder = PictureInPictureParams.Builder()
             .setActions(listOf(rewindAction, playPauseAction, forwardAction))
 
-        val width = activeInstance?.getPlayer()?.videoSize?.width ?: 0
-        val height = activeInstance?.getPlayer()?.videoSize?.height ?: 0
+        val width = activeInstance?.getActiveVideoWidth() ?: 0
+        val height = activeInstance?.getActiveVideoHeight() ?: 0
         if (width > 0 && height > 0) {
             val rational = Rational(width, height)
             val floatRatio = rational.toFloat()

@@ -52,6 +52,9 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.Content
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.RemoteFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.StorageDevice
+import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.UsbFileHolder
+import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.REMOTE_STORAGE
+import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.USB_OTG
 import com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider
 import com.techflyers.compose.file.explorer.screen.main.tab.files.service.remote.NetworkConnectionModel
 import com.techflyers.compose.file.explorer.screen.main.tab.files.service.remote.NetworkConnectionsService
@@ -59,6 +62,8 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.service.remote
 import com.techflyers.compose.file.explorer.screen.main.tab.files.service.remote.RemotePaths
 import com.techflyers.compose.file.explorer.screen.main.tab.files.ui.FileContentIcon
 import com.techflyers.compose.file.explorer.theme.FileExplorerTheme
+import com.techflyers.compose.file.explorer.usb.UsbOtgManager
+import com.techflyers.compose.file.explorer.usb.UsbPartitionVolume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -67,6 +72,7 @@ import java.io.File
 sealed class PickerLocation {
     data class Local(val dir: File) : PickerLocation()
     data class Remote(val connection: NetworkConnectionModel, val path: String) : PickerLocation()
+    data class Usb(val volume: UsbPartitionVolume, val path: String) : PickerLocation()
 }
 
 class FilePickerActivity : BaseActivity() {
@@ -138,32 +144,56 @@ class FilePickerActivity : BaseActivity() {
             remoteConnections = NetworkConnectionsService.getConnections(context)
         }
 
-        // Local or remote items
+        // Local, remote, or USB items
         var remoteItems by remember { mutableStateOf<List<RemoteFileHolder>>(emptyList()) }
+        var usbItems by remember { mutableStateOf<List<UsbFileHolder>>(emptyList()) }
 
-        // Fetch remote directory items when location changes
+        // Fetch remote or USB directory items when location changes
         LaunchedEffect(location) {
             selectedItems.clear()
-            if (location is PickerLocation.Remote) {
-                val loc = location as PickerLocation.Remote
-                isRemoteLoading = true
-                remoteLoadError = null
-                withContext(Dispatchers.IO) {
-                    try {
-                        val client = RemoteConnectionPool.clientFor(loc.connection)
-                        val list = client.listDirectory(loc.path).map {
-                            RemoteFileHolder(loc.connection, it.path, it)
-                        }.sortedWith(
-                            compareBy<RemoteFileHolder> { !it.isFolder }.thenBy { it.displayName.lowercase() }
-                        )
-                        remoteItems = list
-                    } catch (e: Exception) {
-                        remoteLoadError = e.message ?: context.getString(R.string.remote_connection_error)
-                        remoteItems = emptyList()
-                    } finally {
-                        isRemoteLoading = false
+            when (val loc = location) {
+                is PickerLocation.Remote -> {
+                    isRemoteLoading = true
+                    remoteLoadError = null
+                    withContext(Dispatchers.IO) {
+                        try {
+                            val client = RemoteConnectionPool.clientFor(loc.connection)
+                            val list = client.listDirectory(loc.path).map {
+                                RemoteFileHolder(loc.connection, it.path, it)
+                            }.sortedWith(
+                                compareBy<RemoteFileHolder> { !it.isFolder }.thenBy { it.displayName.lowercase() }
+                            )
+                            remoteItems = list
+                        } catch (e: Exception) {
+                            remoteLoadError = e.message ?: context.getString(R.string.remote_connection_error)
+                            remoteItems = emptyList()
+                        } finally {
+                            isRemoteLoading = false
+                        }
                     }
                 }
+                is PickerLocation.Usb -> {
+                    isRemoteLoading = true
+                    remoteLoadError = null
+                    withContext(Dispatchers.IO) {
+                        try {
+                            val list = UsbFileHolder(loc.volume, loc.path, cachedIsDir = true)
+                                .listContent()
+                                .filterIsInstance<UsbFileHolder>()
+                                .filter { showHidden || !it.isHidden() }
+                                .sortedWith(
+                                    compareBy<UsbFileHolder> { !it.isFolder }.thenBy { it.displayName.lowercase() }
+                                )
+                            usbItems = list
+                        } catch (e: Exception) {
+                            remoteLoadError = e.message ?: "Failed to read USB directory"
+                            usbItems = emptyList()
+                        } finally {
+                            isRemoteLoading = false
+                        }
+                    }
+                }
+                else -> {}
             }
         }
 
@@ -179,6 +209,7 @@ class FilePickerActivity : BaseActivity() {
                 }
             }
             is PickerLocation.Remote -> remoteItems
+            is PickerLocation.Usb -> usbItems
         }
 
         // Filtered contents based on search query
@@ -216,6 +247,14 @@ class FilePickerActivity : BaseActivity() {
                             location = PickerLocation.Local(Environment.getExternalStorageDirectory())
                         }
                     }
+                    is PickerLocation.Usb -> {
+                        if (loc.path != "/") {
+                            val parent = loc.path.substringBeforeLast('/', "").ifEmpty { "/" }
+                            location = PickerLocation.Usb(loc.volume, parent)
+                        } else {
+                            location = PickerLocation.Local(Environment.getExternalStorageDirectory())
+                        }
+                    }
                 }
             }
         }
@@ -241,6 +280,7 @@ class FilePickerActivity : BaseActivity() {
                                     text = when (val loc = location) {
                                         is PickerLocation.Local -> loc.dir.name.ifEmpty { loc.dir.absolutePath }
                                         is PickerLocation.Remote -> "${loc.connection.name}: ${loc.path}"
+                                        is PickerLocation.Usb -> "${loc.volume.displayTitle}: ${loc.path}"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -264,6 +304,14 @@ class FilePickerActivity : BaseActivity() {
                                         val parent = RemotePaths.parent(loc.path)
                                         if (parent != null) {
                                             location = PickerLocation.Remote(loc.connection, parent)
+                                        } else {
+                                            location = PickerLocation.Local(Environment.getExternalStorageDirectory())
+                                        }
+                                    }
+                                    is PickerLocation.Usb -> {
+                                        if (loc.path != "/") {
+                                            val parent = loc.path.substringBeforeLast('/', "").ifEmpty { "/" }
+                                            location = PickerLocation.Usb(loc.volume, parent)
                                         } else {
                                             location = PickerLocation.Local(Environment.getExternalStorageDirectory())
                                         }
@@ -331,18 +379,42 @@ class FilePickerActivity : BaseActivity() {
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 4.dp)
                     ) {
-                        items(storageDevices) { device ->
-                            val rootPath = File(device.contentHolder.uniquePath)
-                            val isSelected = location is PickerLocation.Local &&
-                                    (location as PickerLocation.Local).dir.absolutePath.startsWith(rootPath.absolutePath)
+                        items(storageDevices.filter { it.type != REMOTE_STORAGE }) { device ->
+                            val holder = device.contentHolder
+                            val isSelected = when {
+                                location is PickerLocation.Usb && holder is UsbFileHolder ->
+                                    (location as PickerLocation.Usb).volume.volumeId == holder.volume.volumeId
+                                location is PickerLocation.Local && holder is LocalFileHolder ->
+                                    (location as PickerLocation.Local).dir.absolutePath.startsWith(holder.file.absolutePath)
+                                else -> false
+                            }
                             FilterChip(
                                 selected = isSelected,
-                                onClick = { location = PickerLocation.Local(rootPath) },
+                                onClick = {
+                                    val pendingKey = device.pendingUsbDeviceKey
+                                    if (pendingKey != null) {
+                                        val pending = UsbOtgManager.getPendingDevices().firstOrNull { it.deviceKey == pendingKey }
+                                        if (pending != null) {
+                                            UsbOtgManager.requestPermissionAndMount(context, pending.device) { vol ->
+                                                lifecycleScope.launch {
+                                                    storageDevices = StorageProvider.getStorageDevices(context)
+                                                    location = PickerLocation.Usb(vol, "/")
+                                                }
+                                            }
+                                        }
+                                    } else when (holder) {
+                                        is UsbFileHolder -> location = PickerLocation.Usb(holder.volume, "/")
+                                        is LocalFileHolder -> location = PickerLocation.Local(holder.file)
+                                    }
+                                },
                                 label = { Text(device.title) },
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = if (device.title.contains("SD", ignoreCase = true))
-                                            Icons.Rounded.SdCard else Icons.Rounded.Storage,
+                                        imageVector = when {
+                                            device.type == USB_OTG -> Icons.Rounded.Usb
+                                            device.title.contains("SD", ignoreCase = true) -> Icons.Rounded.SdCard
+                                            else -> Icons.Rounded.Storage
+                                        },
                                         contentDescription = null,
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -450,6 +522,47 @@ class FilePickerActivity : BaseActivity() {
                                         }
                                     }
                                 }
+                                is PickerLocation.Usb -> {
+                                    val parts = loc.path.trim('/').split('/').filter { it.isNotEmpty() }
+                                    item {
+                                        Text(
+                                            text = loc.volume.displayTitle,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (loc.path == "/") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontWeight = if (loc.path == "/") FontWeight.Bold else FontWeight.Normal,
+                                            modifier = Modifier.clickable { location = PickerLocation.Usb(loc.volume, "/") }
+                                        )
+                                        if (parts.isNotEmpty()) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                    var accumulated = ""
+                                    items(parts) { part ->
+                                        accumulated += "/$part"
+                                        val thisPath = accumulated
+                                        val isCurrent = thisPath == loc.path
+                                        Text(
+                                            text = part,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                            modifier = Modifier.clickable { location = PickerLocation.Usb(loc.volume, thisPath) }
+                                        )
+                                        if (!isCurrent) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -513,6 +626,7 @@ class FilePickerActivity : BaseActivity() {
                                     when (val loc = location) {
                                         is PickerLocation.Local -> confirmSelection(listOf(LocalFileHolder(loc.dir)))
                                         is PickerLocation.Remote -> confirmSelection(listOf(RemoteFileHolder(loc.connection, loc.path, isConnectionRoot = loc.path == "/")))
+                                        is PickerLocation.Usb -> showMsg("Selecting a USB folder is not supported; choose a file instead")
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(
@@ -626,6 +740,7 @@ class FilePickerActivity : BaseActivity() {
                                         when (item) {
                                             is LocalFileHolder -> location = PickerLocation.Local(item.file)
                                             is RemoteFileHolder -> location = PickerLocation.Remote(item.connection, item.remotePath)
+                                            is UsbFileHolder -> location = PickerLocation.Usb(item.volume, item.usbPath)
                                         }
                                     } else if (matchesFilter) {
                                         if (allowMultiple) {
@@ -748,6 +863,25 @@ class FilePickerActivity : BaseActivity() {
                                                         com.techflyers.compose.file.explorer.common.FileOperationError.formatMessage(
                                                             getString(R.string.failed_to_create_folder),
                                                             e.message
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    is PickerLocation.Usb -> {
+                                        lifecycleScope.launch(Dispatchers.IO) {
+                                            val newPath = if (loc.path == "/") "/$folderNameToCreate" else "${loc.path}/$folderNameToCreate"
+                                            val ok = loc.volume.mkdir(newPath)
+                                            if (ok) loc.volume.sync()
+                                            withContext(Dispatchers.Main) {
+                                                if (ok) {
+                                                    location = PickerLocation.Usb(loc.volume, newPath)
+                                                } else {
+                                                    showMsg(
+                                                        com.techflyers.compose.file.explorer.common.FileOperationError.formatMessage(
+                                                            getString(R.string.failed_to_create_folder),
+                                                            if (loc.volume.isReadOnly) "USB volume is mounted read-only" else null
                                                         )
                                                     )
                                                 }
@@ -904,6 +1038,14 @@ class FilePickerActivity : BaseActivity() {
                             try {
                                 item.client.downloadFile(item.remotePath, targetFile.absolutePath) {}
                                 if (targetFile.exists()) downloadedFiles.add(targetFile)
+                            } catch (_: Exception) {}
+                        }
+                    }
+                    is UsbFileHolder -> {
+                        withContext(Dispatchers.IO) {
+                            try {
+                                val local = item.copyToCache()
+                                if (local.file.exists()) downloadedFiles.add(local.file)
                             } catch (_: Exception) {}
                         }
                     }

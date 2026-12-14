@@ -61,7 +61,7 @@ import com.techflyers.compose.file.explorer.common.ConvertioApiKeyDialog
 import com.techflyers.compose.file.explorer.common.ConvertioProgressDialog
 import com.techflyers.compose.file.explorer.common.ConvertioService
 import com.techflyers.compose.file.explorer.common.NativeBinaryExecutor
-import com.techflyers.compose.file.explorer.common.TectonicCacheManager
+import com.techflyers.compose.file.explorer.common.TectonicRelay
 import com.techflyers.compose.file.explorer.common.name
 import com.techflyers.compose.file.explorer.common.ui.SafeSurface
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
@@ -69,7 +69,11 @@ import com.techflyers.compose.file.explorer.screen.viewer.ViewerActivity
 import com.techflyers.compose.file.explorer.screen.viewer.ViewerInstance
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.PdfViewerActivity
 import com.techflyers.compose.file.explorer.theme.FileExplorerTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -243,17 +247,24 @@ private fun LatexViewerScreen(
     val targetTexName = "$baseName.tex"
     val targetPdfName = "$baseName.pdf"
 
-    // Compile function
+    // Compile function; a new compile (open, resume, retry) cancels the one still running
+    var compileJob by remember { mutableStateOf<Job?>(null) }
     fun compile() {
-        scope.launch {
+        val previous = compileJob
+        compileJob = scope.launch {
+            // Wait for the old run to stop, so its Tectonic process and relay port are released
+            previous?.cancelAndJoin()
+            val compileContext = coroutineContext
             viewState = LatexViewState.COMPILING
-            statusMessage = "Extracting Tectonic cache…"
+            statusMessage = "Compiling LaTeX…"
             errorLog = ""
 
             try {
-                // Extract tectonic cache
-                TectonicCacheManager.ensureExtracted(context)
-                statusMessage = "Compiling LaTeX…"
+                // Drop work folders from earlier compiles; the PDF being shown lives in the newest one
+                withContext(Dispatchers.IO) {
+                    context.cacheDir.listFiles { f -> f.isDirectory && f.name.startsWith("latex_work_") }
+                        ?.forEach { it.deleteRecursively() }
+                }
 
                 // Create work directory
                 val workDir = File(context.cacheDir, "latex_work_${System.currentTimeMillis()}")
@@ -277,13 +288,36 @@ private fun LatexViewerScreen(
                     }
                 }
 
-                // Run tectonic
-                val result = NativeBinaryExecutor.run(
-                    context = context,
-                    binaryName = "libtectonic.so",
-                    arguments = listOf("--only-cached", "--outdir", workDir.absolutePath, localTexFile.absolutePath),
-                    workingDir = workDir.absolutePath
-                )
+                // Run tectonic; it downloads missing TeX files through the relay and caches them
+                val result = withContext(Dispatchers.IO) {
+                    TectonicRelay.start().also { TectonicRelay.seedCacheEntry(context.filesDir, it.bundleUrl) }
+                }.use { relay ->
+                    val arguments = buildList {
+                        add("--bundle"); add(relay.bundleUrl)
+                        // Let \input, images and .bib files next to the document be found
+                        realFile.takeIf { it.exists() }?.parentFile?.let { add("-Z"); add("search-path=${it.absolutePath}") }
+                        add("--outdir"); add(workDir.absolutePath)
+                        add(localTexFile.absolutePath)
+                    }
+                    var downloads = 0
+                    NativeBinaryExecutor.run(
+                        context = context,
+                        binaryName = "libtectonic.so",
+                        arguments = arguments,
+                        workingDir = workDir.absolutePath,
+                        isAborted = { !compileContext.isActive },
+                        onOutputLine = { line ->
+                            when {
+                                line.startsWith("note: downloading ") -> {
+                                    downloads++
+                                    statusMessage = "Downloading LaTeX packages (first use)…\n" +
+                                        "$downloads files · ${line.removePrefix("note: downloading ")}"
+                                }
+                                line.startsWith("note: Running xdvipdfmx") -> statusMessage = "Writing PDF…"
+                            }
+                        }
+                    )
+                }
 
                 if (result.success) {
                     // Find generated PDF with targetPdfName
@@ -309,29 +343,20 @@ private fun LatexViewerScreen(
                         }
                     }
                 } else {
-                    errorLog = result.output
+                    val offline = result.output.contains("check your network connection") ||
+                        result.output.contains("couldn't get it from the internet")
+                    errorLog = if (offline) {
+                        "LaTeX downloads the packages a document needs the first time they are used. " +
+                            "Connect to the internet and retry.\n\n${result.output}"
+                    } else result.output
                     viewState = LatexViewState.ERROR
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 errorLog = "Error: ${e.message}"
                 viewState = LatexViewState.ERROR
             }
-        }
-    }
-
-    // Load source
-    LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
-            try {
-                val file = File(filePath)
-                if (file.exists()) {
-                    sourceContent = file.readText()
-                } else {
-                    context.contentResolver.openInputStream(instance.uri)?.use { stream ->
-                        sourceContent = stream.bufferedReader().readText()
-                    }
-                }
-            } catch (_: Exception) {}
         }
     }
 
@@ -340,23 +365,36 @@ private fun LatexViewerScreen(
         compile()
     }
 
-    // Load / reload content on resume (e.g. after editing in TextEditorActivity)
+    // Load the source on the first resume; reload after editing in TextEditorActivity
+    var sourceLoaded by remember { mutableStateOf(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         scope.launch(Dispatchers.IO) {
             try {
                 val file = File(filePath)
                 val tempFile = File(context.cacheDir, targetTexName)
-                val targetFile = if (file.exists()) file else if (tempFile.exists()) tempFile else null
+                if (!sourceLoaded) {
+                    // A cache copy left from an earlier document of the same name is not this source
+                    if (!file.exists()) tempFile.delete()
+                    val text = if (file.exists()) file.readText()
+                    else context.contentResolver.openInputStream(instance.uri)?.use { it.bufferedReader().readText() }
+                    withContext(Dispatchers.Main) {
+                        if (text != null) sourceContent = text
+                        sourceLoaded = true
+                    }
+                    return@launch
+                }
+                // Without a real path the editor works on tempFile, which must be written back
+                val editedCopy = !file.exists() && tempFile.exists()
                 val newText = when {
-                    targetFile != null && targetFile.exists() -> targetFile.readText()
+                    file.exists() -> file.readText()
+                    editedCopy -> tempFile.readText()
                     else -> context.contentResolver.openInputStream(instance.uri)?.use { stream ->
                         stream.bufferedReader().readText()
                     }
                 }
                 if (newText != null && newText != sourceContent) {
                     withContext(Dispatchers.Main) { sourceContent = newText }
-                    // Sync back to instance.uri if it's a content URI
-                    if (instance.uri.scheme == "content") {
+                    if (editedCopy && instance.uri.scheme == "content") {
                         try {
                             context.contentResolver.openOutputStream(instance.uri, "wt")?.use { out ->
                                 out.write(newText.toByteArray())
@@ -429,13 +467,13 @@ private fun LatexViewerScreen(
                             if (pdfFile.exists()) {
                                 val pdfUri = FileProvider.getUriForFile(
                                     context,
-                                    "com.techflyers.compose.file.explorer.provider",
+                                    "${context.packageName}.provider",
                                     pdfFile
                                 )
                                 val intent = Intent(context, PdfViewerActivity::class.java).apply {
                                     data = pdfUri
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
                                 }
                                 context.startActivity(intent)
                             }
@@ -539,7 +577,12 @@ private fun LatexViewerScreen(
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(48.dp))
                             Spacer(Modifier.height(16.dp))
-                            Text(statusMessage, style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                statusMessage,
+                                style = MaterialTheme.typography.bodyLarge,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 24.dp)
+                            )
                         }
                     }
 
@@ -599,13 +642,13 @@ private fun LatexViewerScreen(
                         LaunchedEffect(path) {
                             val pdfUri = FileProvider.getUriForFile(
                                 context,
-                                "com.techflyers.compose.file.explorer.provider",
+                                "${context.packageName}.provider",
                                 File(path)
                             )
                             val intent = Intent(context, PdfViewerActivity::class.java).apply {
                                 data = pdfUri
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
                             }
                             context.startActivity(intent)
                             // Reset to source after launching so user can see the source

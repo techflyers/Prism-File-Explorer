@@ -18,8 +18,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import com.techflyers.compose.file.explorer.coil.remote.RemoteFileFetcher
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
+import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.RemoteFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.service.remote.*
 import com.techflyers.compose.file.explorer.screen.main.tab.nfile_tools.RemoteExplorerTab
 import kotlinx.coroutines.Dispatchers
@@ -56,29 +63,25 @@ fun RemoteExplorerScreen(tab: RemoteExplorerTab) {
     LaunchedEffect(currentPath, reloadTrigger) {
         isLoading = true
         errorMessage = null
-        scope.launch {
-            try {
-                if (!isConnected) {
-                    withContext(Dispatchers.IO) {
-                        client.connect()
-                    }
-                    isConnected = true
+        try {
+            if (!isConnected) {
+                withContext(Dispatchers.IO) {
+                    client.connect()
                 }
-                val items = withContext(Dispatchers.IO) {
-                    client.listDirectory(currentPath)
-                }
-                withContext(Dispatchers.Main) {
-                    fileItems = items
-                    isLoading = false
-                    errorMessage = null
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-                withContext(Dispatchers.Main) {
-                    isLoading = false
-                    errorMessage = e.message ?: "Failed to load directory"
-                }
+                isConnected = true
             }
+            val items = withContext(Dispatchers.IO) {
+                client.listDirectory(currentPath)
+            }
+            fileItems = items
+            isLoading = false
+            errorMessage = null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e.printStackTrace()
+            isLoading = false
+            errorMessage = e.message ?: "Failed to load directory"
         }
     }
 
@@ -116,7 +119,7 @@ fun RemoteExplorerScreen(tab: RemoteExplorerTab) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val parent = RemotePaths.parent(currentPath)
-                val canGoBack = parent != null && currentPath != conn.rootPath && currentPath != "/"
+                val canGoBack = parent != null && !RemotePaths.isRootOf(currentPath, conn.rootPath) && currentPath != "/"
                 if (canGoBack) {
                     IconButton(onClick = {
                         currentPath = parent ?: "/"
@@ -240,7 +243,8 @@ fun RemoteExplorerScreen(tab: RemoteExplorerTab) {
                                         progressText = "Downloading file..."
                                         scope.launch {
                                             try {
-                                                val localCacheFile = File(context.cacheDir, "remote_${item.name}")
+                                                val safeName = File(item.name).name.ifBlank { "file" }
+                                                val localCacheFile = File(context.cacheDir, "remote_$safeName")
                                                 withContext(Dispatchers.IO) {
                                                     client.downloadFile(item.path, localCacheFile.absolutePath) {}
                                                 }
@@ -262,12 +266,31 @@ fun RemoteExplorerScreen(tab: RemoteExplorerTab) {
                                 .padding(vertical = 12.dp, horizontal = 16.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = if (item.isDirectory) Icons.Rounded.Folder else Icons.Rounded.InsertDriveFile,
-                                contentDescription = null,
-                                tint = if (item.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                modifier = Modifier.size(36.dp)
-                            )
+                            val remoteHolder = remember(conn, item.path, item.size, item.modified) {
+                                RemoteFileHolder(connection = conn, remotePath = item.path, item = item)
+                            }
+                            var useCoil by remember(remoteHolder.uniquePath, remoteHolder.size, conn.effectiveShowThumbnails) {
+                                mutableStateOf(!item.isDirectory && RemoteFileFetcher.supports(remoteHolder))
+                            }
+                            if (useCoil) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(context).data(remoteHolder).build(),
+                                    contentDescription = null,
+                                    filterQuality = FilterQuality.Low,
+                                    contentScale = ContentScale.Crop,
+                                    onError = { useCoil = false },
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (item.isDirectory) Icons.Rounded.Folder else Icons.Rounded.InsertDriveFile,
+                                    contentDescription = null,
+                                    tint = if (item.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                            }
                             Spacer(modifier = Modifier.width(16.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(

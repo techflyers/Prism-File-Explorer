@@ -8,11 +8,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.App.Companion.logger
 import com.techflyers.compose.file.explorer.R
+import com.techflyers.compose.file.explorer.common.appJson
 import com.techflyers.compose.file.explorer.common.emptyString
 import com.techflyers.compose.file.explorer.common.fromJson
 import com.techflyers.compose.file.explorer.common.isNot
@@ -30,8 +29,12 @@ import com.techflyers.compose.file.explorer.screen.main.tab.Tab
 import com.techflyers.compose.file.explorer.screen.main.tab.apps.AppsTab
 import com.techflyers.compose.file.explorer.screen.main.tab.files.FilesTab
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
+import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.StorageDevice
+import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.UsbFileHolder
+import com.techflyers.compose.file.explorer.screen.main.tab.files.provider.ComparisonSessionManager
 import com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider
 import com.techflyers.compose.file.explorer.screen.main.tab.home.HomeTab
+import com.techflyers.compose.file.explorer.usb.UsbOtgManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,7 +42,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
-import java.io.InputStreamReader
 import java.net.ConnectException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -67,6 +69,41 @@ class MainActivityManager {
     fun refreshStorageDevices() {
         managerScope.launch {
             updateStorageDevices()
+        }
+    }
+
+    fun openStorageDevice(
+        context: Context,
+        device: StorageDevice,
+        onOpened: () -> Unit = {}
+    ) {
+        val pendingKey = device.pendingUsbDeviceKey
+        if (pendingKey != null) {
+            val pending = UsbOtgManager.getPendingDevices().firstOrNull { it.deviceKey == pendingKey }
+            if (pending != null) {
+                UsbOtgManager.requestPermissionAndMount(context, pending.device) { volume ->
+                    managerScope.launch(Dispatchers.Main) {
+                        replaceCurrentTabWith(
+                            FilesTab(UsbFileHolder.rootHolder(volume)),
+                            keepCurrentTabAsParent = true
+                        )
+                        onOpened()
+                    }
+                }
+            } else {
+                showMsg(device.subtitle ?: "USB drive unavailable")
+            }
+            return
+        }
+        replaceCurrentTabWith(FilesTab(device.contentHolder), keepCurrentTabAsParent = true)
+        onOpened()
+    }
+
+    fun ejectUsbStorageDevice(volumeId: String) {
+        managerScope.launch {
+            if (UsbOtgManager.ejectVolume(volumeId)) {
+                showMsg("USB drive safely ejected")
+            }
         }
     }
 
@@ -233,22 +270,33 @@ class MainActivityManager {
                 }
             },
             onReopen = {
+                val liveHolders = selectionPaths.mapNotNull { path ->
+                    File(path).takeIf { it.exists() }?.let { LocalFileHolder(it) }
+                }
+                val hasLiveSession = liveHolders.size >= 2 &&
+                    ComparisonSessionManager.getExisting(liveHolders) != null
+                val openInTab: (FilesTab) -> Unit = { filesTab ->
+                    if (hasLiveSession) {
+                        filesTab.propertiesSelectionOverride = liveHolders
+                        filesTab.toggleFilePropertiesDialog(true)
+                    } else {
+                        filesTab.showSavedComparisonDialog = true
+                    }
+                }
                 val currentActive = getActiveTab()
                 if (currentActive is FilesTab) {
-                    currentActive.showSavedComparisonDialog = true
+                    openInTab(currentActive)
                 } else {
                     val existingFilesTabIndex = _state.value.tabs.indexOfFirst { it is FilesTab }
                     if (existingFilesTabIndex >= 0) {
                         selectTabAt(existingFilesTabIndex, true)
-                        (_state.value.tabs[existingFilesTabIndex] as? FilesTab)?.showSavedComparisonDialog = true
+                        (_state.value.tabs[existingFilesTabIndex] as? FilesTab)?.let(openInTab)
                     } else {
                         val firstFolder = selectionPaths.firstOrNull()?.let { File(it) }?.let {
                             if (it.isDirectory) it else it.parentFile
                         } ?: File("/storage/emulated/0")
                         addTabAndSelect(
-                            FilesTab(LocalFileHolder(firstFolder)).apply {
-                                showSavedComparisonDialog = true
-                            }
+                            FilesTab(LocalFileHolder(firstFolder)).also(openInTab)
                         )
                     }
                 }
@@ -402,6 +450,7 @@ class MainActivityManager {
         val currentSelectedIndex = _state.value.selectedTabIndex
 
         recordClosedTab(tabToRemove, index)
+        tabMruOrder.removeAll { it == tabToRemove.id }
 
         // Call callbacks on the tab to be removed BEFORE state update
         if (currentSelectedIndex == index) {
@@ -409,29 +458,54 @@ class MainActivityManager {
         }
         tabToRemove.onTabRemoved()
 
+        val closeTargetMode = globalClass.preferencesManager.tabCloseTarget
+        if (index == currentSelectedIndex && closeTargetMode == 2) {
+            val remaining = _state.value.tabs.filterIndexed { i, _ -> i != index }
+            val existingHomeIndex = remaining.indexOfFirst { it is HomeTab }
+            if (existingHomeIndex != -1) {
+                val targetHome = remaining[existingHomeIndex]
+                recordMru(targetHome.id)
+                _state.update { it.copy(tabs = remaining, selectedTabIndex = existingHomeIndex) }
+                if (targetHome.isCreated) targetHome.onTabResumed() else targetHome.onTabStarted()
+            } else {
+                val homeTab = lastHomeTab?.takeIf { h -> remaining.none { it.id == h.id } } ?: HomeTab()
+                homeTab.slotId = tabToRemove.slotId
+                val updated = _state.value.tabs.mapIndexed { i, t -> if (i == index) homeTab else t }
+                recordMru(homeTab.id)
+                _state.update { it.copy(tabs = updated, selectedTabIndex = index) }
+                if (homeTab.isCreated) homeTab.onTabResumed() else homeTab.onTabStarted()
+            }
+            return
+        }
+
+        val remainingTabs = _state.value.tabs.filterIndexed { i, _ -> i != index }
+
         // Calculate new selected tab index
         val newSelectedTabIndex = if (index < currentSelectedIndex) {
             currentSelectedIndex - 1
         } else if (index > currentSelectedIndex) {
             currentSelectedIndex
+        } else if (closeTargetMode == 1) {
+            val mruIdx = tabMruOrder.asReversed().firstNotNullOfOrNull { id ->
+                remainingTabs.indexOfFirst { it.id == id }.takeIf { it >= 0 }
+            }
+            mruIdx ?: max(0, index - 1)
         } else {
-            // Removing the selected tab itself - choose the previous tab if available, otherwise the next one
             max(0, index - 1)
         }
 
         // Update the state
         _state.update {
             it.copy(
-                tabs = _state.value.tabs.filterIndexed { i, _ ->
-                    i isNot index
-                },
-                selectedTabIndex = newSelectedTabIndex
+                tabs = remainingTabs,
+                selectedTabIndex = newSelectedTabIndex.coerceIn(0, remainingTabs.lastIndex)
             )
         }
 
         // Call callbacks on the new selected tab AFTER state update (if it's different from before)
         if (index == currentSelectedIndex) {
-            val newSelectedTab = _state.value.tabs[newSelectedTabIndex]
+            val newSelectedTab = _state.value.tabs[newSelectedTabIndex.coerceIn(0, remainingTabs.lastIndex)]
+            recordMru(newSelectedTab.id)
             if (newSelectedTab.isCreated) {
                 newSelectedTab.onTabResumed()
             } else {
@@ -466,10 +540,21 @@ class MainActivityManager {
         }
 
         // Start the new tab AFTER state update
+        recordMru(tab.id)
         if (tab.isCreated) {
             tab.onTabResumed()
         } else {
             tab.onTabStarted()
+        }
+    }
+
+    private val tabMruOrder = mutableListOf<Int>()
+
+    private fun recordMru(tabId: Int) {
+        tabMruOrder.removeAll { it == tabId }
+        tabMruOrder.add(tabId)
+        if (tabMruOrder.size > 64) {
+            tabMruOrder.removeAt(0)
         }
     }
 
@@ -510,6 +595,7 @@ class MainActivityManager {
 
             // Start the new tab AFTER state update
             val newSelectedTab = _state.value.tabs[validatedIndex]
+            recordMru(newSelectedTab.id)
             if (newSelectedTab.isCreated) {
                 newSelectedTab.onTabResumed()
             } else {
@@ -572,6 +658,7 @@ class MainActivityManager {
         }
 
         // Start the new tab AFTER state update
+        recordMru(tab.id)
         if (tab.isCreated) {
             tab.onTabResumed()
         } else {
@@ -697,9 +784,10 @@ class MainActivityManager {
         }
 
         // Replace with parent tab; resolve by stable id if object was closed/reordered (#70)
+        // Respect "Skip Home tab on Back" when the parent tab itself is a HomeTab (#131).
         val activeForParent = getActiveTab()!!
         val parent = activeForParent.parentTab
-        if (parent != null) {
+        if (parent != null && !(parent is HomeTab && globalClass.preferencesManager.skipHomeWhenTabClosed)) {
             val existingIndex = _state.value.tabs.indexOfFirst { it === parent || it.id == parent.id }
             if (existingIndex != -1 && existingIndex != selectedTabIndex) {
                 recordClosedTab(activeForParent, selectedTabIndex)
@@ -727,7 +815,7 @@ class MainActivityManager {
             activeForParent.parentTab = null
         }
 
-        // Replace the active tab with the home tab in-place (if turned on in settings)
+        // Replace the active tab with the home tab in-place (unless "Skip Home tab on Back" is on)
         if (getActiveTab() !is HomeTab && !globalClass.preferencesManager.skipHomeWhenTabClosed) {
             isExitingViaBackPress = true
             recordClosedTab(activeForParent, selectedTabIndex)
@@ -939,8 +1027,23 @@ class MainActivityManager {
                     }
                     extra.startsWith("local_from_home:") -> {
                         val path = extra.removePrefix("local_from_home:").ifEmpty { "/storage/emulated/0" }
-                        FilesTab(LocalFileHolder(File(path))).apply {
-                            parentTab = HomeTab()
+                        if (path.startsWith("usb://")) {
+                            val rest = path.removePrefix("usb://")
+                            val volId = rest.substringBefore('/')
+                            val usbPath = if (rest.contains('/')) "/${rest.substringAfter('/')}" else "/"
+                            val vol = UsbOtgManager.getVolume(volId)
+                            if (vol != null && vol.isMounted) {
+                                FilesTab(UsbFileHolder(vol, usbPath, cachedIsDir = true)).apply {
+                                    parentTab = HomeTab()
+                                }
+                            } else {
+                                HomeTab()
+                            }
+                        } else {
+                            val safePath = if (path.startsWith("/")) path else "/storage/emulated/0"
+                            FilesTab(LocalFileHolder(File(safePath))).apply {
+                                parentTab = HomeTab()
+                            }
                         }
                     }
                     extra == "tool:vault" -> com.techflyers.compose.file.explorer.screen.main.tab.nfile_tools.VaultTab()
@@ -949,12 +1052,24 @@ class MainActivityManager {
                     extra == "tool:storage_analysis" -> com.techflyers.compose.file.explorer.screen.main.tab.nfile_tools.StorageAnalysisTab()
                     extra == "tool:duplicate_finder" -> com.techflyers.compose.file.explorer.screen.main.tab.nfile_tools.DuplicateFinderTab()
                     else -> {
-                        val safePath = if (extra.isEmpty() || !extra.startsWith("/")) {
-                            "/storage/emulated/0"
+                        if (extra.startsWith("usb://")) {
+                            val rest = extra.removePrefix("usb://")
+                            val volId = rest.substringBefore('/')
+                            val usbPath = if (rest.contains('/')) "/${rest.substringAfter('/')}" else "/"
+                            val vol = UsbOtgManager.getVolume(volId)
+                            if (vol != null && vol.isMounted) {
+                                FilesTab(UsbFileHolder(vol, usbPath, cachedIsDir = true))
+                            } else {
+                                HomeTab()
+                            }
                         } else {
-                            extra
+                            val safePath = if (extra.isEmpty() || !extra.startsWith("/")) {
+                                "/storage/emulated/0"
+                            } else {
+                                extra
+                            }
+                            FilesTab(LocalFileHolder(File(safePath)))
                         }
-                        FilesTab(LocalFileHolder(File(safePath)))
                     }
                 }
             }
@@ -1089,11 +1204,8 @@ class MainActivityManager {
 
                 if (connection.responseCode == HttpURLConnection.HTTP_OK) {
                     connection.inputStream.use { inputStream ->
-                        releases = Gson().fromJson(
-                            InputStreamReader(
-                                inputStream
-                            ),
-                            object : TypeToken<List<GithubRelease>>() {}.type
+                        releases = appJson.decodeFromString<List<GithubRelease>>(
+                            inputStream.bufferedReader().readText()
                         )
                     }
                 }

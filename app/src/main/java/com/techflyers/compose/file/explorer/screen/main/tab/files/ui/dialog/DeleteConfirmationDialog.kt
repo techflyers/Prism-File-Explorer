@@ -66,7 +66,7 @@ fun DeleteConfirmationDialog(
         val preferencesManager = globalClass.preferencesManager
 
         var moveToRecycleBin by remember {
-            mutableStateOf(preferencesManager.moveToRecycleBin)
+            mutableStateOf(preferencesManager.moveToRecycleBin && !preferencesManager.disableRecycleBin)
         }
         var showRememberChoice by remember {
             mutableStateOf(false)
@@ -298,7 +298,7 @@ fun DeleteConfirmationDialog(
                         }
                     }
 
-                    if (!bottomOptionsBarState.value.showEmptyRecycleBinButton) {
+                    if (!bottomOptionsBarState.value.showEmptyRecycleBinButton && !preferencesManager.disableRecycleBin) {
                         Space(size = 8.dp)
 
                         CheckableText(

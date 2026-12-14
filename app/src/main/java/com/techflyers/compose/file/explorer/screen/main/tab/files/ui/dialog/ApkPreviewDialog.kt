@@ -11,6 +11,9 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentWidth
@@ -18,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Android
@@ -55,6 +59,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -156,7 +161,11 @@ fun ApkPreviewDialog(
                         archiveInfo.applicationInfo?.publicSourceDir = parsePath
 
                         val icon = archiveInfo.applicationInfo?.loadIcon(packageManager)
-                        val appName = archiveInfo.applicationInfo?.loadLabel(packageManager).toString()
+                        val appName = archiveInfo.applicationInfo
+                            ?.loadLabel(packageManager)
+                            ?.toString()
+                            ?.takeIf { it.isNotBlank() && it != "null" }
+                            ?: archiveInfo.packageName
 
                         // Check if app is installed
                         var isInstalled = false
@@ -206,12 +215,16 @@ fun ApkPreviewDialog(
             }
         }
 
-        BottomSheetDialog(onDismissRequest = onDismissRequest) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp)
-            ) {
+        key(apkFile.uniquePath) {
+            BottomSheetDialog(onDismissRequest = onDismissRequest) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 24.dp, end = 24.dp, bottom = 16.dp)
+                ) {
                 if (isLoading) {
                     Box(
                         modifier = Modifier
@@ -485,6 +498,7 @@ fun ApkPreviewDialog(
                 }
             }
         }
+        }
     }
 }
 
@@ -699,11 +713,11 @@ private fun LiveBundleInstallStatusCard(
 }
 
 @Composable
-private fun ColumnScope.DetailsTab(info: ApkInfo) {
+private fun DetailsTab(info: ApkInfo) {
     LazyColumn(
         modifier = Modifier
             .fillMaxWidth()
-            .weight(1f),
+            .heightIn(min = 160.dp, max = 360.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
@@ -775,12 +789,12 @@ private fun ColumnScope.DetailsTab(info: ApkInfo) {
 }
 
 @Composable
-private fun ColumnScope.PermissionsTab(permissions: List<String>) {
+private fun PermissionsTab(permissions: List<String>) {
     if (permissions.isEmpty()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
+                .heightIn(min = 120.dp, max = 220.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -793,7 +807,7 @@ private fun ColumnScope.PermissionsTab(permissions: List<String>) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
+                .heightIn(min = 160.dp, max = 360.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             items(permissions) { permission ->

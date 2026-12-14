@@ -40,8 +40,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,17 +78,33 @@ fun CompressPdfDialog(
     val scope = rememberCoroutineScope()
 
     var selectedLevel by remember { mutableStateOf(CompressionLevel.RECOMMENDED) }
+    var grayscaleScan by remember { mutableStateOf(false) }
     var isProcessing by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
     var resultFile by remember { mutableStateOf<File?>(null) }
+    var handedOffResult by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (!handedOffResult) {
+                resultFile?.let { runCatching { it.delete() } }
+            }
+        }
+    }
 
     val originalSizeStr = remember(currentFile) {
         Formatter.formatFileSize(context, currentFile.length())
     }
 
     Dialog(
-        onDismissRequest = { if (!isProcessing) onDismiss() },
+        onDismissRequest = {
+            if (!isProcessing) {
+                resultFile?.let { runCatching { it.delete() } }
+                resultFile = null
+                onDismiss()
+            }
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Box(
@@ -150,7 +168,11 @@ fun CompressPdfDialog(
 
                     if (!isProcessing) {
                         IconButton(
-                            onClick = onDismiss,
+                            onClick = {
+                                resultFile?.let { runCatching { it.delete() } }
+                                resultFile = null
+                                onDismiss()
+                            },
                             modifier = Modifier.size(32.dp)
                         ) {
                             Icon(
@@ -256,14 +278,20 @@ fun CompressPdfDialog(
                             }
 
                             OutlinedButton(
-                                onClick = { onCompressedSuccess(res, false) },
+                                onClick = {
+                                    handedOffResult = true
+                                    onCompressedSuccess(res, false)
+                                },
                                 shape = RoundedCornerShape(14.dp)
                             ) {
                                 Text("Save Copy")
                             }
 
                             Button(
-                                onClick = { onCompressedSuccess(res, true) },
+                                onClick = {
+                                    handedOffResult = true
+                                    onCompressedSuccess(res, true)
+                                },
                                 shape = RoundedCornerShape(14.dp)
                             ) {
                                 Text("Replace")
@@ -351,6 +379,40 @@ fun CompressPdfDialog(
                             }
                         }
 
+                        Card(
+                            onClick = { grayscaleScan = !grayscaleScan },
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = "Optimize scanned text (Grayscale)",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Shrinks camera scans 3–5× with sharper text",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = grayscaleScan,
+                                    onCheckedChange = { grayscaleScan = it }
+                                )
+                            }
+                        }
+
                         if (errorMessage != null) {
                             Text(
                                 text = errorMessage!!,
@@ -372,6 +434,7 @@ fun CompressPdfDialog(
                                         sourceUri = android.net.Uri.fromFile(currentFile),
                                         destinationFile = out,
                                         level = selectedLevel,
+                                        grayscaleScan = grayscaleScan,
                                         onProgress = { done, total ->
                                             if (total > 0) progress = done.toFloat() / total
                                         }

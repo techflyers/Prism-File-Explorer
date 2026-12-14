@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -71,7 +72,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -96,7 +96,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.google.accompanist.systemuicontroller.rememberSystemUiController
+import com.techflyers.compose.file.explorer.common.ui.DialogStatusBar
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.R
 import com.techflyers.compose.file.explorer.common.block
@@ -113,6 +113,7 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.search.SearchF
 import com.techflyers.compose.file.explorer.screen.main.tab.files.search.SearchManager
 import com.techflyers.compose.file.explorer.screen.main.tab.files.search.SearchOptions
 import com.techflyers.compose.file.explorer.screen.main.tab.files.search.SearchResult
+import com.techflyers.compose.file.explorer.screen.main.tab.files.search.SearchScope
 import com.techflyers.compose.file.explorer.screen.main.tab.files.task.CopyTask
 import com.techflyers.compose.file.explorer.screen.main.tab.files.task.CopyTaskParameters
 import com.techflyers.compose.file.explorer.screen.main.tab.files.ui.FileItemRow
@@ -158,6 +159,20 @@ fun SearchDialog(
             }
         }
 
+        val searchAtBottom = globalClass.preferencesManager.searchAtBottom
+
+        LaunchedEffect(show, tab.isHomeSearchTab) {
+            val savedScope = SearchScope.fromStored(globalClass.preferencesManager.searchScope)
+            val effectiveScope = if (tab.isHomeSearchTab && globalClass.preferencesManager.searchExternalStorageFromHome) {
+                SearchScope.ALL_STORAGE
+            } else {
+                savedScope
+            }
+            if (searchManager.searchOptions.searchScope != effectiveScope) {
+                searchManager.searchOptions = searchManager.searchOptions.copy(searchScope = effectiveScope)
+            }
+        }
+
         Dialog(
             onDismissRequest = onDismissRequest,
             properties = DialogProperties(
@@ -168,33 +183,59 @@ fun SearchDialog(
         ) {
             // Status bar color fix
             val color = MaterialTheme.colorScheme.surfaceContainerHigh
-            val systemUiController = rememberSystemUiController()
-            DisposableEffect(systemUiController, useDarkIcons) {
-                systemUiController.setStatusBarColor(color = color, darkIcons = useDarkIcons)
-                onDispose {}
-            }
+            DialogStatusBar(color = color, darkIcons = useDarkIcons)
 
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .imePadding()
                     .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
                     .background(
                         MaterialTheme.colorScheme.surfaceContainerHigh,
                         RoundedCornerShape(0.dp)
                     )
             ) {
-                // Search Header
-                SearchHeader(
-                    searchManager = searchManager,
-                    onBackClick = onDismissRequest,
-                    onSearchClick = { searchManager.startSearch(tab) },
-                    onAdvancedToggle = { showAdvancedOptions = !showAdvancedOptions },
-                    onAiToggle = { searchManager.toggleAiMode(tab) }
-                )
+                if (!searchAtBottom) {
+                    // Search Header
+                    SearchHeader(
+                        searchManager = searchManager,
+                        onBackClick = onDismissRequest,
+                        onSearchClick = { searchManager.startSearch(tab) },
+                        onAdvancedToggle = { showAdvancedOptions = !showAdvancedOptions },
+                        onAiToggle = { searchManager.toggleAiMode(tab) }
+                    )
 
-                // Format Tag Filters (Top position)
-                if (!filterAtBottom) {
+                    // Format Tag Filters (Top position)
+                    if (!filterAtBottom) {
+                        SearchFilterTagsRow(
+                            selectedFilterIds = searchManager.searchOptions.selectedFilterIds,
+                            onFilterIdToggled = { filterId ->
+                                val current = searchManager.searchOptions.selectedFilterIds
+                                val next = if (current.contains(filterId)) current - filterId else current + filterId
+                                searchManager.searchOptions = searchManager.searchOptions.copy(selectedFilterIds = next)
+                            },
+                            onClearAll = {
+                                searchManager.searchOptions = searchManager.searchOptions.copy(
+                                    selectedFormats = emptySet(),
+                                    selectedFilterIds = emptySet()
+                                )
+                            }
+                        )
+                    }
+
+                    // Advanced Options
+                    AnimatedVisibility(
+                        visible = showAdvancedOptions,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        AdvancedOptionsPanel(
+                            options = searchManager.searchOptions,
+                            onOptionsChange = { searchManager.searchOptions = it }
+                        )
+                    }
+                } else if (!filterAtBottom) {
                     SearchFilterTagsRow(
                         selectedFilterIds = searchManager.searchOptions.selectedFilterIds,
                         onFilterIdToggled = { filterId ->
@@ -208,18 +249,6 @@ fun SearchDialog(
                                 selectedFilterIds = emptySet()
                             )
                         }
-                    )
-                }
-
-                // Advanced Options
-                AnimatedVisibility(
-                    visible = showAdvancedOptions,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut()
-                ) {
-                    AdvancedOptionsPanel(
-                        options = searchManager.searchOptions,
-                        onOptionsChange = { searchManager.searchOptions = it }
                     )
                 }
 
@@ -271,6 +300,27 @@ fun SearchDialog(
                             )
                         },
                         modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+
+                if (searchAtBottom) {
+                    AnimatedVisibility(
+                        visible = showAdvancedOptions,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        AdvancedOptionsPanel(
+                            options = searchManager.searchOptions,
+                            onOptionsChange = { searchManager.searchOptions = it }
+                        )
+                    }
+                    HorizontalDivider(thickness = 0.5.dp)
+                    SearchHeader(
+                        searchManager = searchManager,
+                        onBackClick = onDismissRequest,
+                        onSearchClick = { searchManager.startSearch(tab) },
+                        onAdvancedToggle = { showAdvancedOptions = !showAdvancedOptions },
+                        onAiToggle = { searchManager.toggleAiMode(tab) }
                     )
                 }
             }
@@ -485,6 +535,44 @@ private fun AdvancedOptionsPanel(
                 onCheckedChange = { onOptionsChange(options.copy(searchInFileContent = it)) },
                 icon = Icons.Rounded.Description
             )
+        }
+
+        Space(size = 12.dp)
+
+        // Search Scope (Current dir / Current + subdirs / All storage)
+        Column {
+            Text(
+                text = "Search scope",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Space(size = 6.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SearchScope.entries.forEach { scopeOption ->
+                    val selected = options.searchScope == scopeOption
+                    FilterChip(
+                        selected = selected,
+                        onClick = {
+                            globalClass.preferencesManager.searchScope = scopeOption.name
+                            globalClass.preferencesManager.searchExternalStorageFromHome =
+                                (scopeOption == SearchScope.ALL_STORAGE)
+                            onOptionsChange(options.copy(searchScope = scopeOption))
+                        },
+                        label = {
+                            Text(
+                                text = scopeOption.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
         }
 
         Space(size = 12.dp)
@@ -1000,6 +1088,8 @@ private fun SearchResultsSection(
     }
 }
 
+private const val COLLAPSED_MATCHES = 3
+
 @Composable
 private fun SearchResultItem(
     searchResult: SearchResult,
@@ -1056,33 +1146,49 @@ private fun SearchResultItem(
             }
 
             // Content preview for content matches
-            if (searchResult.matchType == SearchResult.MatchType.CONTENT &&
-                !searchResult.matchedLine.isNullOrEmpty()
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+            if (searchResult.matchType == SearchResult.MatchType.CONTENT && searchResult.matches.isNotEmpty()) {
+                var showAll by remember(searchResult) { mutableStateOf(false) }
+                val shown = if (showAll) searchResult.matches else searchResult.matches.take(COLLAPSED_MATCHES)
+                shown.forEach { match ->
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        match.location?.let { location ->
+                            Text(
+                                text = stringResource(if (match.isPage) R.string.page else R.string.line, location),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(color = MaterialTheme.colorScheme.surfaceContainer),
+                        ) {
+                            Text(
+                                text = match.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(8.dp),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                if (searchResult.matchCount > COLLAPSED_MATCHES) {
                     Text(
-                        text = stringResource(R.string.line, searchResult.lineNumber!!),
+                        text = when {
+                            !showAll -> stringResource(R.string.show_all_matches, searchResult.matchCount)
+                            searchResult.matchCount > searchResult.matches.size ->
+                                stringResource(R.string.showing_first_matches, searchResult.matches.size, searchResult.matchCount)
+                            else -> stringResource(R.string.show_less)
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(8.dp)
-                    )
-                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .background(color = MaterialTheme.colorScheme.surfaceContainer),
-                    ) {
-                        Text(
-                            text = searchResult.matchedLine,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(8.dp),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
+                            .clickable { showAll = !showAll }
+                            .padding(8.dp)
+                    )
                 }
             }
         }

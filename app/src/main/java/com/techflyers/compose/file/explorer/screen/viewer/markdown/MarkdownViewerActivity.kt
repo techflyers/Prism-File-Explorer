@@ -6,7 +6,6 @@ import android.print.PrintAttributes
 import android.print.PrintManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.compose.setContent
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
@@ -79,17 +78,12 @@ import com.techflyers.compose.file.explorer.common.ui.SafeSurface
 import com.techflyers.compose.file.explorer.screen.viewer.ViewerActivity
 import com.techflyers.compose.file.explorer.screen.viewer.ViewerInstance
 import com.techflyers.compose.file.explorer.theme.FileExplorerTheme
-import io.noties.markwon.Markwon
-import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
-import io.noties.markwon.ext.tables.TablePlugin
-import io.noties.markwon.ext.tasklist.TaskListPlugin
-import io.noties.markwon.html.HtmlPlugin
-import io.noties.markwon.image.ImagesPlugin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
 import org.commonmark.ext.gfm.tables.TablesExtension
+import org.commonmark.ext.task.list.items.TaskListItemsExtension
 import org.commonmark.parser.Parser
 import org.commonmark.renderer.html.HtmlRenderer
 import java.io.File
@@ -149,8 +143,7 @@ private fun MarkdownViewerScreen(
     var searchQuery by remember { mutableStateOf("") }
     var activeMatchIndex by remember { mutableStateOf(0) }
     var totalMatchesCount by remember { mutableStateOf(0) }
-    var textViewRef by remember { mutableStateOf<TextView?>(null) }
-    var printWebViewRef by remember { mutableStateOf<WebView?>(null) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
     val scope = rememberCoroutineScope()
 
     val filePath = remember {
@@ -159,22 +152,28 @@ private fun MarkdownViewerScreen(
 
     val fileName = remember { filePath.substringAfterLast('/') }
 
-    // Load / reload content on resume
+    // Load the source on the first resume; reload after editing in TextEditorActivity
+    var sourceLoaded by remember { mutableStateOf(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         scope.launch(Dispatchers.IO) {
             try {
                 val file = File(filePath)
                 val tempFile = File(context.cacheDir, fileName.ifEmpty { "temp.md" })
+                // A cache copy left from an earlier document of the same name is not this source
+                if (!sourceLoaded && !file.exists()) tempFile.delete()
                 val targetFile = if (file.exists()) file else if (tempFile.exists()) tempFile else null
                 val newText = when {
-                    targetFile != null && targetFile.exists() -> targetFile.readText()
+                    targetFile != null -> targetFile.readText()
                     else -> context.contentResolver.openInputStream(instance.uri)?.use { stream ->
                         stream.bufferedReader().readText()
                     }
                 }
+                val firstLoad = !sourceLoaded
+                sourceLoaded = true
                 if (newText != null && newText != sourceContent) {
                     withContext(Dispatchers.Main) { sourceContent = newText }
-                    if (instance.uri.scheme == "content") {
+                    // Write back only an edited cache copy, never text just read from the document itself
+                    if (!firstLoad && targetFile == tempFile && instance.uri.scheme == "content") {
                         try {
                             context.contentResolver.openOutputStream(instance.uri, "wt")?.use { out ->
                                 out.write(newText.toByteArray())
@@ -191,69 +190,12 @@ private fun MarkdownViewerScreen(
     val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
     val linkColor = MaterialTheme.colorScheme.primary.toArgb()
 
-    val markwon = remember(context) {
-        Markwon.builder(context)
-            .usePlugin(StrikethroughPlugin.create())
-            .usePlugin(TablePlugin.create(context))
-            .usePlugin(TaskListPlugin.create(context))
-            .usePlugin(HtmlPlugin.create())
-            .usePlugin(ImagesPlugin.create())
-            .build()
-    }
-
-    val previewScrollState = rememberScrollState()
+    val surfaceColor = MaterialTheme.colorScheme.surface.toArgb()
     val sourceScrollState = rememberScrollState()
 
-    // Highlight Markdown preview TextView
-    LaunchedEffect(searchQuery, activeMatchIndex, textViewRef, sourceContent, showSource) {
-        val textView = textViewRef
-        if (textView != null && !showSource) {
-            val text = textView.text
-            if (text is android.text.Spannable) {
-                // Clear existing highlights
-                val spans = text.getSpans(0, text.length, android.text.style.BackgroundColorSpan::class.java)
-                for (span in spans) {
-                    text.removeSpan(span)
-                }
-
-                if (searchQuery.length >= 2) {
-                    val string = text.toString()
-                    var index = string.indexOf(searchQuery, ignoreCase = true)
-                    val matchOffsets = mutableListOf<Int>()
-
-                    while (index >= 0) {
-                        matchOffsets.add(index)
-                        index = string.indexOf(searchQuery, index + searchQuery.length, ignoreCase = true)
-                    }
-
-                    totalMatchesCount = matchOffsets.size
-
-                    matchOffsets.forEachIndexed { idx, start ->
-                        val end = start + searchQuery.length
-                        val color = if (idx == activeMatchIndex) 0xFFFF9800.toInt() else 0x66FFFF00
-                        text.setSpan(
-                            android.text.style.BackgroundColorSpan(color),
-                            start,
-                            end,
-                            android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
-                        )
-                    }
-
-                    // Scroll to the active match
-                    if (activeMatchIndex in matchOffsets.indices) {
-                        val activeOffset = matchOffsets[activeMatchIndex]
-                        val layout = textView.layout
-                        if (layout != null) {
-                            val line = layout.getLineForOffset(activeOffset)
-                            val y = layout.getLineTop(line)
-                            previewScrollState.animateScrollTo(maxOf(0, y - 100))
-                        }
-                    }
-                } else {
-                    totalMatchesCount = 0
-                }
-            }
-        }
+    // Re-run the find when the rendered view comes back (e.g. after leaving source view or switching layout).
+    LaunchedEffect(showSource, isPrintLayout, webViewRef) {
+        if (!showSource && searchQuery.length >= 2) webViewRef?.findAllAsync(searchQuery)
     }
 
     val totalSourceMatches = remember(sourceContent, searchQuery) {
@@ -443,11 +385,11 @@ private fun MarkdownViewerScreen(
                         onValueChange = {
                             searchQuery = it
                             activeMatchIndex = 0
-                            if (isPrintLayout && !showSource) {
+                            if (!showSource) {
                                 if (it.length >= 2) {
-                                    printWebViewRef?.findAllAsync(it)
+                                    webViewRef?.findAllAsync(it)
                                 } else {
-                                    printWebViewRef?.clearMatches()
+                                    webViewRef?.clearMatches()
                                     totalMatchesCount = 0
                                 }
                             }
@@ -459,7 +401,7 @@ private fun MarkdownViewerScreen(
                             if (searchQuery.isNotEmpty()) {
                                 IconButton(onClick = {
                                     searchQuery = ""
-                                    printWebViewRef?.clearMatches()
+                                    webViewRef?.clearMatches()
                                     totalMatchesCount = 0
                                 }) {
                                     Icon(Icons.Rounded.Close, contentDescription = "Clear")
@@ -476,8 +418,8 @@ private fun MarkdownViewerScreen(
                         )
                     }
                     IconButton(onClick = {
-                        if (isPrintLayout && !showSource) {
-                            printWebViewRef?.findNext(false)
+                        if (!showSource) {
+                            webViewRef?.findNext(false)
                         } else {
                             activeMatchIndex = if (activeMatchIndex <= 0) maxOf(0, totalMatchesCount - 1) else activeMatchIndex - 1
                         }
@@ -485,8 +427,8 @@ private fun MarkdownViewerScreen(
                         Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Previous")
                     }
                     IconButton(onClick = {
-                        if (isPrintLayout && !showSource) {
-                            printWebViewRef?.findNext(true)
+                        if (!showSource) {
+                            webViewRef?.findNext(true)
                         } else {
                             activeMatchIndex = (activeMatchIndex + 1) % maxOf(1, totalMatchesCount)
                         }
@@ -535,13 +477,13 @@ private fun MarkdownViewerScreen(
                     AndroidView(
                         factory = { ctx ->
                             WebView(ctx).apply {
-                                webViewClient = WebViewClient()
+                                webViewClient = ExternalLinkWebViewClient()
                                 setFindListener { activeMatchOrdinal, numberOfMatches, _ ->
                                     activeMatchIndex = activeMatchOrdinal
                                     totalMatchesCount = numberOfMatches
                                 }
                                 settings.apply {
-                                    javaScriptEnabled = false
+                                    javaScriptEnabled = true // only bundled scripts can run: see MARKDOWN_CSP
                                     allowFileAccess = true
                                     useWideViewPort = true
                                     loadWithOverviewMode = true
@@ -551,7 +493,7 @@ private fun MarkdownViewerScreen(
                                     layoutAlgorithm = android.webkit.WebSettings.LayoutAlgorithm.NORMAL
                                 }
                                 setInitialScale(0)
-                                printWebViewRef = this
+                                webViewRef = this
                             }
                         },
                         update = { webView ->
@@ -563,24 +505,42 @@ private fun MarkdownViewerScreen(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    // Markdown rendered preview (mobile style)
+                    // Markdown rendered preview (mobile style): commonmark-java HTML in a WebView, colored like the app theme
+                    val baseDir = remember(filePath) {
+                        try {
+                            val f = File(filePath)
+                            if (f.exists() && f.parentFile != null) "file://${f.parentFile!!.absolutePath}/" else null
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    val mobileHtml = remember(sourceContent, textColor, linkColor, surfaceColor) {
+                        generateMobileHtml(sourceContent, textColor, linkColor, surfaceColor)
+                    }
                     AndroidView(
                         factory = { ctx ->
-                            TextView(ctx).apply {
-                                textSize = 16f
-                                setTextColor(textColor)
-                                setLinkTextColor(linkColor)
-                                setPadding(48, 48, 48, 48)
-                                setTextIsSelectable(true)
-                                textViewRef = this
+                            WebView(ctx).apply {
+                                webViewClient = ExternalLinkWebViewClient()
+                                setBackgroundColor(surfaceColor)
+                                setFindListener { activeMatchOrdinal, numberOfMatches, _ ->
+                                    activeMatchIndex = activeMatchOrdinal
+                                    totalMatchesCount = numberOfMatches
+                                }
+                                settings.apply {
+                                    javaScriptEnabled = true // only bundled scripts can run: see MARKDOWN_CSP
+                                    allowFileAccess = true // relative images next to the .md file
+                                    textZoom = 100
+                                }
+                                webViewRef = this
                             }
                         },
-                        update = { textView ->
-                            markwon.setMarkdown(textView, sourceContent)
+                        update = { webView ->
+                            if (webView.tag != mobileHtml) {
+                                webView.tag = mobileHtml
+                                webView.loadDataWithBaseURL(baseDir, mobileHtml, "text/html", "UTF-8", null)
+                            }
                         },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(previewScrollState)
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
             }
@@ -616,7 +576,7 @@ private fun printMarkdownDocument(context: Context, fileName: String, content: S
         val jobName = "Prism_${fileName.substringBeforeLast('.')}"
         val webView = WebView(context).apply {
             settings.apply {
-                javaScriptEnabled = false
+                javaScriptEnabled = true // only bundled scripts can run: see MARKDOWN_CSP
                 allowFileAccess = true
                 useWideViewPort = true
                 loadWithOverviewMode = true
@@ -639,7 +599,7 @@ private fun printMarkdownDocument(context: Context, fileName: String, content: S
             null
         }
 
-        webView.webViewClient = object : WebViewClient() {
+        webView.webViewClient = object : ExternalLinkWebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 webView.measure(
                     android.view.View.MeasureSpec.makeMeasureSpec(794, android.view.View.MeasureSpec.EXACTLY),
@@ -667,18 +627,7 @@ private fun generatePrintHtml(
     isScreenPreview: Boolean = false,
     isDarkBackdrop: Boolean = false
 ): String {
-    val bodyHtml = try {
-        val extensions = listOf(
-            TablesExtension.create(),
-            StrikethroughExtension.create()
-        )
-        val parser = Parser.builder().extensions(extensions).build()
-        val renderer = HtmlRenderer.builder().extensions(extensions).build()
-        val document = parser.parse(markdown)
-        renderer.render(document)
-    } catch (_: Exception) {
-        "<pre style=\"white-space: pre-wrap;\">${markdown.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")}</pre>"
-    }
+    val bodyHtml = markdownToHtml(markdown)
 
     val escapedTitle = title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     val backdropColor = if (isDarkBackdrop) "#141416" else "#E8ECEF"
@@ -742,6 +691,7 @@ private fun generatePrintHtml(
         <head>
             <meta charset="utf-8">
             <meta name="viewport" content="width=840">
+            ${markdownHeadExtras(isDark = false)}
             <title>$escapedTitle</title>
             <style>
                 @page {
@@ -884,7 +834,195 @@ private fun generatePrintHtml(
                     <span>Document View</span>
                 </div>
             </div>
+            $MARKDOWN_SCRIPTS
         </body>
         </html>
     """.trimIndent()
+}
+
+private val markdownExtensions = listOf(
+    TablesExtension.create(),
+    StrikethroughExtension.create(),
+    TaskListItemsExtension.create(),
+    org.commonmark.ext.autolink.AutolinkExtension.create(), // bare https:// and www. links
+    org.commonmark.ext.footnotes.FootnotesExtension.create(),
+    org.commonmark.ext.heading.anchor.HeadingAnchorExtension.create(), // ids so [x](#heading) links jump
+    org.commonmark.ext.front.matter.YamlFrontMatterExtension.create() // hides the --- metadata --- block
+)
+private val markdownParser = Parser.builder().extensions(markdownExtensions).build()
+// Raw HTML in the markdown is kept (like GitHub); JavaScript stays off in every WebView that shows it.
+private val markdownRenderer = HtmlRenderer.builder().extensions(markdownExtensions).build()
+
+internal fun markdownToHtml(markdown: String): String = try {
+    val (protectedMarkdown, maths) = protectMath(markdown)
+    restoreMath(markdownRenderer.render(markdownParser.parse(protectedMarkdown)), maths)
+} catch (_: Exception) {
+    "<pre style=\"white-space: pre-wrap;\">${escapeHtml(markdown)}</pre>"
+}
+
+private fun escapeHtml(text: String) =
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+
+private class MathSpan(val tex: String, val display: Boolean)
+
+// Fenced code blocks and inline code spans are left alone, so "$" inside code stays literal.
+// indented (4-space) code blocks are not skipped; math-looking text there would render. Rare in practice.
+private val codeRegex = Regex("(?ms)^ {0,3}(`{3,}|~{3,}).*?^ {0,3}\\1[`~]*[ \t]*$|`[^`\n]+`")
+private val displayMathRegex = Regex("\\$\\$([\\s\\S]+?)\\$\\$")
+// Pandoc's rule: no space just inside the dollars and no digit right after the closing one, so "$5 and $10" stays text.
+private val inlineMathRegex = Regex("(?<![\\\\$\\w])\\$(?=\\S)([^$\\n]+?)(?<=\\S)\\$(?![\\w$])")
+private fun mathToken(i: Int) = "MDMATHX${i}X"
+private val mathTokenRegex = Regex("MDMATHX(\\d+)X")
+private val mathTokenInAttrRegex = Regex("(=\"[^\"<>]*?)MDMATHX(\\d+)X")
+
+/** Swaps TeX for plain tokens before markdown parsing, so "_" and "\\" inside math aren't turned into emphasis or escapes. */
+private fun protectMath(markdown: String): Pair<String, List<MathSpan>> {
+    val maths = mutableListOf<MathSpan>()
+    fun replaceIn(text: String): String {
+        val withDisplay = displayMathRegex.replace(text) { m ->
+            maths += MathSpan(m.groupValues[1].trim(), true); mathToken(maths.lastIndex)
+        }
+        return inlineMathRegex.replace(withDisplay) { m ->
+            maths += MathSpan(m.groupValues[1], false); mathToken(maths.lastIndex)
+        }
+    }
+    val out = StringBuilder()
+    var last = 0
+    for (code in codeRegex.findAll(markdown)) {
+        out.append(replaceIn(markdown.substring(last, code.range.first))).append(code.value)
+        last = code.range.last + 1
+    }
+    out.append(replaceIn(markdown.substring(last)))
+    return out.toString() to maths
+}
+
+private fun restoreMath(html: String, maths: List<MathSpan>): String {
+    if (maths.isEmpty()) return html
+    fun span(i: Int) = maths.getOrNull(i)
+    // Inside attributes (e.g. image alt text) put the plain TeX back, not markup.
+    var result = html
+    while (true) {
+        val m = mathTokenInAttrRegex.find(result) ?: break
+        val tex = span(m.groupValues[2].toInt())?.tex ?: ""
+        result = result.replaceRange(m.range, m.groupValues[1] + escapeHtml(tex))
+    }
+    return mathTokenRegex.replace(result) { m ->
+        val math = span(m.groupValues[1].toInt()) ?: return@replace m.value
+        val cls = if (math.display) "math-display" else "math-inline"
+        "<span class=\"$cls\">${escapeHtml(math.tex)}</span>"
+    }
+}
+
+private const val ASSET_HOST = "appassets.androidplatform.net"
+private const val ASSET_BASE = "https://$ASSET_HOST/markdown/"
+
+// Scripts may only come from the bundled markdown assets: <script> tags, inline handlers and javascript: links
+// written in a markdown file are blocked, even though JavaScript is on for KaTeX and highlight.js.
+private const val MARKDOWN_CSP =
+    "script-src $ASSET_BASE; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+
+private const val MARKDOWN_SCRIPTS =
+    "<script src=\"${ASSET_BASE}katex/katex.min.js\"></script>" +
+        "<script src=\"${ASSET_BASE}highlight/highlight.min.js\"></script>" +
+        "<script src=\"${ASSET_BASE}render.js\"></script>"
+
+private fun markdownHeadExtras(isDark: Boolean): String =
+    "<meta http-equiv=\"Content-Security-Policy\" content=\"$MARKDOWN_CSP\">" +
+        "<link rel=\"stylesheet\" href=\"${ASSET_BASE}katex/katex.min.css\">" +
+        "<link rel=\"stylesheet\" href=\"${ASSET_BASE}highlight/${if (isDark) "github-dark" else "github"}.min.css\">"
+
+private fun isDarkColor(argb: Int): Boolean {
+    val r = (argb shr 16) and 0xFF; val g = (argb shr 8) and 0xFF; val b = argb and 0xFF
+    return (0.299 * r + 0.587 * g + 0.114 * b) < 128
+}
+
+private fun cssColor(argb: Int) = "rgba(${(argb shr 16) and 0xFF}, ${(argb shr 8) and 0xFF}, ${argb and 0xFF}, ${((argb ushr 24) and 0xFF) / 255.0})"
+
+private fun generateMobileHtml(markdown: String, textArgb: Int, linkArgb: Int, backgroundArgb: Int): String {
+    val text = cssColor(textArgb)
+    // Borders, code and table backgrounds are the text color at low opacity, so they work in light and dark themes.
+    val tint = { alpha: Double -> "rgba(${(textArgb shr 16) and 0xFF}, ${(textArgb shr 8) and 0xFF}, ${textArgb and 0xFF}, $alpha)" }
+    return """
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            ${markdownHeadExtras(isDark = isDarkColor(backgroundArgb))}
+            <style>
+                html, body { margin: 0; background: ${cssColor(backgroundArgb)}; }
+                body {
+                    padding: 16px;
+                    color: $text;
+                    font-family: Roboto, sans-serif;
+                    font-size: 16px;
+                    line-height: 1.6;
+                    word-wrap: break-word;
+                }
+                a { color: ${cssColor(linkArgb)}; }
+                h1, h2 { border-bottom: 1px solid ${tint(0.15)}; padding-bottom: .3em; }
+                img { max-width: 100%; height: auto; }
+                code { background: ${tint(0.08)}; padding: 2px 5px; border-radius: 4px; font-family: monospace; font-size: 90%; }
+                pre { background: ${tint(0.06)}; padding: 12px; border-radius: 6px; overflow-x: auto; }
+                pre code, pre code.hljs { background: transparent; padding: 0; }
+                .math-display { display: block; overflow-x: auto; overflow-y: hidden; }
+                blockquote { margin: 12px 0; padding: 4px 12px; border-left: 4px solid ${tint(0.3)}; color: ${tint(0.75)}; }
+                table { border-collapse: collapse; display: block; overflow-x: auto; }
+                th, td { border: 1px solid ${tint(0.2)}; padding: 6px 10px; }
+                th { background: ${tint(0.06)}; }
+                hr { border: 0; border-top: 1px solid ${tint(0.2)}; }
+                li:has(> input[type=checkbox]) { list-style: none; }
+                li > input[type=checkbox] { margin: 0 6px 0 -20px; }
+                .footnotes { font-size: 90%; border-top: 1px solid ${tint(0.2)}; margin-top: 24px; }
+            </style>
+        </head>
+        <body>
+        ${markdownToHtml(markdown)}
+        $MARKDOWN_SCRIPTS
+        </body>
+        </html>
+    """.trimIndent()
+}
+
+/** Keeps the document in place and opens web/mail links in the user's browser or mail app. */
+private open class ExternalLinkWebViewClient : WebViewClient() {
+    /** Serves app/src/main/assets/markdown/ at https://appassets.androidplatform.net/markdown/ (no extra library needed). */
+    override fun shouldInterceptRequest(view: WebView, request: android.webkit.WebResourceRequest): android.webkit.WebResourceResponse? {
+        val url = request.url
+        val path = url.path ?: return null
+        if (url.host != ASSET_HOST || !path.startsWith("/markdown/") || ".." in path) return null
+        val mime = when (path.substringAfterLast('.')) {
+            "js" -> "text/javascript"
+            "css" -> "text/css"
+            "woff2" -> "font/woff2"
+            else -> return null
+        }
+        return try {
+            val stream = view.context.assets.open(path.removePrefix("/"))
+            // The page's origin is file:// (or null), so fonts need CORS to load from this host.
+            android.webkit.WebResourceResponse(mime, "utf-8", 200, "OK", mapOf("Access-Control-Allow-Origin" to "*"), stream)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
+        val uri = request.url
+        val scheme = uri.scheme?.lowercase()
+        if (scheme == "file") {
+            // Allow in-page anchor jumps (#heading) without allowing navigation to arbitrary local files.
+            val currentBase = view.url?.substringBefore('#')
+            val targetBase = uri.toString().substringBefore('#')
+            return !(uri.fragment != null && (currentBase == null || targetBase == currentBase))
+        }
+        if (scheme !in setOf("http", "https", "mailto", "tel")) {
+            return true
+        }
+        return try {
+            view.context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        } catch (_: Exception) {
+            true
+        }
+    }
 }

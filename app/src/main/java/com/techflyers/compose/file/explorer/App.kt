@@ -21,12 +21,18 @@ import coil3.request.allowConversionToBitmap
 import coil3.request.crossfade
 import coil3.svg.SvgDecoder
 import coil3.video.VideoFrameDecoder
+import com.awxkee.jxlcoder.coil.AnimatedJxlDecoder
+import com.awxkee.jxlcoder.coil.JxlDecoder
+import com.github.awxkee.avifcoil.decoder.HeifDecoder
+import com.github.awxkee.avifcoil.decoder.animation.AnimatedAvifDecoder
 import com.techflyers.compose.file.explorer.coil.apk.ApkFileDecoder
 import com.techflyers.compose.file.explorer.coil.audio.AudioFileDecoder
 import com.techflyers.compose.file.explorer.coil.comic.ComicCoverDecoder
 import com.techflyers.compose.file.explorer.coil.document.OfficeFileDecoder
 import com.techflyers.compose.file.explorer.coil.epub.EpubCoverDecoder
 import com.techflyers.compose.file.explorer.coil.pdf.PdfFileDecoder
+import com.techflyers.compose.file.explorer.coil.remote.RemoteFileFetcher
+import com.techflyers.compose.file.explorer.coil.usb.UsbFileFetcher
 import com.techflyers.compose.file.explorer.coil.zip.ZipFileFetcher
 import com.techflyers.compose.file.explorer.coil.zip.ZipFileKeyer
 import com.techflyers.compose.file.explorer.common.FileExplorerLogger
@@ -34,9 +40,7 @@ import com.techflyers.compose.file.explorer.screen.main.MainActivityManager
 import com.techflyers.compose.file.explorer.screen.main.tab.files.coil.DocumentFileMapper
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.search.SearchManager
-import com.techflyers.compose.file.explorer.screen.main.tab.files.search.ai.MlKitInitializer
 import com.techflyers.compose.file.explorer.screen.main.tab.files.service.RecycleBinManager
-import com.techflyers.compose.file.explorer.screen.main.tab.files.service.remote.SftpRemoteClient
 import com.techflyers.compose.file.explorer.screen.main.tab.files.task.TaskManager
 import com.techflyers.compose.file.explorer.screen.main.tab.files.zip.ZipManager
 import com.techflyers.compose.file.explorer.screen.preferences.PreferencesManager
@@ -133,12 +137,14 @@ class App : Application(), coil3.SingletonImageLoader.Factory {
 
         logger = FileExplorerLogger(this, applicationScope)
         setupGlobalExceptionHandler()
-        SftpRemoteClient.ensureBouncyCastle()
 
         appContext = this
+        // Read settings from disk in the background so MainActivity's first setting read doesn't block the UI thread.
+        com.techflyers.compose.file.explorer.screen.preferences.misc.prefWriteScope.launch {
+            com.techflyers.compose.file.explorer.screen.preferences.misc.getInitialPreferencesSnapshot()
+        }
 
         cleanOnExitDir()
-        MlKitInitializer.initialize(this)
         initRecycleBinCleanup()
     }
 
@@ -259,7 +265,7 @@ class App : Application(), coil3.SingletonImageLoader.Factory {
             .allowConversionToBitmap(true)
             .coroutineContext(Dispatchers.Default)
             .interceptorCoroutineContext(Dispatchers.Default)
-            .bitmapFactoryMaxParallelism(1)
+            .bitmapFactoryMaxParallelism(4)
             .memoryCache {
                 MemoryCache.Builder()
                     .maxSizePercent(context, 0.35)
@@ -270,6 +276,10 @@ class App : Application(), coil3.SingletonImageLoader.Factory {
                 add(DocumentFileMapper())
                 add(GifDecoder.Factory())
                 add(SvgDecoder.Factory())
+                add(AnimatedJxlDecoder.Factory())
+                add(JxlDecoder.Factory())
+                add(AnimatedAvifDecoder.Factory())
+                add(HeifDecoder.Factory())
                 add(VideoFrameDecoder.Factory())
                 add(ApkFileDecoder.Factory())
                 add(PdfFileDecoder.Factory())
@@ -279,6 +289,10 @@ class App : Application(), coil3.SingletonImageLoader.Factory {
                 add(AudioFileDecoder.Factory())
                 add(ZipFileFetcher.Factory())
                 add(ZipFileKeyer())
+                add(RemoteFileFetcher.Factory())
+                add(RemoteFileFetcher.RemoteKeyer())
+                add(UsbFileFetcher.Factory())
+                add(UsbFileFetcher.UsbKeyer())
             }
             .build()
     }

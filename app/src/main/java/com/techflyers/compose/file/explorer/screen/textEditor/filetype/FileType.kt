@@ -21,14 +21,15 @@ object FileTypeManager {
     fun allTypes(): List<FileType> = BuiltinFileType.entries
 
     fun fromFileName(fileName: String): FileType {
-        val normalized = fileName.lowercase()
-        val ext = normalized.substringAfterLast('.', "")
+        val normalized = fileName.substringAfterLast('/').substringAfterLast('\\').lowercase()
+        val ext = if ('.' in normalized) normalized.substringAfterLast('.', "") else ""
         return allTypes().firstOrNull { it.names != null && normalized in it.names!! }
-            ?: fromExtension(ext)
+            ?: if (ext.isNotEmpty()) fromExtension(ext) else BuiltinFileType.UNKNOWN
     }
 
     fun fromExtension(ext: String): FileType {
         val normalized = ext.lowercase().removePrefix(".")
+        if (normalized.isEmpty()) return BuiltinFileType.UNKNOWN
         return allTypes().firstOrNull { normalized in it.extensions } ?: BuiltinFileType.UNKNOWN
     }
 
@@ -36,6 +37,67 @@ object FileTypeManager {
         if (scope == null) return BuiltinFileType.UNKNOWN
         return allTypes().firstOrNull { it.textmateScope == scope } ?: BuiltinFileType.UNKNOWN
     }
+
+    fun fromMimeType(mimeType: String?): FileType {
+        val mime = mimeType?.substringBefore(';')?.trim()?.lowercase() ?: return BuiltinFileType.UNKNOWN
+        return when (mime) {
+            "application/json", "text/json", "application/ld+json", "application/x-ndjson" -> BuiltinFileType.JSON
+            "application/xml", "text/xml", "application/xhtml+xml", "image/svg+xml" -> BuiltinFileType.XML
+            "text/html" -> BuiltinFileType.HTML
+            "text/css" -> BuiltinFileType.CSS
+            "text/x-scss" -> BuiltinFileType.SCSS
+            "text/x-less" -> BuiltinFileType.LESS
+            "application/javascript", "text/javascript", "application/x-javascript", "application/ecmascript" -> BuiltinFileType.JAVASCRIPT
+            "application/typescript", "text/typescript" -> BuiltinFileType.TYPESCRIPT
+            "text/x-python", "application/x-python-code" -> BuiltinFileType.PYTHON
+            "text/x-java-source", "text/x-java" -> BuiltinFileType.JAVA
+            "text/x-kotlin" -> BuiltinFileType.KOTLIN
+            "text/x-csrc", "text/x-c" -> BuiltinFileType.C
+            "text/x-c++src", "text/x-c++" -> BuiltinFileType.CPP
+            "text/x-csharp" -> BuiltinFileType.CSHARP
+            "text/x-go" -> BuiltinFileType.GO
+            "text/x-rust", "application/x-rust" -> BuiltinFileType.RUST
+            "application/x-httpd-php", "text/x-php" -> BuiltinFileType.PHP
+            "text/x-ruby", "application/x-ruby" -> BuiltinFileType.RUBY
+            "application/x-sh", "application/x-shellscript", "text/x-shellscript" -> BuiltinFileType.SHELL
+            "application/sql", "text/x-sql", "application/x-sql" -> BuiltinFileType.SQL
+            "text/markdown", "text/x-markdown" -> BuiltinFileType.MARKDOWN
+            "application/x-yaml", "text/yaml", "text/x-yaml" -> BuiltinFileType.YAML
+            "application/toml", "text/x-toml" -> BuiltinFileType.TOML
+            "text/x-diff", "text/x-patch" -> BuiltinFileType.DIFF
+            "application/x-latex", "text/x-tex" -> BuiltinFileType.LATEX
+            else -> BuiltinFileType.UNKNOWN
+        }
+    }
+
+    fun isFormattableScope(scope: String?): Boolean = scope in FORMATTABLE_SCOPES
+
+    val FORMATTABLE_SCOPES: Set<String> = setOf(
+        "source.json",
+        "text.xml",
+        "text.html.basic",
+        "text.html.htmx",
+        "text.html.php",
+        "source.css",
+        "source.css.scss",
+        "source.css.less",
+        "source.java",
+        "source.kotlin",
+        "source.js",
+        "source.js.jsx",
+        "source.ts",
+        "source.tsx",
+        "source.c",
+        "source.cpp",
+        "source.cs",
+        "source.rust",
+        "source.go",
+        "source.dart",
+        "source.swift",
+        "source.php",
+        "source.groovy",
+        "source.sql"
+    )
 
     fun fromMarkdownName(name: String): FileType {
         val normalized = name.lowercase()
@@ -114,7 +176,8 @@ enum class BuiltinFileType(
         markdownNames = listOf("less"),
     ),
     JSON(
-        extensions = listOf("json", "jsonl", "jsonc"),
+        extensions = listOf("json", "jsonl", "jsonc", "geojson", "webmanifest", "har", "arb"),
+        names = listOf(".prettierrc", ".eslintrc", ".babelrc", "composer.lock", "tsconfig.json", "jsconfig.json"),
         textmateScope = "source.json",
         title = "JSON",
         markdownNames = listOf("json"),
@@ -141,6 +204,7 @@ enum class BuiltinFileType(
     // Programming Languages
     KOTLIN(
         extensions = listOf("kt", "kts"),
+        names = listOf("build.gradle.kts", "settings.gradle.kts"),
         textmateScope = "source.kotlin",
         title = "Kotlin",
         markdownNames = listOf("kotlin", "kt"),
@@ -195,6 +259,7 @@ enum class BuiltinFileType(
     ),
     RUBY(
         extensions = listOf("rb", "erb", "gemspec", "rake"),
+        names = listOf("gemfile", "rakefile", "podfile", "fastfile", "vagrantfile", "brewfile", "guardfile", "berksfile", "appfile"),
         textmateScope = "source.ruby",
         title = "Ruby",
         markdownNames = listOf("ruby", "rb"),
@@ -221,7 +286,13 @@ enum class BuiltinFileType(
         extensions = listOf(
             "sh", "bash", "bash_login", "bash_logout", "bash_profile", "bashrc",
             "profile", "rhistory", "rprofile", "zsh", "zlogin", "zlogout",
-            "zprofile", "zshenv", "zshrc", "fish", "ksh"
+            "zprofile", "zshenv", "zshrc", "fish", "ksh", "mk"
+        ),
+        names = listOf(
+            ".bashrc", ".bash_profile", ".bash_login", ".bash_logout",
+            ".zshrc", ".zprofile", ".zlogin", ".zlogout", ".zshenv",
+            ".profile", "gradlew", "makefile", "gnumakefile", "dockerfile",
+            "containerfile", "pkgbuild", "procfile"
         ),
         textmateScope = "source.shell",
         title = "Shell script",
@@ -247,6 +318,7 @@ enum class BuiltinFileType(
     ),
     GROOVY(
         extensions = listOf("gsh", "groovy", "gradle", "gvy", "gy"),
+        names = listOf("jenkinsfile", "build.gradle", "settings.gradle"),
         textmateScope = "source.groovy",
         title = "Groovy",
         markdownNames = listOf("groovy", "gradle"),
@@ -335,13 +407,21 @@ enum class BuiltinFileType(
     PROPERTIES(
         extensions = listOf(
             "properties", "cfg", "conf", "config", "editorconfig",
-            "gitconfig", "gitmodules", "gitattributes"
+            "gitconfig", "gitmodules", "gitattributes", "env"
+        ),
+        names = listOf(
+            ".env", ".env.local", ".env.example", ".editorconfig",
+            ".gitconfig", ".gitmodules", ".gitattributes", ".npmrc", ".yarnrc"
         ),
         textmateScope = "source.properties",
         title = "Properties",
     ),
     IGNORE(
         extensions = listOf("gitignore", "gitignore_global", "gitkeep", "git-blame-ignore-revs"),
+        names = listOf(
+            ".gitignore", ".gitignore_global", ".gitkeep",
+            ".git-blame-ignore-revs", ".dockerignore", ".npmignore", ".hgignore"
+        ),
         textmateScope = "source.ignore",
         title = "Ignore",
     ),

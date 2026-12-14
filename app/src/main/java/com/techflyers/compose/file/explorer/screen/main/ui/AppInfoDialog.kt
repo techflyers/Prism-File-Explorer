@@ -1,6 +1,7 @@
 package com.techflyers.compose.file.explorer.screen.main.ui
 
 import android.content.Intent
+import android.os.Build
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -237,8 +238,16 @@ fun AppInfoDialog(
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 if (hasNewUpdate && newUpdate != null) {
-                                    val downloadUrl =
-                                        newUpdate.assets.firstOrNull()?.browserDownloadUrl
+                                    val downloadUrl = Build.SUPPORTED_ABIS
+                                        .firstNotNullOfOrNull { abi ->
+                                            newUpdate.assets.firstOrNull {
+                                                it.name.endsWith("-$abi.apk", ignoreCase = true)
+                                            }
+                                        }?.browserDownloadUrl
+                                        ?: newUpdate.assets.firstOrNull {
+                                            it.name.endsWith(".apk", ignoreCase = true) && it.name.contains("universal", ignoreCase = true)
+                                        }?.browserDownloadUrl
+                                        ?: newUpdate.assets.firstOrNull()?.browserDownloadUrl
                                     if (downloadUrl != null) {
                                         AnimatedVisibility(
                                             visible = animateContent,

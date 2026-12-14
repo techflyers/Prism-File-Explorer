@@ -32,3 +32,5 @@ data class RenameTaskParameters(
 data class ApksMergeTaskParameters(
     val autoSign: Boolean
 ) : TaskParameters
+
+class DirectoryComparisonTaskParameters : TaskParameters

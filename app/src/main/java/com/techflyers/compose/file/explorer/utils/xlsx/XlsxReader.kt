@@ -284,7 +284,8 @@ object XlsxReader {
                         val rd = RowData(
                             heightPt = if (p.attr("customHeight").isTrue() || p.attr("ht") != null) p.attr("ht")?.toFloatOrNull() else null,
                             hidden = p.attr("hidden").isTrue(),
-                            style = if (p.attr("customFormat").isTrue()) p.attr("s")?.toIntOrNull() ?: -1 else -1
+                            style = if (p.attr("customFormat").isTrue()) p.attr("s")?.toIntOrNull() ?: -1 else -1,
+                            customHeight = p.attr("customHeight").isTrue()
                         )
                         sheet.rows[rowIdx] = rd
                         row = rd

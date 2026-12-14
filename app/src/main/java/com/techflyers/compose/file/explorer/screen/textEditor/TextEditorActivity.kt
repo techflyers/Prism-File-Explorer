@@ -31,6 +31,8 @@ import com.techflyers.compose.file.explorer.screen.textEditor.ui.BottomBarView
 import com.techflyers.compose.file.explorer.screen.textEditor.ui.CodeEditorView
 import com.techflyers.compose.file.explorer.screen.textEditor.ui.InfoBar
 import com.techflyers.compose.file.explorer.screen.textEditor.ui.JumpToPositionDialog
+import com.techflyers.compose.file.explorer.screen.textEditor.ui.LanguageSelectorDialog
+import com.techflyers.compose.file.explorer.screen.textEditor.ui.PrettyPrintUnlockDialog
 import com.techflyers.compose.file.explorer.screen.textEditor.ui.RecentFilesDialog
 import com.techflyers.compose.file.explorer.screen.textEditor.ui.SearchPanel
 import com.techflyers.compose.file.explorer.screen.textEditor.ui.ToolbarView
@@ -53,6 +55,11 @@ class TextEditorActivity : BaseActivity() {
         codeEditor = textEditorManager.createCodeEditorView(this)
 
         textEditorManager.readActiveFileContent { content, newText, isSourceChanged ->
+            textEditorManager.applyFileType(
+                codeEditor,
+                textEditorManager.activeLanguageType,
+                autoDetected = textEditorManager.isAutoDetectedLanguage
+            )
             codeEditor.setContent(content, textEditorManager.getFileInstance()!!)
 
             if (isSourceChanged) {
@@ -110,10 +117,44 @@ class TextEditorActivity : BaseActivity() {
                             }
                         }
 
+                        if (textEditorManager.showPrettyPrintUnlockDialog) {
+                            PrettyPrintUnlockDialog(
+                                onUnlockAndPrettyPrint = {
+                                    globalClass.preferencesManager.readOnly = false
+                                    codeEditor.editable = true
+                                    textEditorManager.showPrettyPrintUnlockDialog = false
+                                    codeEditor.formatCodeAsync()
+                                },
+                                onDismiss = {
+                                    textEditorManager.showPrettyPrintUnlockDialog = false
+                                }
+                            )
+                        }
+
+                        if (textEditorManager.showLanguageSelectorDialog) {
+                            LanguageSelectorDialog(
+                                currentScope = textEditorManager.activeLanguageType.textmateScope,
+                                onAutoDetect = { textEditorManager.autoDetectLanguageForEditor(codeEditor) },
+                                onSelectLanguage = { selectedType ->
+                                    textEditorManager.applyFileType(
+                                        codeEditor,
+                                        selectedType,
+                                        autoDetected = false,
+                                        manual = true
+                                    )
+                                },
+                                onDismiss = { textEditorManager.showLanguageSelectorDialog = false }
+                            )
+                        }
+
                         RecentFilesDialog(codeEditor)
                         ToolbarView(codeEditor, onBackPressedDispatcher)
                         HorizontalDivider()
-                        InfoBar(textEditorManager.activitySubtitle)
+                        InfoBar(
+                            subtitle = textEditorManager.activitySubtitle,
+                            languageBadge = textEditorManager.languageBadgeText,
+                            onLanguageClick = { textEditorManager.showLanguageSelectorDialog = true }
+                        )
                         CodeEditorView(codeEditor)
                         HorizontalDivider()
                         BottomBarView(codeEditor, textEditorManager.getSymbols(true)) {

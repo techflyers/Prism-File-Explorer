@@ -11,6 +11,7 @@
         tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- Required by TerminalSessionService which runs as android:foregroundServiceType="specialUse".
          On Android 14+ (API 34+) the OS requires this permission when a foreground service
          declares the specialUse type (used here for the built-in terminal emulator). -->
@@ -55,6 +56,8 @@
         </intent>
         <provider android:authorities="moe.shizuku.privileged.api.shizuku" />
         <package android:name="com.termux" />
+        <package android:name="com.android.documentsui" />
+        <package android:name="com.google.android.documentsui" />
         <intent>
             <action android:name="com.termux.RUN_COMMAND" />
         </intent>
@@ -66,6 +69,9 @@
     <uses-feature
         android:glEsVersion="0x00020000"
         android:required="true" />
+    <uses-feature
+        android:name="android.hardware.usb.host"
+        android:required="false" />
 
     <application
         android:name=".App"
@@ -94,6 +100,20 @@
             We suppress them with tools:node="remove" so they don't appear in the merged
             manifest and don't raise privacy concerns for users or downstream reviewers.
         -->
+        <service
+            android:name=".screen.viewer.media.MediaPlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <service
+            android:name="androidx.appcompat.app.AppLocalesMetadataHolderService"
+            android:enabled="false"
+            android:exported="false">
+            <meta-data
+                android:name="autoStoreLocales"
+                android:value="true" />
+        </service>
+
         <service
             android:name="com.google.mlkit.common.internal.MlKitComponentDiscoveryService"
             tools:node="remove" />
@@ -181,7 +201,7 @@
         <activity
             android:name=".screen.viewer.image.ImageEditorActivity"
             android:exported="true"
-            android:label="Image Editor"
+            android:label="@string/title_activity_image_editor"
             android:theme="@style/Theme.FileExplorer"
             android:windowSoftInputMode="adjustResize"
             android:documentLaunchMode="intoExisting"
@@ -238,7 +258,7 @@
         <activity
             android:name=".screen.viewer.latex.LatexViewerActivity"
             android:exported="true"
-            android:label="LaTeX Viewer"
+            android:label="@string/title_activity_latex_viewer"
             android:theme="@style/Theme.FileExplorer"
             android:documentLaunchMode="intoExisting"
             android:autoRemoveFromRecents="true">
@@ -257,7 +277,7 @@
         <activity
             android:name=".screen.viewer.markdown.MarkdownViewerActivity"
             android:exported="true"
-            android:label="Markdown Viewer"
+            android:label="@string/title_activity_markdown_viewer"
             android:theme="@style/Theme.FileExplorer"
             android:documentLaunchMode="intoExisting"
             android:autoRemoveFromRecents="true">
@@ -276,7 +296,7 @@
         <activity
             android:name=".screen.viewer.html.HtmlViewerActivity"
             android:exported="true"
-            android:label="HTML Viewer"
+            android:label="@string/title_activity_html_viewer"
             android:theme="@style/Theme.FileExplorer"
             android:documentLaunchMode="intoExisting"
             android:autoRemoveFromRecents="true">
@@ -300,7 +320,7 @@
         <activity
             android:name=".screen.viewer.document.DocumentViewerActivity"
             android:exported="true"
-            android:label="Document Viewer"
+            android:label="@string/title_activity_document_viewer"
             android:theme="@style/Theme.FileExplorer"
             android:documentLaunchMode="intoExisting"
             android:autoRemoveFromRecents="true">
@@ -474,6 +494,110 @@
             </intent-filter>
         </activity>
 
+        <!-- Archive Viewer -->
+        <activity
+            android:name=".screen.viewer.archive.ArchiveViewerActivity"
+            android:exported="true"
+            android:label="@string/title_activity_archive_viewer"
+            android:theme="@style/Theme.FileExplorer.Transparent"
+            android:documentLaunchMode="intoExisting"
+            android:autoRemoveFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/x-7z-compressed" />
+                <data android:mimeType="application/x-rar-compressed" />
+                <data android:mimeType="application/vnd.rar" />
+                <data android:mimeType="application/x-tar" />
+                <data android:mimeType="application/gzip" />
+                <data android:mimeType="application/x-gzip" />
+                <data android:mimeType="application/x-bzip2" />
+                <data android:mimeType="application/x-xz" />
+                <data android:mimeType="application/x-iso9660-image" />
+                <data android:mimeType="application/zstd" />
+                <data android:mimeType="application/x-zstd" />
+                <data android:mimeType="application/x-lz4" />
+                <data android:mimeType="application/java-archive" />
+                <data android:mimeType="application/vnd.android.package-archive" />
+                <data android:mimeType="application/vnd.comicbook+zip" />
+                <data android:mimeType="application/vnd.comicbook-rar" />
+                <data android:mimeType="application/epub+zip" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.zip" />
+                <data android:pathPattern=".*\\.7z" />
+                <data android:pathPattern=".*\\.rar" />
+                <data android:pathPattern=".*\\.tar" />
+                <data android:pathPattern=".*\\.gz" />
+                <data android:pathPattern=".*\\.tgz" />
+                <data android:pathPattern=".*\\.bz2" />
+                <data android:pathPattern=".*\\.tbz2" />
+                <data android:pathPattern=".*\\.xz" />
+                <data android:pathPattern=".*\\.txz" />
+                <data android:pathPattern=".*\\.iso" />
+                <data android:pathPattern=".*\\.zst" />
+                <data android:pathPattern=".*\\.tzst" />
+                <data android:pathPattern=".*\\.lz4" />
+                <data android:pathPattern=".*\\.cab" />
+                <data android:pathPattern=".*\\.jar" />
+                <data android:pathPattern=".*\\.apk" />
+                <data android:pathPattern=".*\\.apkm" />
+                <data android:pathPattern=".*\\.apks" />
+                <data android:pathPattern=".*\\.xapk" />
+                <data android:pathPattern=".*\\.cbz" />
+                <data android:pathPattern=".*\\.cbr" />
+                <data android:pathPattern=".*\\.epub" />
+            </intent-filter>
+        </activity>
+
+        <!-- 3D Model Viewer -->
+        <activity
+            android:name=".screen.viewer.model3d.ModelViewerActivity"
+            android:exported="true"
+            android:label="@string/title_activity_3d_viewer"
+            android:theme="@style/Theme.FileExplorer"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode"
+            android:documentLaunchMode="intoExisting"
+            android:autoRemoveFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:mimeType="model/*" />
+                <data android:mimeType="application/sla" />
+                <data android:mimeType="application/vnd.ms-pki.stl" />
+                <data android:mimeType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.glb" />
+                <data android:pathPattern=".*\\.gltf" />
+                <data android:pathPattern=".*\\.obj" />
+                <data android:pathPattern=".*\\.stl" />
+                <data android:pathPattern=".*\\.ply" />
+                <data android:pathPattern=".*\\.3mf" />
+                <data android:pathPattern=".*\\.off" />
+            </intent-filter>
+        </activity>
+
         <!-- SAF File & Folder Picker Activity -->
         <activity
             android:name=".screen.picker.FilePickerActivity"
@@ -584,12 +708,72 @@
             android:name=".screen.main.MainActivity"
             android:exported="true"
             android:theme="@style/Theme.FileExplorer"
-            android:windowSoftInputMode="adjustResize">
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity-alias
+            android:name=".LauncherAliasDefault"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name"
+            android:targetActivity=".screen.main.MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherAliasPrism"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/launcher_name_prism"
+            android:targetActivity=".screen.main.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherAliasFiles"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/launcher_name_files"
+            android:targetActivity=".screen.main.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherAliasExplorer"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/launcher_name_explorer"
+            android:targetActivity=".screen.main.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherAliasPrismFileExplorer"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/launcher_name_full"
+            android:targetActivity=".screen.main.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <activity
             android:name=".screen.share.ShareReceiverActivity"
@@ -633,6 +817,34 @@
             android:name=".screen.main.tab.files.service.WebSharingForegroundService"
             android:foregroundServiceType="dataSync" />
 
+        <service
+            android:name=".screen.main.tab.files.service.FtpTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_ftp"
+            android:label="@string/qs_tile_ftp"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
+
+        <service
+            android:name=".screen.main.tab.files.service.WebSharingTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_web_share"
+            android:label="@string/qs_tile_web_share"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
+
         <!-- WorkManager foreground service declaration for Android 14+ (API 34+) -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
@@ -660,7 +872,7 @@
 
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="com.techflyers.compose.file.explorer.provider"
+            android:authorities="${applicationId}.provider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data

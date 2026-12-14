@@ -1,16 +1,26 @@
+import com.android.build.api.instrumentation.AsmClassVisitorFactory
+import com.android.build.api.instrumentation.ClassContext
+import com.android.build.api.instrumentation.ClassData
+import com.android.build.api.instrumentation.FramesComputationMode
+import com.android.build.api.instrumentation.InstrumentationParameters
+import com.android.build.api.instrumentation.InstrumentationScope
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.MethodVisitor
+import org.objectweb.asm.Opcodes
 import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.jetbrains.kotlin.android)
     alias(libs.plugins.compose.compiler)
+    alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.baselineprofile)
 }
 
 android {
     namespace = "com.techflyers.compose.file.explorer"
-    compileSdk = 36
-    compileSdkExtension = 19
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
@@ -28,6 +38,10 @@ android {
 
     buildFeatures {
         viewBinding = true
+    }
+
+    androidResources {
+        generateLocaleConfig = true
     }
 
     signingConfigs {
@@ -49,6 +63,8 @@ android {
 
     buildTypes {
         debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
             val releaseSigning = signingConfigs.getByName("release")
             if (releaseSigning.storeFile != null) {
                 signingConfig = releaseSigning
@@ -56,6 +72,7 @@ android {
         }
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
             val releaseSigning = signingConfigs.getByName("release")
             signingConfig = if (releaseSigning.storeFile != null) {
                 releaseSigning
@@ -72,6 +89,10 @@ android {
     packaging {
         resources {
             excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+            excludes += setOf("META-INF/LICENSE.md", "META-INF/NOTICE.md") // duplicated across BouncyCastle jars
+            // APKEditor.jar bundles framework stubs for API 22-35. Its merger only needs the newest, and its
+            // scan reaches android-35 only if android-34 is present, so keep those two and drop the rest.
+            excludes += (22..33).map { "frameworks/android/android-$it.apk" }
         }
     }
 
@@ -82,25 +103,40 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_17.toString()
-        apiVersion = "1.9"
-    }
-
     baselineProfile {
         dexLayoutOptimization = true
     }
 
     packaging {
         jniLibs.useLegacyPackaging = true
+        // Keep 32-bit x86 out, and exclude on-demand LibVLC & Filament .so libraries so they
+        // add zero APK size until downloaded into noBackupFilesDir at runtime.
+        jniLibs.excludes += setOf(
+            "**/x86/*.so",
+            "**/libvlc.so",
+            "**/libvlcjni.so",
+            "**/libc++_shared.so",
+            "**/libfilament-jni.so",
+            "**/libgltfio-jni.so",
+            "**/libfilament-utils-jni.so"
+        )
     }
 
     splits {
         abi {
             isEnable = true
             reset()
-            include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
-            isUniversalApk = true
+            // Local builds default to arm64-v8a only; CI or -Pabis=all builds every ABI + universal APK.
+            val abisProp = providers.gradleProperty("abis").orNull
+            val buildAllAbis = abisProp == "all" || (abisProp == null && System.getenv("CI") == "true")
+            val abis = when {
+                // No 32-bit x86: lib7za.so and libtectonic.so have no x86 build
+                buildAllAbis -> listOf("armeabi-v7a", "arm64-v8a", "x86_64")
+                abisProp != null -> abisProp.split(",")
+                else -> listOf("arm64-v8a")
+            }
+            include(*abis.toTypedArray())
+            isUniversalApk = buildAllAbis
         }
     }
 
@@ -120,9 +156,11 @@ dependencies {
     implementation(project(":terminal-view"))
     implementation(project(":proot"))
     implementation(project(":link2symlink"))
+    implementation(project(":usb-fs"))
 
     // Local/File-based dependencies
     implementation(files("libs/APKEditor.jar"))
+    implementation(files("libs/mupdf-fitz-slim.aar"))
 
     // AndroidX - Core & Lifecycle
     implementation(libs.androidx.activity.compose)
@@ -137,7 +175,6 @@ dependencies {
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.icons.extended)
     implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.ui.tooling.preview.android)
 
     // Other Jetpack & Android Libraries
     implementation(libs.androidx.datastore)
@@ -147,6 +184,16 @@ dependencies {
     implementation(libs.androidx.media3.ui.compose)
     implementation(libs.nextlib.media3ext)
     implementation(libs.androidx.palette.ktx)
+
+    // On-demand LibVLC Java bindings (native .so downloaded at runtime)
+    implementation(libs.libvlc.all) {
+        exclude(group = "androidx.legacy", module = "legacy-support-v4")
+    }
+
+    // On-demand Google Filament 3D rendering Java bindings (native .so downloaded at runtime)
+    implementation(libs.filament.android)
+    implementation(libs.filament.gltfio)
+    implementation(libs.filament.utils)
 
     // Sora Code Editor
     implementation(libs.sora.editor)
@@ -158,39 +205,25 @@ dependencies {
     implementation(libs.coil.gif)
     implementation(libs.coil.svg)
     implementation(libs.coil.video)
+    implementation(libs.jxl.coder.coil)
+    implementation(libs.avif.coder.coil)
     implementation(libs.zoomable.image.coil3)
     implementation(libs.okio)
 
     // Third-Party UI/Compose Utilities
-    implementation(libs.accompanist.systemuicontroller)
     implementation(libs.cascade.compose)
     implementation(libs.compose.swipebox)
-    implementation(libs.grid)
     implementation(libs.reorderable)
-    implementation(libs.zoomable)
 
     // Third-Party General Utilities
     implementation(libs.apksig)
     implementation(libs.commons.net)
-    implementation(libs.gson)
+    implementation(libs.kotlinx.serialization.json)
     implementation(libs.storage)
     implementation(libs.zip4j)
     implementation(libs.commons.compress)
     implementation(libs.xz)
     implementation(libs.rtfparserkit)
-
-    // Apache POI for legacy .doc / .xls / .ppt fallback conversion
-    implementation("org.apache.poi:poi:3.17")
-    implementation("org.apache.poi:poi-scratchpad:3.17")
-
-    // Markdown Rendering
-    implementation(libs.markwon.core)
-    implementation(libs.markwon.tables)
-    implementation(libs.markwon.latex)
-    implementation(libs.markwon.strikethrough)
-    implementation(libs.markwon.tasklist)
-    implementation(libs.markwon.image)
-    implementation(libs.markwon.html)
 
     // Networking (Convertio API)
     implementation(libs.okhttp)
@@ -198,25 +231,35 @@ dependencies {
     // ONNX Runtime (FileAI Semantic Search)
     implementation(libs.onnxruntime.android)
 
-    // PDF Text Extraction & Decryption (kept for password handling + reflow)
-    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
-
     // Jetpack PDF viewer — native text selection + native Find-in-document
-    implementation("androidx.pdf:pdf-viewer-fragment:1.0.0-alpha19")
-    implementation("androidx.fragment:fragment-compose:1.8.5")
+    implementation("androidx.pdf:pdf-viewer-fragment:1.0.0-beta01")
+    implementation("androidx.fragment:fragment-compose:1.9.1")
+
+    implementation(libs.commonmark)
+    implementation(libs.commonmark.ext.gfm.tables)
+    implementation(libs.commonmark.ext.gfm.strikethrough)
+    implementation(libs.commonmark.ext.task.list.items)
+    implementation(libs.commonmark.ext.autolink)
+    implementation(libs.commonmark.ext.footnotes)
+    implementation(libs.commonmark.ext.heading.anchor)
+    implementation(libs.commonmark.ext.yaml.front.matter)
 
     implementation(libs.sshj)
-    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
-    implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
+    implementation("org.bouncycastle:bcpkix-jdk18on:1.87")
 
-    // SMB / CIFS support (discovery & client)
-    implementation(libs.jcifs.ng) {
+    // SMB2/3 client; smbj-rpc (dcerpc) lists shares. Its -jre Guava is excluded so the
+    // -android Guava that Media3 already brings is used instead.
+    implementation(libs.smbj) {
         exclude(group = "org.bouncycastle", module = "bcprov-jdk18on")
-        exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
+    }
+    implementation(libs.smbj.rpc) {
+        exclude(group = "org.bouncycastle", module = "bcprov-jdk18on")
+        exclude(group = "com.google.guava", module = "guava")
     }
 
     // QR Code Generation (offline)
-    implementation("com.google.zxing:core:3.5.3")
+    implementation("com.google.zxing:core:3.5.4")
 
     // Google ML Kit — on-device OCR for images and scanned PDFs
     implementation(libs.mlkit.text.recognition)
@@ -232,4 +275,68 @@ configurations.all {
     exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
     exclude(group = "org.bouncycastle", module = "bcpkix-jdk15to18")
     exclude(group = "org.bouncycastle", module = "bcutil-jdk15to18")
+}
+
+abstract class NativeLoadRedirectVisitorFactory :
+    AsmClassVisitorFactory<InstrumentationParameters.None> {
+
+    override fun createClassVisitor(
+        classContext: ClassContext,
+        nextClassVisitor: ClassVisitor
+    ): ClassVisitor {
+        return object : ClassVisitor(Opcodes.ASM9, nextClassVisitor) {
+            override fun visitMethod(
+                access: Int,
+                name: String?,
+                descriptor: String?,
+                signature: String?,
+                exceptions: Array<out String>?
+            ): MethodVisitor {
+                val mv = super.visitMethod(access, name, descriptor, signature, exceptions)
+                return object : MethodVisitor(Opcodes.ASM9, mv) {
+                    override fun visitMethodInsn(
+                        opcode: Int,
+                        owner: String?,
+                        name: String?,
+                        descriptor: String?,
+                        isInterface: Boolean
+                    ) {
+                        if (opcode == Opcodes.INVOKESTATIC &&
+                            owner == "java/lang/System" &&
+                            name == "loadLibrary" &&
+                            descriptor == "(Ljava/lang/String;)V"
+                        ) {
+                            super.visitMethodInsn(
+                                Opcodes.INVOKESTATIC,
+                                "com/techflyers/compose/file/explorer/engine/DynamicNativeLoader",
+                                "loadLibrary",
+                                "(Ljava/lang/String;)V",
+                                false
+                            )
+                        } else {
+                            super.visitMethodInsn(opcode, owner, name, descriptor, isInterface)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun isInstrumentable(classData: ClassData): Boolean {
+        val name = classData.className
+        return name.startsWith("org.videolan.libvlc.") ||
+            name.startsWith("com.google.android.filament.")
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.instrumentation.transformClassesWith(
+            NativeLoadRedirectVisitorFactory::class.java,
+            InstrumentationScope.ALL
+        ) {}
+        variant.instrumentation.setAsmFramesComputationMode(
+            FramesComputationMode.COPY_FRAMES
+        )
+    }
 }

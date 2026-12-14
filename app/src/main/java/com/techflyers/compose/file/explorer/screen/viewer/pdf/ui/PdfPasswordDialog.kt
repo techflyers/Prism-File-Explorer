@@ -34,7 +34,8 @@ import com.techflyers.compose.file.explorer.R
 fun PdfPasswordDialog(
     onPasswordSubmit: (String) -> Unit,
     onDismiss: () -> Unit,
-    error: String? = null
+    error: String? = null,
+    message: String = "This file is password-protected. Please enter the password to open it."
 ) {
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
@@ -45,7 +46,7 @@ fun PdfPasswordDialog(
         text = {
             Column {
                 Text(
-                    "This file is password-protected. Please enter the password to open it.",
+                    message,
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Spacer(Modifier.height(8.dp))

@@ -25,7 +25,8 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.Shizuk
 import com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager
 import com.techflyers.compose.file.explorer.screen.main.tab.files.ui.extractAndroidAppPackageName
 import com.techflyers.compose.file.explorer.screen.main.tab.files.zip.ArchiveManager
-import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.artifex.mupdf.fitz.Document
+import com.techflyers.compose.file.explorer.screen.viewer.pdf.core.MuPdfEngine
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.io.FileInputStream
@@ -235,6 +236,10 @@ object ExtendedMetadataProvider {
             ext in setOf("zip", "jar", "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "zst", "iso", "lz4", "lzma")
         ) {
             sections += archiveSection(file, displayName)
+        }
+
+        if (ext in FileMimeType.model3dFileType) {
+            sections += model3dSection(file, ext)
         }
 
         if (isTextOrCodeFile(file, ext)) {
@@ -453,10 +458,8 @@ object ExtendedMetadataProvider {
             opts.outMimeType?.takeIf { it.isNotBlank() }?.let {
                 fields += MetadataField("Decoded Format", it)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                opts.outConfig?.let { fields += MetadataField("Pixel Config", it.name) }
-                opts.outColorSpace?.let { fields += MetadataField("Color Space (ICC)", it.name) }
-            }
+            opts.outConfig?.let { fields += MetadataField("Pixel Config", it.name) }
+            opts.outColorSpace?.let { fields += MetadataField("Color Space (ICC)", it.name) }
         }
 
         // 2. SVG viewBox inspection
@@ -523,7 +526,7 @@ object ExtendedMetadataProvider {
             add(ExifInterface.TAG_DATETIME_ORIGINAL, "Date Taken")
             add(ExifInterface.TAG_DATETIME_DIGITIZED, "Date Digitized")
             add(ExifInterface.TAG_DATETIME, "EXIF Modified Date")
-            add(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, "Timezone Offset")
+            add("OffsetTimeOriginal", "Timezone Offset") // ExifInterface.TAG_OFFSET_TIME_ORIGINAL; the constant is missing in newer exifinterface
 
             add(ExifInterface.TAG_F_NUMBER, "Aperture") { "f/$it" }
             add(ExifInterface.TAG_EXPOSURE_TIME, "Exposure Time") { raw ->
@@ -781,29 +784,44 @@ object ExtendedMetadataProvider {
             }
         }
 
-        // 2. PDFBox for PDF version, encryption, and document information dictionary
+        // 2. MuPDF for PDF version, encryption, and document information dictionary
         runCatching {
-            PDDocument.load(file).use { doc ->
+            MuPdfEngine.useDocument(file) { doc ->
                 if (fields.none { it.label == "Page Count" }) {
-                    fields += MetadataField("Page Count", doc.numberOfPages.toString())
+                    fields += MetadataField("Page Count", doc.countPages().toString())
                 }
-                fields += MetadataField("PDF Version", doc.version.toString())
-                fields += MetadataField("Encrypted", if (doc.isEncrypted) "Yes" else "No")
-                val info = doc.documentInformation
-                if (info != null) {
-                    info.title?.takeIf { it.isNotBlank() }?.let { fields += MetadataField("Title", it) }
-                    info.author?.takeIf { it.isNotBlank() }?.let { fields += MetadataField("Author", it) }
-                    info.subject?.takeIf { it.isNotBlank() }?.let { fields += MetadataField("Subject", it) }
-                    info.keywords?.takeIf { it.isNotBlank() }?.let { fields += MetadataField("Keywords", it) }
-                    info.creator?.takeIf { it.isNotBlank() }?.let { fields += MetadataField("Creator App", it) }
-                    info.producer?.takeIf { it.isNotBlank() }?.let { fields += MetadataField("PDF Producer", it) }
-                    info.creationDate?.time?.let { fields += MetadataField("PDF Created", dateTimeFormatter.format(it)) }
-                    info.modificationDate?.time?.let { fields += MetadataField("PDF Modified", dateTimeFormatter.format(it)) }
+                val pdfVersion = doc.getMetaData(Document.META_FORMAT)
+                    ?.trim()
+                    ?.removePrefix("PDF")
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: doc.asPDF()?.let { pdf ->
+                        val v = pdf.version
+                        if (v > 0) "${v / 10}.${v % 10}" else null
+                    }
+                if (!pdfVersion.isNullOrBlank()) {
+                    fields += MetadataField("PDF Version", pdfVersion)
+                }
+                val isEncrypted = doc.needsPassword() ||
+                    doc.asPDF()?.let { pdf -> !pdf.getTrailer().get("Encrypt").isNull } == true
+                fields += MetadataField("Encrypted", if (isEncrypted) "Yes" else "No")
+
+                doc.getMetaData(Document.META_INFO_TITLE)?.takeIf { it.isNotBlank() }?.let { fields += MetadataField("Title", it) }
+                doc.getMetaData(Document.META_INFO_AUTHOR)?.takeIf { it.isNotBlank() }?.let { fields += MetadataField("Author", it) }
+                doc.getMetaData(Document.META_INFO_SUBJECT)?.takeIf { it.isNotBlank() }?.let { fields += MetadataField("Subject", it) }
+                doc.getMetaData(Document.META_INFO_KEYWORDS)?.takeIf { it.isNotBlank() }?.let { fields += MetadataField("Keywords", it) }
+                doc.getMetaData(Document.META_INFO_CREATOR)?.takeIf { it.isNotBlank() }?.let { fields += MetadataField("Creator App", it) }
+                doc.getMetaData(Document.META_INFO_PRODUCER)?.takeIf { it.isNotBlank() }?.let { fields += MetadataField("PDF Producer", it) }
+                MuPdfEngine.parsePdfDate(doc.getMetaData(Document.META_INFO_CREATIONDATE))?.let {
+                    fields += MetadataField("PDF Created", dateTimeFormatter.format(it))
+                }
+                MuPdfEngine.parsePdfDate(doc.getMetaData(Document.META_INFO_MODIFICATIONDATE))?.let {
+                    fields += MetadataField("PDF Modified", dateTimeFormatter.format(it))
                 }
             }
         }
 
-        // 3. Fallback header scan for PDF version and encryption if PDFBox failed (e.g. password-protected)
+        // 3. Fallback header scan for PDF version and encryption if MuPDF failed (e.g. password-protected)
         if (fields.none { it.label == "PDF Version" }) {
             runCatching {
                 val header = file.inputStream().bufferedReader().use { it.readLine().orEmpty() }
@@ -1399,6 +1417,19 @@ object ExtendedMetadataProvider {
 
     private fun MediaFormat.getFloatOrNull(key: String): Float? =
         runCatching { if (containsKey(key)) getFloat(key) else null }.getOrNull()
+
+    private fun model3dSection(file: File, ext: String): MetadataSection {
+        val stats = com.techflyers.compose.file.explorer.screen.viewer.model3d.loader.ModelParsers.inspectQuickMetadata(file)
+        val fields = mutableListOf<MetadataField>()
+        fields += MetadataField("Format", stats?.formatLabel ?: ext.uppercase())
+        if (stats != null && stats.triangleCount > 0) {
+            fields += MetadataField("Triangles", stats.triangleCount.toString())
+            fields += MetadataField("Vertices", stats.vertexCount.toString())
+            if (stats.meshCount > 0) fields += MetadataField("Mesh Primitives", stats.meshCount.toString())
+            fields += MetadataField("Vertex Colors", if (stats.hasVertexColors) "Yes" else "No")
+        }
+        return MetadataSection("3D Model", fields)
+    }
 
     private tailrec fun gcd(a: Int, b: Int): Int = if (b == 0) a else gcd(b, a % b)
 }

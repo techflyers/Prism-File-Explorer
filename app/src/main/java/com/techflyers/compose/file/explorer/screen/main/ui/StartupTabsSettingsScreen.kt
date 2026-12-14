@@ -35,7 +35,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
@@ -48,7 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.google.accompanist.systemuicontroller.rememberSystemUiController
+import com.techflyers.compose.file.explorer.common.ui.DialogStatusBar
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.App.Companion.logger
 import com.techflyers.compose.file.explorer.R
@@ -109,11 +108,7 @@ fun StartupTabsSettingsScreen(
             )
         ) {
             val color = MaterialTheme.colorScheme.surfaceContainerHigh
-            val systemUiController = rememberSystemUiController()
-            DisposableEffect(systemUiController, useDarkIcons) {
-                systemUiController.setStatusBarColor(color = color, darkIcons = useDarkIcons)
-                onDispose {}
-            }
+            DialogStatusBar(color = color, darkIcons = useDarkIcons)
 
             LaunchedEffect(Unit) {
                 val startupTabsObj = try {

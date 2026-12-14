@@ -83,6 +83,7 @@ import com.techflyers.compose.file.explorer.screen.main.ui.NFileDrawerContent
 import com.techflyers.compose.file.explorer.screen.main.tab.nfile_tools.*
 import com.techflyers.compose.file.explorer.screen.main.tab.nfile_tools.ui.*
 import com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager
+import com.techflyers.compose.file.explorer.usb.UsbOtgManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -95,6 +96,13 @@ import androidx.compose.ui.input.pointer.positionChange
 
 
 class MainActivity : BaseActivity() {
+    companion object {
+        /** Extra used by the Quick Settings tiles to open a tool tab. */
+        const val EXTRA_OPEN_TOOL = "open_tool"
+        const val TOOL_FTP = "ftp"
+        const val TOOL_WEB_SHARE = "web_share"
+    }
+
     private val HOME_SCREEN_SHORTCUT_EXTRA_KEY = "filePath"
     private var isRestoringFromSavedState = false
 
@@ -104,6 +112,8 @@ class MainActivity : BaseActivity() {
         enableEdgeToEdge()
         // Initialize Shizuku access manager (registers binder listeners)
         ShizukuManager.initialize()
+        // Initialize USB OTG Mass Storage & NTFS/exFAT/FAT32 receiver
+        UsbOtgManager.ensureInitialized(this)
         checkPermissions()
     }
 
@@ -128,29 +138,22 @@ class MainActivity : BaseActivity() {
 
                     var showBatteryPrompt by remember { mutableStateOf(false) }
                     LaunchedEffect(onboardingDone) {
-                        if (onboardingDone && !globalClass.preferencesManager.hasCompletedBatteryOptimizationPrompt) {
+                        // Check the real state every launch: an update or reinstall can turn optimization back on (#130).
+                        if (onboardingDone && !globalClass.preferencesManager.batteryOptimizationReminderDeclined) {
                             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
                             val ignoring = try {
                                 pm?.isIgnoringBatteryOptimizations(packageName) == true
                             } catch (_: Exception) { true }
-                            if (ignoring) {
-                                globalClass.preferencesManager.hasCompletedBatteryOptimizationPrompt = true
-                            } else {
-                                showBatteryPrompt = true
-                            }
+                            showBatteryPrompt = !ignoring
                         }
                     }
                     if (showBatteryPrompt) {
                         AlertDialog(
-                            onDismissRequest = {
-                                globalClass.preferencesManager.hasCompletedBatteryOptimizationPrompt = true
-                                showBatteryPrompt = false
-                            },
+                            onDismissRequest = { showBatteryPrompt = false },
                             title = { Text("Battery optimization") },
                             text = { Text("For reliable background file operations, you can allow the app to ignore battery optimizations. This is optional.") },
                             confirmButton = {
                                 TextButton(onClick = {
-                                    globalClass.preferencesManager.hasCompletedBatteryOptimizationPrompt = true
                                     showBatteryPrompt = false
                                     try {
                                         startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
@@ -165,7 +168,7 @@ class MainActivity : BaseActivity() {
                             },
                             dismissButton = {
                                 TextButton(onClick = {
-                                    globalClass.preferencesManager.hasCompletedBatteryOptimizationPrompt = true
+                                    globalClass.preferencesManager.batteryOptimizationReminderDeclined = true
                                     showBatteryPrompt = false
                                 }) { Text("Don't remind again") }
                             }
@@ -491,13 +494,15 @@ class MainActivity : BaseActivity() {
             val pagerState = rememberPagerState(initialPage = state.selectedTabIndex) {
                 state.tabs.size
             }
-            val activeTabId = state.tabs.getOrNull(state.selectedTabIndex)?.id
+            val activeSlotId = state.tabs.getOrNull(state.selectedTabIndex)?.slotId
 
-            LaunchedEffect(state.selectedTabIndex, activeTabId) {
+            LaunchedEffect(state.selectedTabIndex, activeSlotId) {
                 if (pagerState.currentPage isNot state.selectedTabIndex) {
                     pagerState.scrollToPage(state.selectedTabIndex)
                 }
                 if (!globalClass.preferencesManager.disableTabBar) {
+                    // Wait one frame so in-place slot replacements (e.g. Home -> Storage) settle their measured width
+                    androidx.compose.runtime.withFrameNanos { }
                     val page = state.selectedTabIndex
                     if (page == 0) {
                         state.tabLayoutState.animateScrollToItem(0, 0)
@@ -512,7 +517,7 @@ class MainActivity : BaseActivity() {
                             val itemStart = visibleItem.offset
                             val itemEnd = visibleItem.offset + visibleItem.size
                             if (itemStart < viewportStart) {
-                                state.tabLayoutState.animateScrollToItem(page, 0)
+                                state.tabLayoutState.animateScrollBy((itemStart - viewportStart).toFloat())
                             } else if (itemEnd > viewportEnd) {
                                 val scrollDelta = (itemEnd - viewportEnd).toFloat()
                                 state.tabLayoutState.animateScrollBy(scrollDelta)
@@ -755,6 +760,7 @@ class MainActivity : BaseActivity() {
     private fun hasIntent(): Boolean {
         val i = intent ?: return false
         return i.hasExtra(HOME_SCREEN_SHORTCUT_EXTRA_KEY) ||
+                i.hasExtra(EXTRA_OPEN_TOOL) ||
                 i.hasExtra(android.content.pm.PackageInstaller.EXTRA_STATUS) ||
                 i.hasExtra(com.techflyers.compose.file.explorer.screen.openwith.OpenWithDispatchActivity.EXTRA_OPEN_ARCHIVE) ||
                 i.hasExtra(com.techflyers.compose.file.explorer.screen.openwith.OpenWithDispatchActivity.EXTRA_OPEN_APK) ||
@@ -764,6 +770,13 @@ class MainActivity : BaseActivity() {
     private fun handleIntent() {
         val currentIntent = intent ?: return
         when {
+            currentIntent.hasExtra(EXTRA_OPEN_TOOL) -> {
+                when (currentIntent.getStringExtra(EXTRA_OPEN_TOOL)) {
+                    TOOL_FTP -> globalClass.mainActivityManager.openToolInNewTab(FtpServerTab())
+                    TOOL_WEB_SHARE -> globalClass.mainActivityManager.openToolInNewTab(WebSharingTab())
+                }
+                intent = null
+            }
             currentIntent.hasExtra(android.content.pm.PackageInstaller.EXTRA_STATUS) -> {
                 val status = currentIntent.getIntExtra(
                     android.content.pm.PackageInstaller.EXTRA_STATUS,

@@ -1,13 +1,14 @@
 package com.techflyers.compose.file.explorer.screen.main.tab.files.search.ai
 
 import android.util.Base64
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import com.techflyers.compose.file.explorer.App
-import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.techflyers.compose.file.explorer.common.appJson
+import com.techflyers.compose.file.explorer.screen.main.tab.files.search.DocumentTextExtractor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import java.io.File
 import java.io.FileInputStream
 import java.util.zip.ZipInputStream
@@ -16,6 +17,15 @@ import java.util.zip.ZipInputStream
  * Progress callback for indexing operations.
  */
 typealias IndexProgressCallback = (phase: String, current: Int, total: Int) -> Unit
+
+/** On-disk shape of `.fileai_index.json`. */
+@Serializable
+private data class StoredFileIndex(
+    val version: Int = 2,
+    @SerialName("file_paths") val filePaths: List<String>,
+    @SerialName("file_hashes") val fileHashes: Map<String, String> = emptyMap(),
+    @SerialName("embeddings_b64") val embeddingsB64: List<String>
+)
 
 /**
  * Represents a cached semantic file index with embeddings.
@@ -49,18 +59,17 @@ class FileSearchIndex(
      * Save the index to disk (with fallback to app internal cache if directory is read-only).
      */
     suspend fun save(path: String) = withContext(Dispatchers.IO) {
-        val data = mapOf(
-            "version" to 2,
-            "file_paths" to filePaths,
-            "file_hashes" to fileHashes,
-            "embeddings_b64" to embeddings.map { emb ->
+        val data = StoredFileIndex(
+            filePaths = filePaths,
+            fileHashes = fileHashes,
+            embeddingsB64 = embeddings.map { emb ->
                 val bytes = ByteArray(emb.size * 4)
                 val buffer = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                 for (v in emb) buffer.putFloat(v)
                 Base64.encodeToString(bytes, Base64.NO_WRAP)
             }
         )
-        val json = Gson().toJson(data)
+        val json = appJson.encodeToString(data)
         runCatching {
             val target = File(path)
             target.parentFile?.mkdirs()
@@ -97,16 +106,10 @@ class FileSearchIndex(
                     if (fallback.exists() && fallback.canRead()) fallback else return@withContext null
                 }
 
-                val gson = Gson()
-                val type = object : TypeToken<Map<String, Any>>() {}.type
-                val data: Map<String, Any> = gson.fromJson(file.readText(), type)
-
-                @Suppress("UNCHECKED_CAST")
-                val filePaths = (data["file_paths"] as? List<String>) ?: return@withContext null
-                @Suppress("UNCHECKED_CAST")
-                val fileHashesRaw = (data["file_hashes"] as? Map<String, String>) ?: emptyMap()
-                @Suppress("UNCHECKED_CAST")
-                val embeddingsB64 = (data["embeddings_b64"] as? List<String>) ?: return@withContext null
+                val data = appJson.decodeFromString<StoredFileIndex>(file.readText())
+                val filePaths = data.filePaths
+                val fileHashesRaw = data.fileHashes
+                val embeddingsB64 = data.embeddingsB64
 
                 if (filePaths.size != embeddingsB64.size) return@withContext null
 
@@ -319,7 +322,7 @@ object FileIndexer {
                 ext == ".xlsx" -> extractXlsxText(file)
                 ext == ".pptx" -> extractPptxText(file)
                 ext == ".pdf" -> {
-                    val native = extractPdfText(file)
+                    val native = DocumentTextExtractor.extractPdf(file)
                     if (native.trim().length < 50 && ocrEngine != null) {
                         ocrEngine.extractTextFromPdf(file)
                     } else {
@@ -406,16 +409,6 @@ object FileIndexer {
                 }
             }
             sb.toString()
-        } catch (_: Exception) { "" }
-    }
-
-    private fun extractPdfText(file: File): String {
-        return try {
-            PDFBoxResourceLoader.init(App.globalClass)
-            val document = com.tom_roush.pdfbox.pdmodel.PDDocument.load(file)
-            document.use { doc ->
-                com.tom_roush.pdfbox.text.PDFTextStripper().getText(doc)
-            }
         } catch (_: Exception) { "" }
     }
 }

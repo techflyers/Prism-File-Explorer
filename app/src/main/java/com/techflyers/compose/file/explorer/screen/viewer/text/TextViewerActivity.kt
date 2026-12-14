@@ -29,6 +29,8 @@ import com.techflyers.compose.file.explorer.screen.textEditor.intelligent.AutoCl
 import com.techflyers.compose.file.explorer.screen.textEditor.ui.BottomBarView
 import com.techflyers.compose.file.explorer.screen.textEditor.ui.InfoBar
 import com.techflyers.compose.file.explorer.screen.textEditor.ui.JumpToPositionDialog
+import com.techflyers.compose.file.explorer.screen.textEditor.ui.LanguageSelectorDialog
+import com.techflyers.compose.file.explorer.screen.textEditor.ui.PrettyPrintUnlockDialog
 import com.techflyers.compose.file.explorer.screen.textEditor.ui.SearchPanel
 import com.techflyers.compose.file.explorer.screen.textEditor.ui.WarningDialog
 import com.techflyers.compose.file.explorer.screen.viewer.ViewerActivity
@@ -119,7 +121,9 @@ class TextViewerActivity : ViewerActivity() {
                                     subscribeAlways<ContentChangeEvent> {
                                         textViewerInstance.content = it.editor.text.toString()
                                         if (it.changedText.length == 1) {
-                                            val ext = textViewerInstance.uriContent.extension ?: ""
+                                            val ext = textViewerInstance.activeLanguageType.extensions.firstOrNull()
+                                                ?: textViewerInstance.uriContent.extension
+                                                ?: ""
                                             AutoCloseTag.handleInsertChar(it.changedText[0], this, ext)
                                         }
                                         textViewerInstance.requireSave = true
@@ -157,9 +161,38 @@ class TextViewerActivity : ViewerActivity() {
                             }
                         }
 
+                        if (textViewerInstance.showPrettyPrintUnlockDialog) {
+                            PrettyPrintUnlockDialog(
+                                onUnlockAndPrettyPrint = {
+                                    globalClass.preferencesManager.readOnly = false
+                                    codeEditor.editable = true
+                                    textViewerInstance.showPrettyPrintUnlockDialog = false
+                                    codeEditor.formatCodeAsync()
+                                },
+                                onDismiss = {
+                                    textViewerInstance.showPrettyPrintUnlockDialog = false
+                                }
+                            )
+                        }
+
+                        if (textViewerInstance.showLanguageSelectorDialog) {
+                            LanguageSelectorDialog(
+                                currentScope = textViewerInstance.activeLanguageType.textmateScope,
+                                onAutoDetect = { textViewerInstance.autoDetectLanguageForEditor(codeEditor) },
+                                onSelectLanguage = { selectedType ->
+                                    textViewerInstance.applyFileType(codeEditor, selectedType, autoDetected = false)
+                                },
+                                onDismiss = { textViewerInstance.showLanguageSelectorDialog = false }
+                            )
+                        }
+
                         ToolbarView(textViewerInstance, codeEditor, onBackPressedDispatcher)
                         HorizontalDivider()
-                        InfoBar(textViewerInstance.activitySubtitle)
+                        InfoBar(
+                            subtitle = textViewerInstance.activitySubtitle,
+                            languageBadge = textViewerInstance.languageBadgeText,
+                            onLanguageClick = { textViewerInstance.showLanguageSelectorDialog = true }
+                        )
                         AndroidView(
                             modifier = Modifier
                                 .weight(1f)

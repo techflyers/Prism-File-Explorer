@@ -24,6 +24,8 @@ class OfficeEngineService : Service() {
         const val KEY_INPUT = "input"
         const val KEY_OUTPUT = "output"
         const val KEY_PASSWORD = "password"
+        const val KEY_FORMAT = "format"
+        val ALLOWED_FORMATS = setOf("pdf", "xlsx")
         const val KEY_OK = "ok"
         const val KEY_ERROR = "error"
         const val KEY_NEEDS_PASSWORD = "needsPassword"
@@ -53,7 +55,8 @@ class OfficeEngineService : Service() {
         try {
             val input = File(requireNotNull(data.getString(KEY_INPUT)))
             val output = File(requireNotNull(data.getString(KEY_OUTPUT)))
-            OfficeEngineRuntime.convertToPdf(this, input, output, data.getString(KEY_PASSWORD))
+            val format = data.getString(KEY_FORMAT)?.takeIf { it in ALLOWED_FORMATS } ?: "pdf"
+            OfficeEngineRuntime.convertToPdf(this, input, output, data.getString(KEY_PASSWORD), format)
             reply.putBoolean(KEY_OK, true)
         } catch (e: OfficeEngineRuntime.ConversionException) {
             reply.putString(KEY_ERROR, e.message)

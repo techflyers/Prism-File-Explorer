@@ -18,6 +18,7 @@ import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
+import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.R
 import com.techflyers.compose.file.explorer.common.MimeTypeDetector
 import com.techflyers.compose.file.explorer.screen.main.tab.files.service.remote.NetworkConnectionModel
@@ -32,7 +33,7 @@ import java.io.IOException
 class PrismDocumentsProvider : DocumentsProvider() {
 
     companion object {
-        const val AUTHORITY = "com.techflyers.compose.file.explorer.documents"
+        val AUTHORITY get() = "${globalClass.packageName}.documents"
         private const val REMOTE_PREFIX = "remote:"
 
         private val DEFAULT_ROOT_PROJECTION = arrayOf(
@@ -337,7 +338,7 @@ class PrismDocumentsProvider : DocumentsProvider() {
             val conn = getConnection(connId) ?: return result
             val client = RemoteConnectionPool.clientFor(conn)
             val matches = mutableListOf<com.techflyers.compose.file.explorer.screen.main.tab.files.service.remote.RemoteFileItem>()
-            searchRemoteFiles(client, "/", query.lowercase(), matches, maxCount = 64, maxDepth = 3)
+            searchRemoteFiles(client, RemotePaths.normalize(conn.rootPath), query.lowercase(), matches, maxCount = 64, maxDepth = 3)
 
             for (item in matches) {
                 val childDocId = buildRemoteDocId(connId, item.path)
@@ -456,8 +457,9 @@ class PrismDocumentsProvider : DocumentsProvider() {
             val client = RemoteConnectionPool.clientFor(conn)
 
             val cacheDir = File(context?.cacheDir, "saf_remote_cache/$connId").apply { mkdirs() }
-            val fileName = RemotePaths.name(remotePath)
-            val localFile = File(cacheDir, fileName)
+            val fileName = File(RemotePaths.name(remotePath)).name.ifBlank { "file" }
+            val pathHash = Integer.toHexString(remotePath.hashCode())
+            val localFile = File(cacheDir, "${pathHash}_$fileName")
 
             client.downloadFile(remotePath, localFile.absolutePath) {}
             val accessMode = ParcelFileDescriptor.parseMode(mode)

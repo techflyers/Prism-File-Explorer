@@ -158,7 +158,7 @@ abstract class ContentHolder {
 
     fun isApkBundle(): Boolean = apkBundleFileType.contains(extension.lowercase())
 
-    fun isHidden(): Boolean = displayName.startsWith(".")
+    open fun isHidden(): Boolean = displayName.startsWith(".")
 
     suspend fun getFormattedFileCount(filesCount: Int, foldersCount: Int): String {
         return buildString {

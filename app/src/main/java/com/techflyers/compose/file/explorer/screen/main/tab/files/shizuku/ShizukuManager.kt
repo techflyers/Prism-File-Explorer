@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.util.Base64
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.os.BundleCompat
@@ -35,6 +36,9 @@ object ShizukuManager {
         private set
 
     var isBinderAlive by mutableStateOf(false)
+        private set
+
+    var permissionDeniedVersion by mutableIntStateOf(0)
         private set
 
     var isRootAvailable by mutableStateOf(false)
@@ -66,7 +70,11 @@ object ShizukuManager {
 
     private val requestResultListener = Shizuku.OnRequestPermissionResultListener { _, result ->
         isShizukuGranted = result == PackageManager.PERMISSION_GRANTED
-        if (isShizukuGranted) accessMode = AccessMode.SHIZUKU
+        if (isShizukuGranted) {
+            accessMode = AccessMode.SHIZUKU
+        } else {
+            permissionDeniedVersion++
+        }
     }
 
     fun initialize() {

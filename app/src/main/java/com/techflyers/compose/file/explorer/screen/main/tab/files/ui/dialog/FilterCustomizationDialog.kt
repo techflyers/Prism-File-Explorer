@@ -127,6 +127,7 @@ fun FilterCustomizationDialog(
                 Text(if (isAddingNew) "Add Filter" else "Edit Filter")
             },
             text = {
+                val isTimeEdit = current?.isTimeFilter() == true
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = nameInput,
@@ -136,29 +137,42 @@ fun FilterCustomizationDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
-                        value = extInput,
-                        onValueChange = { extInput = it },
-                        label = { Text("File Extensions (comma-separated)") },
-                        placeholder = { Text("e.g. jpg, png, webp (or __folder__ for folders)") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
-                        text = "Enter extensions separated by commas without dots (e.g. mp4, mkv, mov). Use __folder__ to match directories.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    if (!isTimeEdit) {
+                        OutlinedTextField(
+                            value = extInput,
+                            onValueChange = { extInput = it },
+                            label = { Text("File Extensions (comma-separated)") },
+                            placeholder = { Text("e.g. jpg, png, webp (or __folder__ for folders)") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "Enter extensions separated by commas without dots (e.g. mp4, mkv, mov). Use __folder__ to match directories.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Text(
+                            text = "Dynamic time filter chip. Reorder, rename, toggle, or remove it here; choose time presets & custom ranges from its dropdown.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         val trimmedName = nameInput.trim()
-                        val parsedExts = extInput
-                            .split(",", ";", " ")
-                            .map { it.trim().lowercase().removePrefix(".") }
-                            .filter { it.isNotEmpty() }
-                            .distinct()
+                        val isTimeEdit = current?.isTimeFilter() == true
+                        val parsedExts = if (isTimeEdit) {
+                            listOf("__time__")
+                        } else {
+                            extInput
+                                .split(",", ";", " ")
+                                .map { it.trim().lowercase().removePrefix(".") }
+                                .filter { it.isNotEmpty() }
+                                .distinct()
+                        }
                         if (trimmedName.isNotEmpty() && parsedExts.isNotEmpty()) {
                             if (isAddingNew) {
                                 val newId = "custom_${System.currentTimeMillis()}"
@@ -371,7 +385,8 @@ fun FilterCustomizationDialog(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = item.extensions.joinToString(", "),
+                                        text = if (item.isTimeFilter()) "Dynamic time filter & custom ranges"
+                                        else item.extensions.joinToString(", "),
                                         style = MaterialTheme.typography.bodySmall,
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,

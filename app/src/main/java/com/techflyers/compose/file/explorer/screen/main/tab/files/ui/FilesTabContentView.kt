@@ -4,16 +4,38 @@ import android.content.res.Configuration
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
+import com.techflyers.compose.file.explorer.R
+import com.techflyers.compose.file.explorer.common.showMsg
+import com.techflyers.compose.file.explorer.saf.SafStorageManager
+import com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager
+import java.io.File
 import com.techflyers.compose.file.explorer.screen.main.tab.files.FilesTab
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.VirtualFileHolder
@@ -75,8 +97,59 @@ fun ColumnScope.FilesTabContentView(tab: FilesTab) {
                 }
             }
             InfoRow()
+            if (tab.showTextFilterBar && tab.activeFolder !is VirtualFileHolder) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = tab.filterQuery,
+                        onValueChange = {
+                            tab.filterQuery = it
+                            tab.updateContentSnapshot()
+                            tab.pruneSelectionToVisible()
+                        },
+                        singleLine = true,
+                        placeholder = { Text("Filter current folder…") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        trailingIcon = {
+                            IconButton(
+                                onClick = {
+                                    if (tab.filterQuery.isNotEmpty()) {
+                                        tab.filterQuery = ""
+                                        tab.updateContentSnapshot()
+                                        tab.pruneSelectionToVisible()
+                                    } else {
+                                        tab.showTextFilterBar = false
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Clear or close filter",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
             HorizontalDivider(modifier = Modifier, thickness = 1.dp)
-            FilesList(tab)
+            if (tab.isTreeViewEnabled && tab.activeFolder !is VirtualFileHolder) {
+                DirectoryTreeView(tab = tab, modifier = Modifier.weight(1f))
+            } else {
+                FilesList(tab)
+            }
             if (filterAtBottom) {
                 HorizontalDivider(modifier = Modifier, thickness = 0.5.dp)
                 if (tab.activeFolder is VirtualFileHolder) {
@@ -187,7 +260,11 @@ fun Dialogs(tab: FilesTab) {
     FilePropertiesDialog(
         show = dialogsState.value.showFileProperties,
         tab = tab,
-        onDismissRequest = { tab.toggleFilePropertiesDialog(false) }
+        customSelection = tab.propertiesSelectionOverride,
+        onDismissRequest = {
+            tab.propertiesSelectionOverride = null
+            tab.toggleFilePropertiesDialog(false)
+        }
     )
 
     SavedDirectoryComparisonDialog(
@@ -265,4 +342,66 @@ fun Dialogs(tab: FilesTab) {
     DragDropActionDialog(tab = tab)
 
     CopyHereConfirmationDialog(tab = tab)
+
+    LaunchedEffect(
+        ShizukuManager.isShizukuGranted,
+        ShizukuManager.accessMode,
+        ShizukuManager.permissionDeniedVersion,
+        tab.pendingShizukuPermissionFolder
+    ) {
+        val pendingFolder = tab.pendingShizukuPermissionFolder
+        if (pendingFolder != null && ShizukuManager.isPrivileged) {
+            tab.pendingShizukuPermissionFolder = null
+            tab.openFolder(pendingFolder)
+        } else if (pendingFolder != null && ShizukuManager.permissionDeniedVersion > 0 && !ShizukuManager.isShizukuGranted) {
+            tab.pendingShizukuPermissionFolder = null
+        }
+    }
+
+    val autoLaunchPath = tab.pendingAutoLaunchSystemFilesPath
+    if (autoLaunchPath != null) {
+        val context = LocalContext.current
+        LaunchedEffect(autoLaunchPath) {
+            tab.pendingAutoLaunchSystemFilesPath = null
+            if (!SafStorageManager.launchSystemFilesActivity(context, autoLaunchPath)) {
+                showMsg("System Files app not found")
+            }
+        }
+    }
+
+    val restrictedFolderPath = tab.pendingSystemFilesConfirmPath
+    if (restrictedFolderPath != null) {
+        val context = LocalContext.current
+        val folderName = File(restrictedFolderPath).name.ifBlank { restrictedFolderPath }
+        AlertDialog(
+            onDismissRequest = { tab.pendingSystemFilesConfirmPath = null },
+            title = { Text("Restricted folder") },
+            text = {
+                Text(
+                    if (ShizukuManager.isShizukuInstalled) {
+                        "Android restricts direct access to \"$folderName\" unless ${ShizukuManager.detectedManagerName} is running. Do you want to open it in the system Files app instead?"
+                    } else {
+                        "Android restricts direct access to \"$folderName\" without Shizuku. Do you want to open this folder in the system Files app?"
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        tab.pendingSystemFilesConfirmPath = null
+                        if (!SafStorageManager.launchSystemFilesActivity(context, restrictedFolderPath)) {
+                            showMsg("System Files app not found")
+                        }
+                    }
+                ) {
+                    Text("Open System Files")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { tab.pendingSystemFilesConfirmPath = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
 }

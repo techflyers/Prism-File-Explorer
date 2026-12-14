@@ -10,14 +10,15 @@ import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
+import com.techflyers.compose.file.explorer.common.appJson
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
+import kotlinx.serialization.Serializable
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
+@Serializable
 data class ScheduledFileTask(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -34,20 +35,18 @@ data class ScheduledFileTask(
 object ScheduledTaskStore {
     private const val PREFS = "scheduled_file_tasks"
     private const val KEY = "tasks"
-    private val gson = Gson()
 
     fun load(): List<ScheduledFileTask> {
         val json = prefs().getString(KEY, "[]") ?: "[]"
         return try {
-            val type = object : TypeToken<List<ScheduledFileTask>>() {}.type
-            gson.fromJson(json, type) ?: emptyList()
+            appJson.decodeFromString<List<ScheduledFileTask>>(json)
         } catch (_: Exception) {
             emptyList()
         }
     }
 
     fun save(tasks: List<ScheduledFileTask>) {
-        prefs().edit().putString(KEY, gson.toJson(tasks)).apply()
+        prefs().edit().putString(KEY, appJson.encodeToString(tasks)).apply()
     }
 
     fun upsert(task: ScheduledFileTask) {

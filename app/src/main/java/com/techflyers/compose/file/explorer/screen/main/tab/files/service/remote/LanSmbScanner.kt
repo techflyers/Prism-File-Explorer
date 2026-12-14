@@ -4,8 +4,6 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
-import jcifs.context.SingletonContext
-import jcifs.smb.SmbFile
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,29 +24,6 @@ class LanSmbScanner(private val context: Context) {
     private var scanJob: Job? = null
     private var nsdDiscoveryListener: NsdManager.DiscoveryListener? = null
 
-    companion object {
-        private var isJcifsInitialized = false
-
-        fun ensureJcifsInitialized() {
-            if (isJcifsInitialized) return
-            synchronized(this) {
-                if (isJcifsInitialized) return
-                try {
-                    val prop = Properties().apply {
-                        setProperty("jcifs.netbios.cachePolicy", "0")
-                        setProperty("jcifs.smb.client.maxVersion", "SMB1")
-                        setProperty("jcifs.smb.client.responseTimeout", "3000")
-                        setProperty("jcifs.smb.client.soTimeout", "3000")
-                    }
-                    SingletonContext.init(prop)
-                } catch (_: Throwable) {
-                    // Ignore if already initialized
-                }
-                isJcifsInitialized = true
-            }
-        }
-    }
-
     fun startScan(scope: CoroutineScope) {
         stopScan()
         _isScanning.value = true
@@ -68,19 +43,12 @@ class LanSmbScanner(private val context: Context) {
 
         scanJob = scope.launch(Dispatchers.IO) {
             try {
-                ensureJcifsInitialized()
-
                 // 1. Start mDNS discovery (_smb._tcp)
                 launch {
                     startMdnsDiscovery { emitServer(it) }
                 }
 
-                // 2. Query Computer Browser Service (NetServerEnum)
-                launch {
-                    scanComputerBrowserService { emitServer(it) }
-                }
-
-                // 3. Scan local IPv4 subnets (NetBIOS + Port 445 TCP probe)
+                // 2. Scan local IPv4 subnets (NetBIOS + Port 445 TCP probe)
                 val localAddresses = getLocalAddresses()
                 val semaphore = Semaphore(40)
                 coroutineScope {
@@ -116,13 +84,7 @@ class LanSmbScanner(private val context: Context) {
 
     private suspend fun probeAddress(address: Inet4Address, onFound: (LanSmbServer) -> Unit) {
         // Strategy A: NetBIOS Name Service lookup (UDP 137)
-        var netbiosHost: String? = null
-        try {
-            val nameServiceClient = SingletonContext.getInstance().nameServiceClient
-            val nbtAddresses = nameServiceClient.getNbtAllByAddress(address.hostAddress)
-            netbiosHost = nbtAddresses?.firstOrNull()?.hostName
-        } catch (_: Throwable) {
-        }
+        val netbiosHost = queryNetbiosName(address)
 
         if (!netbiosHost.isNullOrBlank()) {
             onFound(LanSmbServer(host = netbiosHost, address = address, discoveryMethod = "NetBIOS"))
@@ -166,40 +128,76 @@ class LanSmbScanner(private val context: Context) {
         }
     }
 
-    private fun scanComputerBrowserService(onFound: (LanSmbServer) -> Unit) {
+    /** NetBIOS node status (NBSTAT) query on UDP 137; returns the host's unique machine name. */
+    private fun queryNetbiosName(address: InetAddress): String? {
         try {
-            @Suppress("DEPRECATION")
-            val lan = SmbFile("smb://")
-            val domains = try {
-                lan.listFiles()
-            } catch (_: Throwable) {
-                null
-            } ?: return
+            // Name "*" padded with zero bytes, type NBSTAT
+            val request = nbnsRequest("*", pad = 0, type = 0x21, flags = 0)
 
-            val nameServiceClient = try {
-                SingletonContext.getInstance().nameServiceClient
-            } catch (_: Throwable) {
-                null
-            } ?: return
-
-            for (domain in domains) {
-                val servers = try {
-                    domain.listFiles()
-                } catch (_: Throwable) {
-                    null
-                } ?: continue
-
-                for (server in servers) {
-                    val host = server.name.removeSuffix("/")
-                    val address = try {
-                        nameServiceClient.getByName(host)?.toInetAddress()
-                    } catch (_: Throwable) {
-                        null
-                    } ?: continue
-                    onFound(LanSmbServer(host = host, address = address, discoveryMethod = "Browser"))
+            DatagramSocket().use { socket ->
+                socket.soTimeout = 1000
+                socket.send(DatagramPacket(request, request.size, address, 137))
+                val buf = ByteArray(1024)
+                val response = DatagramPacket(buf, buf.size)
+                socket.receive(response)
+                // Answer: header(12) + name(34) + type/class/ttl/rdlength(10), then a name count and 18-byte entries
+                if (response.length <= 56) return null
+                val count = buf[56].toInt() and 0xFF
+                for (i in 0 until count) {
+                    val o = 57 + i * 18
+                    if (o + 18 > response.length) break
+                    val suffix = buf[o + 15].toInt() and 0xFF
+                    val isGroup = buf[o + 16].toInt() and 0x80 != 0
+                    if (!isGroup && (suffix == 0x00 || suffix == 0x20)) {
+                        return String(buf, o, 15, Charsets.ISO_8859_1).trim().ifEmpty { null }
+                    }
                 }
             }
         } catch (_: Throwable) {
+        }
+        return null
+    }
+
+    companion object {
+        /** NetBIOS name service request (RFC 1002): 12-byte header with one question, encoded name, class IN. */
+        private fun nbnsRequest(name: String, pad: Int, type: Int, flags: Int): ByteArray {
+            val request = ByteArray(50)
+            request[1] = 0x01
+            request[2] = (flags shr 8).toByte()
+            request[3] = flags.toByte()
+            request[5] = 0x01
+            request[12] = 0x20
+            // 16 raw bytes (name, padding, then the suffix 0x20 for "file server" or 0x00 for "*"), each split into two nibble letters
+            for (i in 0 until 16) {
+                val b = if (i == 15) (if (name == "*") 0 else 0x20) else name.getOrNull(i)?.code ?: pad
+                request[13 + 2 * i] = ('A'.code + (b shr 4 and 0xF)).toByte()
+                request[14 + 2 * i] = ('A'.code + (b and 0xF)).toByte()
+            }
+            request[47] = type.toByte()
+            request[49] = 0x01
+            return request
+        }
+
+        /** Broadcast NetBIOS name query, for bare server names ("NAS") that DNS cannot resolve. */
+        fun resolveNetbiosName(name: String): InetAddress? {
+            if (name.isEmpty() || name.length > 15 || name.contains('.') || name.contains(':')) return null
+            try {
+                // Flags: recursion desired + broadcast; type NB
+                val request = nbnsRequest(name.uppercase(Locale.ROOT), pad = 0x20, type = 0x20, flags = 0x0110)
+                DatagramSocket().use { socket ->
+                    socket.broadcast = true
+                    socket.soTimeout = 2000
+                    socket.send(DatagramPacket(request, request.size, InetAddress.getByName("255.255.255.255"), 137))
+                    val buf = ByteArray(576)
+                    val response = DatagramPacket(buf, buf.size)
+                    socket.receive(response)
+                    // Positive answer: header(12) + name(34) + type/class/ttl/rdlength(10) + NB flags(2), then the IPv4 address
+                    if (response.length < 62 || buf[3].toInt() and 0x0F != 0) return null
+                    return InetAddress.getByAddress(buf.copyOfRange(58, 62))
+                }
+            } catch (_: Throwable) {
+            }
+            return null
         }
     }
 

@@ -18,6 +18,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -33,6 +34,7 @@ fun FtpServerTabContentView(tab: FtpServerTab) {
 
     var port by remember { mutableStateOf(FtpServer.getPort().toString()) }
     var username by remember { mutableStateOf(FtpServer.getUsername()) }
+    var password by remember { mutableStateOf(FtpServer.getPassword()) }
     var isAnonymous by remember { mutableStateOf(FtpServer.isAnonymous()) }
     var homePath by remember { mutableStateOf(FtpServer.getHomeDir()) }
     var isRunning by remember { mutableStateOf(FtpServer.isRunning()) }
@@ -125,6 +127,18 @@ fun FtpServerTabContentView(tab: FtpServerTab) {
                 enabled = !isRunning,
                 modifier = Modifier.fillMaxWidth()
             )
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedTextField(
+                value = password,
+                onValueChange = { if (!isRunning) password = it },
+                label = { Text("FTP Password") },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                enabled = !isRunning,
+                isError = password.isEmpty(),
+                supportingText = { if (password.isEmpty()) Text("Required unless anonymous access is on") },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
         Spacer(modifier = Modifier.height(16.dp))
@@ -198,9 +212,11 @@ fun FtpServerTabContentView(tab: FtpServerTab) {
                     val serviceIntent = Intent(context, FtpForegroundService::class.java)
                     context.stopService(serviceIntent)
                     isRunning = false
+                } else if (!isAnonymous && password.isEmpty()) {
+                    Toast.makeText(context, "Set a password or turn on anonymous access", Toast.LENGTH_SHORT).show()
                 } else {
                     val portVal = port.toIntOrNull() ?: 9999
-                    FtpServer.configure(portVal, homePath, username, isAnonymous)
+                    FtpServer.configure(portVal, homePath, username, password, isAnonymous)
                     val serviceIntent = Intent(context, FtpForegroundService::class.java)
                     context.startService(serviceIntent)
                     isRunning = true

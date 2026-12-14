@@ -97,6 +97,12 @@ object OfficeEngine {
         return OfficeEngineClient.convertBlocking(context, source, fileName).pdf
     }
 
+    /** Converts an old .xls to .xlsx through LibreOffice so the spreadsheet viewer can open it; null if unavailable. */
+    fun tryConvertToXlsx(context: Context, source: Uri, fileName: String): File? {
+        if (!isOfficeFile(fileName) || !isActive(context)) return null
+        return OfficeEngineClient.convertBlocking(context, source, fileName, format = "xlsx").pdf
+    }
+
     fun shouldOfferHint(context: Context, fileName: String): Boolean =
         isOfficeFile(fileName) && isSupported() && !OfficeEngineStore.isInstalled(context) &&
             getEngineMode(context) != OfficeEngineMode.BUILTIN &&

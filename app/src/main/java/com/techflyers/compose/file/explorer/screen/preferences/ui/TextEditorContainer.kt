@@ -4,12 +4,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.automirrored.rounded.KeyboardTab
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DataObject
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.IntegrationInstructions
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Numbers
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Search
@@ -91,6 +93,16 @@ fun TextEditorContainer() {
                     }
                 )
             }
+        )
+
+        PreferenceDivider()
+
+        PreferenceItem(
+            label = stringResource(id = R.string.always_open_read_only),
+            supportingText = "Open files in read-only mode by default when launching the text editor",
+            icon = Icons.Rounded.Lock,
+            switchState = preferences.openReadOnlyByDefault,
+            onSwitchChange = { preferences.openReadOnlyByDefault = it }
         )
 
         PreferenceDivider()
@@ -201,6 +213,37 @@ fun TextEditorContainer() {
             icon = Icons.AutoMirrored.Rounded.FormatListBulleted,
             switchState = preferences.bulletContinuation,
             onSwitchChange = { preferences.bulletContinuation = it }
+        )
+
+        PreferenceDivider()
+
+        PreferenceItem(
+            label = stringResource(id = R.string.auto_detect_code_language),
+            supportingText = "Detect syntax highlighting & formatter from file content when extension is missing or plain text",
+            icon = Icons.Rounded.AutoFixHigh,
+            switchState = preferences.autoDetectCodeLanguage,
+            onSwitchChange = { preferences.autoDetectCodeLanguage = it }
+        )
+
+        PreferenceDivider()
+
+        val indentKeys = listOf("2", "4", "tab")
+        val indentChoices = listOf("2 spaces", "4 spaces", "Tab (\\t)")
+        val currentIndentIdx = indentKeys.indexOf(preferences.indentSize).coerceAtLeast(0)
+
+        PreferenceItem(
+            label = stringResource(id = R.string.indent_size),
+            supportingText = "Indentation used by Pretty Print: ${indentChoices[currentIndentIdx]}",
+            icon = Icons.AutoMirrored.Rounded.KeyboardTab,
+            onClick = {
+                preferences.singleChoiceDialog.show(
+                    title = globalClass.getString(R.string.indent_size),
+                    description = "Select indentation width for Pretty Print",
+                    choices = indentChoices,
+                    selectedChoice = currentIndentIdx,
+                    onSelect = { preferences.indentSize = indentKeys[it] }
+                )
+            }
         )
     }
 }

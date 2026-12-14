@@ -80,7 +80,7 @@ object XlsxEdits {
         )
     }
 
-    private fun copyRow(v: RowData) = RowData(v.heightPt, v.hidden, v.style).also { it.cells.putAll(v.cells) }
+    private fun copyRow(v: RowData) = RowData(v.heightPt, v.hidden, v.style, v.customHeight).also { it.cells.putAll(v.cells) }
 
     private fun restore(sheet: XlsxSheet, s: SheetSnapshot) {
         sheet.rows.clear()
@@ -111,7 +111,7 @@ object XlsxEdits {
             for ((r, row) in sheet.rows.entries.toList()) {
                 if (row.cells.isEmpty()) continue
                 val old = java.util.TreeMap(row.cells)
-                val nr = RowData(row.heightPt, row.hidden, row.style)
+                val nr = RowData(row.heightPt, row.hidden, row.style, row.customHeight)
                 for ((c, d) in old) {
                     val nc = shiftIndex(c, at, count)
                     if (nc >= 0) nr.cells[nc] = d

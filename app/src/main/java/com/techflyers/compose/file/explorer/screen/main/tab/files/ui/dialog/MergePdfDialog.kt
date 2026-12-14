@@ -24,9 +24,7 @@ import com.techflyers.compose.file.explorer.common.ui.FilenameExtensionInput
 import com.techflyers.compose.file.explorer.screen.main.tab.files.FilesTab
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.ContentHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
-import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
-import com.tom_roush.pdfbox.io.MemoryUsageSetting
-import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
+import com.techflyers.compose.file.explorer.screen.viewer.pdf.operations.PdfOperations
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -168,14 +166,9 @@ fun MergePdfDialog(
                             val finalOutputName = if (outputName.isBlank()) "merged_${System.currentTimeMillis()}.pdf" else outputName.trim()
                             val outputFile = File(parentDir, if (finalOutputName.endsWith(".pdf", ignoreCase = true)) finalOutputName else "$finalOutputName.pdf")
 
-                            withContext(Dispatchers.IO) {
-                                PDFBoxResourceLoader.init(context)
-                                val merger = PDFMergerUtility()
-                                merger.destinationFileName = outputFile.absolutePath
-                                for (file in localPaths) {
-                                    merger.addSource(file)
-                                }
-                                merger.mergeDocuments(MemoryUsageSetting.setupMainMemoryOnly())
+                            val ok = PdfOperations.mergePdfs(localPaths, outputFile)
+                            if (!ok) {
+                                throw Exception("Failed to merge PDF documents")
                             }
 
                             withContext(Dispatchers.Main) {

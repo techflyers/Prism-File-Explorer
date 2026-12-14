@@ -8,6 +8,10 @@ import android.net.Uri
 import android.util.Log
 import androidx.activity.compose.setContent
 import androidx.lifecycle.lifecycleScope
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.toBitmap
 import com.techflyers.compose.file.explorer.common.showMsg
 import com.techflyers.compose.file.explorer.common.ui.SafeSurface
 import com.techflyers.compose.file.explorer.screen.viewer.ViewerActivity
@@ -31,61 +35,73 @@ class ImageEditorActivity : ViewerActivity() {
     override fun onReady(instance: ViewerInstance) {
         val uri = instance.uri
         val extraPath = intent.getStringExtra("extra_file_path")
-        val bitmap = loadBitmapFromUri(this, uri)
-
-        if (bitmap == null) {
-            showMsg("Failed to load image for editing.")
-            finish()
-            return
-        }
-
-        setContent {
-            FileExplorerTheme {
-                SafeSurface(enableStatusBarsPadding = false) {
-                    ImageEditorScreen(
-                        originalBitmap = bitmap,
-                        onSave = { editedBitmap, overwrite, filename ->
-                            // Run save on IO dispatcher to avoid blocking the UI thread
-                            lifecycleScope.launch {
-                                val (success, errorMsg) = withContext(Dispatchers.IO) {
-                                    try {
-                                        if (overwrite) {
-                                            // Prefer real file path; fallback to ContentResolver
-                                            if (extraPath != null) {
-                                                saveBitmapToFile(editedBitmap, extraPath)
+        lifecycleScope.launch {
+            val bitmap = withContext(Dispatchers.IO) { loadBitmapFromUri(this@ImageEditorActivity, uri) }
+            if (bitmap == null) {
+                showMsg("Failed to load image for editing.")
+                finish()
+                return@launch
+            }
+            setContent {
+                FileExplorerTheme {
+                    SafeSurface(enableStatusBarsPadding = false) {
+                        ImageEditorScreen(
+                            originalBitmap = bitmap,
+                            onSave = { editedBitmap, overwrite, filename ->
+                                // Run save on IO dispatcher to avoid blocking the UI thread
+                                lifecycleScope.launch {
+                                    val (success, errorMsg) = withContext(Dispatchers.IO) {
+                                        try {
+                                            if (overwrite) {
+                                                // Prefer real file path; fallback to ContentResolver
+                                                if (extraPath != null) {
+                                                    saveBitmapToFile(editedBitmap, extraPath)
+                                                } else {
+                                                    saveBitmapToUri(this@ImageEditorActivity, editedBitmap, uri)
+                                                }
                                             } else {
-                                                saveBitmapToUri(this@ImageEditorActivity, editedBitmap, uri)
+                                                saveBitmapAsCopy(this@ImageEditorActivity, editedBitmap, uri, extraPath, filename)
                                             }
-                                        } else {
-                                            saveBitmapAsCopy(this@ImageEditorActivity, editedBitmap, uri, extraPath, filename)
+                                        } catch (e: Exception) {
+                                            Log.e(TAG, "Save failed", e)
+                                            Pair(false, e.message ?: "Unknown error")
                                         }
-                                    } catch (e: Exception) {
-                                        Log.e(TAG, "Save failed", e)
-                                        Pair(false, e.message ?: "Unknown error")
+                                    }
+                                    if (success) {
+                                        showMsg(if (overwrite) "Changes saved!" else "Saved as \"$filename\"!")
+                                        finish()
+                                    } else {
+                                        showMsg("Failed to save: $errorMsg")
                                     }
                                 }
-                                if (success) {
-                                    showMsg(if (overwrite) "Changes saved!" else "Saved as \"$filename\"!")
-                                    finish()
-                                } else {
-                                    showMsg("Failed to save: $errorMsg")
-                                }
-                            }
-                        },
-                        onCancel = { finish() }
-                    )
+                            },
+                            onCancel = { finish() }
+                        )
+                    }
                 }
             }
         }
     }
 
-    private fun loadBitmapFromUri(context: Context, uri: Uri): Bitmap? {
-        return try {
+    private suspend fun loadBitmapFromUri(context: Context, uri: Uri): Bitmap? {
+        try {
             context.contentResolver.openInputStream(uri)?.use { inputStream ->
                 val options = BitmapFactory.Options().apply {
                     inMutable = true // Allow in-place edits/canvas draws
                 }
-                BitmapFactory.decodeStream(inputStream, null, options)
+                BitmapFactory.decodeStream(inputStream, null, options)?.let { return it }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "BitmapFactory decode failed, falling back to Coil", e)
+        }
+        return try {
+            val request = ImageRequest.Builder(context)
+                .data(uri)
+                .allowHardware(false)
+                .build()
+            val result = SingletonImageLoader.get(context).execute(request)
+            result.image?.toBitmap()?.let { bmp ->
+                if (bmp.isMutable) bmp else bmp.copy(Bitmap.Config.ARGB_8888, true)
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to load bitmap", e)

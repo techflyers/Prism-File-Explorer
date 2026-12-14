@@ -1,16 +1,22 @@
 package com.techflyers.compose.file.explorer.screen.preferences.ui
 
+import android.os.Build
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.rounded.AccessTime
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BorderBottom
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.CallToAction
+import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.Dock
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Nightlight
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.ScreenRotation
@@ -36,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.os.LocaleListCompat
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.R
 import com.techflyers.compose.file.explorer.common.showMsg
@@ -47,7 +54,9 @@ import com.techflyers.compose.file.explorer.screen.main.ui.TopToolbarSettingsDia
 import com.techflyers.compose.file.explorer.screen.main.tab.home.data.HomeLayout
 import com.techflyers.compose.file.explorer.screen.main.tab.home.data.HomeSectionIds
 import com.techflyers.compose.file.explorer.screen.preferences.constant.ThemePreference
-import com.google.gson.Gson
+import com.techflyers.compose.file.explorer.screen.preferences.misc.LauncherAlias
+import com.techflyers.compose.file.explorer.screen.preferences.misc.LauncherAliasManager
+import com.techflyers.compose.file.explorer.common.appJson
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -85,11 +94,126 @@ fun AppearanceContainer() {
             }
         )
 
+        // Wallpaper colors only exist on Android 12+.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PreferenceDivider()
+
+            PreferenceItem(
+                label = stringResource(R.string.dynamic_color),
+                supportingText = stringResource(R.string.dynamic_color_desc),
+                icon = Icons.Rounded.ColorLens,
+                switchState = prefs.dynamicColor,
+                onSwitchChange = { prefs.dynamicColor = it }
+            )
+        }
+
+        PreferenceDivider()
+
+        val systemDefaultLabel = stringResource(R.string.language_system_default)
+        val languageTags = listOf("", "en", "es", "fa", "fr", "pl", "pt-BR", "ru", "tr", "zh")
+        val languageNames = listOf(
+            systemDefaultLabel,
+            "English",
+            "Español",
+            "فارسی",
+            "Français",
+            "Polski",
+            "Português (Brasil)",
+            "Русский",
+            "Türkçe",
+            "中文"
+        )
+        val currentLocales = AppCompatDelegate.getApplicationLocales()
+        val activeTag = currentLocales.toLanguageTags()
+        val selectedLangIdx = when {
+            currentLocales.isEmpty || activeTag.isBlank() -> 0
+            else -> languageTags.indexOfFirst { tag ->
+                tag.isNotEmpty() && (activeTag.equals(tag, ignoreCase = true) ||
+                    activeTag.startsWith(tag.substringBefore('-'), ignoreCase = true) && tag != "pt-BR")
+            }.takeIf { it >= 0 } ?: 0
+        }
+
+        PreferenceItem(
+            label = stringResource(R.string.app_language),
+            supportingText = languageNames[selectedLangIdx],
+            icon = Icons.Rounded.Language,
+            onClick = {
+                prefs.singleChoiceDialog.show(
+                    title = globalClass.getString(R.string.app_language),
+                    description = globalClass.getString(R.string.app_language_desc),
+                    choices = languageNames,
+                    selectedChoice = selectedLangIdx,
+                    onSelect = { idx ->
+                        val chosenTag = languageTags.getOrElse(idx) { "" }
+                        val nextLocales = if (chosenTag.isEmpty()) {
+                            LocaleListCompat.getEmptyLocaleList()
+                        } else {
+                            LocaleListCompat.forLanguageTags(chosenTag)
+                        }
+                        AppCompatDelegate.setApplicationLocales(nextLocales)
+                    }
+                )
+            }
+        )
+
+        PreferenceDivider()
+
+        val selectedLauncherAlias = LauncherAlias.fromId(prefs.customLauncherAliasId)
+        val selectedLauncherLabel = stringResource(selectedLauncherAlias.labelRes)
+        val defaultLauncherLabel = stringResource(R.string.app_name)
+        PreferenceItem(
+            label = "Custom launcher app name",
+            supportingText = if (prefs.useCustomLauncherName) {
+                "Launcher uses \"$selectedLauncherLabel\" instead of \"$defaultLauncherLabel\" (may take a moment for launcher to refresh)"
+            } else {
+                "Using default launcher name (\"$defaultLauncherLabel\")"
+            },
+            icon = Icons.Rounded.Apps,
+            switchState = prefs.useCustomLauncherName,
+            onSwitchChange = { enabled ->
+                prefs.useCustomLauncherName = enabled
+                LauncherAliasManager.applyLauncherAlias(
+                    context = globalClass,
+                    useCustomName = enabled,
+                    customAliasId = prefs.customLauncherAliasId
+                )
+            }
+        )
+
+        if (prefs.useCustomLauncherName) {
+            PreferenceDivider()
+
+            val aliasChoices = LauncherAlias.customEntries.map { stringResource(it.labelRes) }
+            val currentAliasIdx = LauncherAlias.customEntries.indexOf(selectedLauncherAlias).coerceAtLeast(0)
+            PreferenceItem(
+                label = "Launcher app name",
+                supportingText = "Active launcher alias: $selectedLauncherLabel",
+                icon = Icons.Rounded.Badge,
+                onClick = {
+                    prefs.singleChoiceDialog.show(
+                        title = "Launcher app name",
+                        description = "Choose the app name displayed on your device's launcher",
+                        choices = aliasChoices,
+                        selectedChoice = currentAliasIdx,
+                        onSelect = { idx ->
+                            val chosen = LauncherAlias.customEntries[idx]
+                            prefs.customLauncherAliasId = chosen.id
+                            LauncherAliasManager.applyLauncherAlias(
+                                context = globalClass,
+                                useCustomName = true,
+                                customAliasId = chosen.id
+                            )
+                        }
+                    )
+                }
+            )
+        }
+
         PreferenceDivider()
 
         PreferenceItem(
-            label = "Customize top toolbar",
-            supportingText = "Reorder or toggle top toolbar buttons (including hamburger menu) and overflow menu (⋮) items",
+            label = if (prefs.enableBottomToolbar) "Customize bottom toolbar" else "Customize top toolbar",
+            supportingText = "Reorder or toggle toolbar buttons (including hamburger menu) and overflow menu (⋮) items",
             icon = Icons.Rounded.Tune,
             onClick = { showTopToolbarSettingsDialog = true }
         )
@@ -139,26 +263,13 @@ fun AppearanceContainer() {
             onSwitchChange = { hide ->
                 prefs.hideHomeSearchBar = hide
                 try {
-                    val currentLayout = Gson().fromJson(
-                        prefs.homeTabLayout,
-                        HomeLayout::class.java
-                    )
+                    val currentLayout = appJson.decodeFromString<HomeLayout>(prefs.homeTabLayout)
                     val updatedSections = currentLayout.getSections().map {
                         if (it.id == HomeSectionIds.SEARCH_BAR) it.copy(isEnabled = !hide) else it
                     }
                     prefs.homeTabLayout = HomeLayout(updatedSections).toJson()
                 } catch (_: Exception) {}
             }
-        )
-
-        PreferenceDivider()
-
-        PreferenceItem(
-            label = "Search external storage on Home screen",
-            supportingText = "Include mounted external storage devices (SD cards, USB drives) when searching from the Home screen",
-            icon = Icons.Rounded.FolderOpen,
-            switchState = prefs.searchExternalStorageFromHome,
-            onSwitchChange = { prefs.searchExternalStorageFromHome = it }
         )
 
         PreferenceDivider()

@@ -77,7 +77,7 @@ class PdfViewerImpl : PdfViewer {
                     postScale(targetW / dispW, targetH / dispH)
                 }
 
-                page.render(bitmap, null, matrix, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                PlatformPdf.renderPageBitmap(page, bitmap, matrix)
                 bitmap
             } catch (t: Throwable) {
                 bitmap?.recycle()

@@ -6,12 +6,11 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -19,6 +18,7 @@ import java.util.UUID
 
 private val Context.logsDataStore: DataStore<Preferences> by preferencesDataStore(name = "logs")
 
+@Serializable
 data class LogHolder(
     val message: String,
     val timestamp: String,
@@ -39,8 +39,6 @@ class FileExplorerLogger(
         private const val MAX_INFOS = 30
     }
 
-    private val gson = Gson()
-    private val logListType = object : TypeToken<List<LogHolder>>() {}.type
     private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
 
     // ERROR LOGGING FUNCTIONS
@@ -77,7 +75,7 @@ class FileExplorerLogger(
         context.logsDataStore.edit { preferences ->
             val currentErrorsJson = preferences[ERRORS_KEY] ?: "[]"
             val currentErrors = try {
-                gson.fromJson<List<LogHolder>>(currentErrorsJson, logListType) ?: emptyList()
+                appJson.decodeFromString<List<LogHolder>>(currentErrorsJson)
             } catch (_: Exception) {
                 emptyList()
             }
@@ -85,7 +83,7 @@ class FileExplorerLogger(
             // Add new error at the beginning and keep only the most recent 5
             val updatedErrors = (listOf(newError) + currentErrors).reversed().takeLast(MAX_ERRORS)
 
-            preferences[ERRORS_KEY] = gson.toJson(updatedErrors)
+            preferences[ERRORS_KEY] = appJson.encodeToString<List<LogHolder>>(updatedErrors)
         }
     }
 
@@ -96,7 +94,7 @@ class FileExplorerLogger(
         return context.logsDataStore.data.map { preferences ->
             val errorsJson = preferences[ERRORS_KEY] ?: "[]"
             try {
-                gson.fromJson<List<LogHolder>>(errorsJson, logListType) ?: emptyList()
+                appJson.decodeFromString<List<LogHolder>>(errorsJson)
             } catch (_: Exception) {
                 emptyList()
             }
@@ -155,7 +153,7 @@ class FileExplorerLogger(
         context.logsDataStore.edit { preferences ->
             val currentWarningsJson = preferences[WARNINGS_KEY] ?: "[]"
             val currentWarnings = try {
-                gson.fromJson<List<LogHolder>>(currentWarningsJson, logListType) ?: emptyList()
+                appJson.decodeFromString<List<LogHolder>>(currentWarningsJson)
             } catch (_: Exception) {
                 emptyList()
             }
@@ -164,7 +162,7 @@ class FileExplorerLogger(
             val updatedWarnings =
                 (listOf(newWarning) + currentWarnings).reversed().takeLast(MAX_WARNINGS)
 
-            preferences[WARNINGS_KEY] = gson.toJson(updatedWarnings)
+            preferences[WARNINGS_KEY] = appJson.encodeToString<List<LogHolder>>(updatedWarnings)
         }
     }
 
@@ -175,7 +173,7 @@ class FileExplorerLogger(
         return context.logsDataStore.data.map { preferences ->
             val warningsJson = preferences[WARNINGS_KEY] ?: "[]"
             try {
-                gson.fromJson<List<LogHolder>>(warningsJson, logListType) ?: emptyList()
+                appJson.decodeFromString<List<LogHolder>>(warningsJson)
             } catch (_: Exception) {
                 emptyList()
             }
@@ -221,7 +219,7 @@ class FileExplorerLogger(
         context.logsDataStore.edit { preferences ->
             val currentInfosJson = preferences[INFOS_KEY] ?: "[]"
             val currentInfos = try {
-                gson.fromJson<List<LogHolder>>(currentInfosJson, logListType) ?: emptyList()
+                appJson.decodeFromString<List<LogHolder>>(currentInfosJson)
             } catch (_: Exception) {
                 emptyList()
             }
@@ -229,7 +227,7 @@ class FileExplorerLogger(
             // Add new info at the beginning and keep only the most recent 30
             val updatedInfos = (listOf(newInfo) + currentInfos).reversed().takeLast(MAX_INFOS)
 
-            preferences[INFOS_KEY] = gson.toJson(updatedInfos)
+            preferences[INFOS_KEY] = appJson.encodeToString<List<LogHolder>>(updatedInfos)
         }
     }
 
@@ -240,7 +238,7 @@ class FileExplorerLogger(
         return context.logsDataStore.data.map { preferences ->
             val infosJson = preferences[INFOS_KEY] ?: "[]"
             try {
-                gson.fromJson<List<LogHolder>>(infosJson, logListType) ?: emptyList()
+                appJson.decodeFromString<List<LogHolder>>(infosJson)
             } catch (_: Exception) {
                 emptyList()
             }
@@ -284,21 +282,21 @@ class FileExplorerLogger(
         return context.logsDataStore.data.map { preferences ->
             val errorCount = try {
                 val errorsJson = preferences[ERRORS_KEY] ?: "[]"
-                gson.fromJson<List<LogHolder>>(errorsJson, logListType)?.size ?: 0
+                appJson.decodeFromString<List<LogHolder>>(errorsJson).size
             } catch (_: Exception) {
                 0
             }
 
             val warningCount = try {
                 val warningsJson = preferences[WARNINGS_KEY] ?: "[]"
-                gson.fromJson<List<LogHolder>>(warningsJson, logListType)?.size ?: 0
+                appJson.decodeFromString<List<LogHolder>>(warningsJson).size
             } catch (_: Exception) {
                 0
             }
 
             val infoCount = try {
                 val infosJson = preferences[INFOS_KEY] ?: "[]"
-                gson.fromJson<List<LogHolder>>(infosJson, logListType)?.size ?: 0
+                appJson.decodeFromString<List<LogHolder>>(infosJson).size
             } catch (_: Exception) {
                 0
             }

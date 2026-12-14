@@ -5,5 +5,9 @@ data class StorageDevice(
     val title: String,
     val totalSize: Long,
     val usedSize: Long,
-    val type: Int
+    val type: Int,
+    val subtitle: String? = null,
+    val usbVolumeId: String? = null,
+    val pendingUsbDeviceKey: String? = null,
+    val isReadOnly: Boolean = false
 )

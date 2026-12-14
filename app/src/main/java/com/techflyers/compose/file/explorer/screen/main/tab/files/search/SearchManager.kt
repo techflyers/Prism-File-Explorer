@@ -1,5 +1,6 @@
 package com.techflyers.compose.file.explorer.screen.main.tab.files.search
 
+import android.os.Environment
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -24,15 +25,18 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.search.ai.Sema
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
-import java.io.BufferedReader
 import java.io.File
-import java.io.FileReader
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.regex.Pattern
 
 class SearchManager {
@@ -72,8 +76,10 @@ class SearchManager {
     private val dirEntryIndexCache = ConcurrentHashMap<String, CachedDirEntries>()
     private val seenResultKeys = ConcurrentHashMap.newKeySet<String>()
 
-    private var internalProgress = 0f
-    private var internalCurrentFile = emptyString
+    // Written by several search workers at once, read by the UI loop.
+    @Volatile private var internalProgress = 0f
+    @Volatile private var internalCurrentFile = emptyString
+    private val resultCount = AtomicInteger(0)
     private val uiUpdateInterval = 80L
 
     private val pendingResults = ConcurrentLinkedQueue<SearchResult>()
@@ -193,8 +199,7 @@ class SearchManager {
                                     SearchResult(
                                         file = holder,
                                         matchType = SearchResult.MatchType.CONTENT,
-                                        lineNumber = 1,
-                                        matchedLine = "Semantic match score: ${(aiRes.score * 100).toInt()}%"
+                                        matches = listOf(SearchResult.ContentMatch("Semantic match score: ${(aiRes.score * 100).toInt()}%"))
                                     )
                                 )
                             }
@@ -225,8 +230,6 @@ class SearchManager {
         searchJob?.cancel()
         uiUpdateJob?.cancel()
         clearResults()
-        pendingResults.clear()
-        seenResultKeys.clear()
         isSearching = true
         searchProgress = 0f
         internalProgress = 0f
@@ -253,21 +256,29 @@ class SearchManager {
                     }
                 } else null
 
+                val scope = searchOptions.searchScope
                 if (tab.activeFolder is VirtualFileHolder) {
                     val snapshot = withContext(Dispatchers.Main) { tab.activeFolderContent.toList() }
                     searchInList(snapshot, searchPattern)
-                } else {
+                } else if (scope == SearchScope.ALL_STORAGE) {
                     internalProgress = -1f
-                    searchInFolder(tab.activeFolder, searchPattern)
-                    if (tab.isHomeSearchTab && globalClass.preferencesManager.searchExternalStorageFromHome) {
-                        val primaryPath = tab.activeFolder.uniquePath
-                        for ((_, extDir) in com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.getExternalStorageDirectories(globalClass)) {
-                            if (!isSearching || getTotalResultsCount() >= searchOptions.maxResults) break
-                            if (extDir.exists() && extDir.absolutePath != primaryPath) {
-                                searchInFolder(LocalFileHolder(extDir), searchPattern)
-                            }
+                    val primaryDir = LocalFileHolder(Environment.getExternalStorageDirectory())
+                    if (canUseNameIndex(primaryDir)) addNameIndexHits(primaryDir.uniquePath, includeSubdirs = true)
+                    searchInFolder(primaryDir, searchPattern, recursive = true)
+                    val primaryPath = primaryDir.uniquePath
+                    for ((_, extDir) in com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.getExternalStorageDirectories(globalClass)) {
+                        if (!isSearching || getTotalResultsCount() >= searchOptions.maxResults) break
+                        if (extDir.exists() && extDir.absolutePath != primaryPath) {
+                            searchInFolder(LocalFileHolder(extDir), searchPattern, recursive = true)
                         }
                     }
+                } else {
+                    val includeSubdirs = scope == SearchScope.CURRENT_AND_SUBDIRS
+                    internalProgress = -1f
+                    if (canUseNameIndex(tab.activeFolder)) {
+                        addNameIndexHits(tab.activeFolder.uniquePath, includeSubdirs = includeSubdirs)
+                    }
+                    searchInFolder(tab.activeFolder, searchPattern, recursive = includeSubdirs)
                 }
 
                 internalProgress = 1f
@@ -283,11 +294,38 @@ class SearchManager {
             } finally {
                 isSearching = false
                 uiUpdateJob?.cancel()
+                FileNameIndex.refreshInBackground() // first call builds the index; later calls re-list changed folders
                 withContext(Dispatchers.Main) {
                     updateUiState()
                     flushPendingResults()
                 }
                 internalCurrentFile = emptyString
+            }
+        }
+    }
+
+    /** The name index can only answer plain filename searches inside primary storage. */
+    private fun canUseNameIndex(folder: ContentHolder): Boolean {
+        val o = searchOptions
+        return folder is LocalFileHolder && searchQuery.isNotEmpty() && !o.useRegex && !o.searchByExtension &&
+            !o.searchInFileContent && !o.hasActiveFilters() &&
+            isInsideTree(folder.uniquePath, Environment.getExternalStorageDirectory().absolutePath)
+    }
+
+    /** Shows index hits right away; the live walk that follows confirms them and adds anything new. */
+    private fun addNameIndexHits(root: String, includeSubdirs: Boolean = true) {
+        val hits = try {
+            FileNameIndex.get(globalClass.preferencesManager.showHiddenFiles)
+                .search(searchQuery, root, searchOptions.maxResults, includeSubdirs) { matchesQuery(it, null) }
+        } catch (e: Exception) {
+            logger.logError(e)
+            return
+        }
+        for (file in hits) {
+            if (!isSearching) return
+            // The index can be stale: only files still on disk are shown.
+            if (file.exists()) {
+                addSearchResult(SearchResult(file = LocalFileHolder(file), matchType = SearchResult.MatchType.FILENAME))
             }
         }
     }
@@ -303,8 +341,10 @@ class SearchManager {
     }
 
     private fun addSearchResult(result: SearchResult) {
-        val key = "${result.file.uniquePath}|${result.matchType}|${result.lineNumber ?: 0}"
+        val key = "${result.file.uniquePath}|${result.matchType}"
         if (!seenResultKeys.add(key)) return
+        // Atomic count so parallel workers never add more than maxResults.
+        if (resultCount.incrementAndGet() > searchOptions.maxResults) return
         pendingResults.add(result)
     }
 
@@ -333,6 +373,7 @@ class SearchManager {
         searchResults.clear()
         pendingResults.clear()
         seenResultKeys.clear()
+        resultCount.set(0)
         searchProgress = 0f
         currentSearchingFile = emptyString
         internalProgress = 0f
@@ -369,11 +410,19 @@ class SearchManager {
             if (cached != null && cached.dirMtime == currentMtime && cached.showHidden == showHidden) {
                 return cached.entries
             }
-            val rawFiles = folder.file.listFiles() ?: emptyArray()
-            val entries = ArrayList<ContentHolder>(rawFiles.size)
-            for (f in rawFiles) {
-                if (showHidden || !f.name.startsWith(".")) {
-                    entries.add(LocalFileHolder(f))
+            val binPath = globalClass.recycleBinDir.file.absolutePath
+            val listed: List<LocalFileHolder> = if (path == binPath || path.startsWith("$binPath/")) {
+                // listContent() reshapes and cleans up the recycle bin, so walk it raw as before.
+                (folder.file.listFiles() ?: emptyArray()).map { LocalFileHolder(it) }
+            } else {
+                // listContent() lstat-s each entry once and caches type, size and mtime on the holder.
+                // Its Shizuku fallback entries are dropped to keep results identical to listFiles().
+                folder.listContent().filterIsInstance<LocalFileHolder>()
+            }
+            val entries = ArrayList<ContentHolder>(listed.size)
+            for (f in listed) {
+                if (showHidden || !f.file.name.startsWith(".")) {
+                    entries.add(f)
                 }
             }
             dirEntryIndexCache[path] = CachedDirEntries(
@@ -388,64 +437,57 @@ class SearchManager {
 
     private suspend fun searchInFolder(
         folder: ContentHolder,
-        searchPattern: Pattern?
+        searchPattern: Pattern?,
+        recursive: Boolean = true
     ) {
         if (!isSearching || !folder.isFolder) return
-        try {
-            var processedItems = 0
-            val visitedCanonicalDirs = HashSet<String>()
-            val skipSystemPaths = setOf("/proc", "/sys", "/dev")
+        val visitedCanonicalDirs = ConcurrentHashMap.newKeySet<String>()
+        val skipSystemPaths = setOf("/proc", "/sys", "/dev")
+        val rootCanonical = (folder as? LocalFileHolder)
+            ?.let { runCatching { it.file.canonicalPath }.getOrNull() ?: it.uniquePath }
+        // Each folder is its own coroutine; at most this many list and match at the same time.
+        val workers = Semaphore(SEARCH_PARALLELISM)
 
+        coroutineScope {
             suspend fun processFolder(currentFolder: ContentHolder) {
-                if (!isSearching) return
+                if (!isSearching || !isActive || getTotalResultsCount() >= searchOptions.maxResults) return
                 if (currentFolder.uniquePath in skipSystemPaths) return
 
-                if (currentFolder is LocalFileHolder) {
+                // Only symlinks can loop or revisit in a tree walk, so only they pay for canonicalPath.
+                // A link back into the searched tree is skipped: its target is walked via its real path.
+                if (currentFolder !== folder && currentFolder is LocalFileHolder && currentFolder.isSymbolicLink) {
                     val canonical = runCatching { currentFolder.file.canonicalPath }.getOrNull()
                         ?: currentFolder.uniquePath
-                    if (!visitedCanonicalDirs.add(canonical)) return
+                    if (isInsideTree(canonical, rootCanonical) || !visitedCanonicalDirs.add(canonical)) return
                 }
+                if (!currentFolder.isFolder) return
 
-                if (currentFolder.isFolder) {
-                    try {
-                        val folderContent = getIndexedFolderContent(currentFolder)
-                        val subfolders = mutableListOf<ContentHolder>()
-                        for (item in folderContent) {
-                            if (!isSearching) return
-
-                            updateInternalProgress(-1f, item.displayName)
-                            processedItems++
-
-                            searchInItem(item, searchPattern)
-                            if (item.isFolder) {
-                                subfolders.add(item)
-                            }
-
-                            if (getTotalResultsCount() >= searchOptions.maxResults) return
-
-                            if (processedItems % 80 == 0) {
-                                yield()
-                            }
-                        }
-                        for (sub in subfolders) {
-                            if (!isSearching || getTotalResultsCount() >= searchOptions.maxResults) return
-                            processFolder(sub)
-                        }
-                    } catch (_: Exception) {
-                        // Skip folders that can't be accessed
+                val subfolders = mutableListOf<ContentHolder>()
+                try {
+                    var processedItems = 0
+                    for (item in getIndexedFolderContent(currentFolder)) {
+                        if (!isSearching || !isActive) return
+                        updateInternalProgress(-1f, item.displayName)
+                        searchInItem(item, searchPattern)
+                        if (item.isFolder && recursive) subfolders.add(item)
+                        if (getTotalResultsCount() >= searchOptions.maxResults) return
+                        if (++processedItems % 80 == 0) yield()
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return // Skip folders that can't be accessed
+                }
+                for (sub in subfolders) {
+                    launch { workers.withPermit { processFolder(sub) } }
                 }
             }
 
-            processFolder(folder)
-        } catch (_: Exception) {
-            // folder access errors
+            launch { workers.withPermit { processFolder(folder) } }
         }
     }
 
-    private fun getTotalResultsCount(): Int {
-        return searchResults.size + pendingResults.size
-    }
+    private fun getTotalResultsCount(): Int = resultCount.get()
 
     private suspend fun searchInItem(
         item: ContentHolder,
@@ -458,10 +500,11 @@ class SearchManager {
 
         if (!searchOptions.matchesFilter(item)) return
 
+        var nameResult: SearchResult? = null
         if (searchOptions.searchByExtension && searchQuery.isNotEmpty()) {
             val extension = item.extension
             if (extension.isNotEmpty() && matchesQuery(extension, searchPattern)) {
-                addSearchResult(
+                nameResult = (
                     SearchResult(
                         file = item,
                         matchType = SearchResult.MatchType.EXTENSION
@@ -470,7 +513,7 @@ class SearchManager {
             }
         } else {
             if (matchesQuery(item.displayName, searchPattern)) {
-                addSearchResult(
+                nameResult = (
                     SearchResult(
                         file = item,
                         matchType = SearchResult.MatchType.FILENAME
@@ -479,11 +522,11 @@ class SearchManager {
             } else if (item is LocalFileHolder && (item.isApk() || item.isApkBundle())) {
                 val apkInfo = item.getApkPackageInfo()
                 if (apkInfo != null && (matchesQuery(apkInfo.first, searchPattern) || matchesQuery(apkInfo.second, searchPattern))) {
-                    addSearchResult(
+                    nameResult = (
                         SearchResult(
                             file = item,
                             matchType = SearchResult.MatchType.FILENAME,
-                            matchedLine = "${apkInfo.first} (${apkInfo.second})"
+                            matches = listOf(SearchResult.ContentMatch("${apkInfo.first} (${apkInfo.second})"))
                         )
                     )
                 }
@@ -497,7 +540,11 @@ class SearchManager {
                 searchInDocumentContent(item, searchPattern)
             }
         }
+        // A file whose content matched is already listed, with its matching lines: don't list it twice.
+        if (nameResult != null && contentResultKey(item) !in seenResultKeys) addSearchResult(nameResult)
     }
+
+    private fun contentResultKey(file: ContentHolder) = "${file.uniquePath}|${SearchResult.MatchType.CONTENT}"
 
     private suspend fun searchInDocumentContent(
         file: LocalFileHolder,
@@ -506,28 +553,56 @@ class SearchManager {
         if (!isSearching || !file.isValid() || file.size > searchOptions.maxFileSize) return
 
         try {
+            val isPdf = file.extension.equals(FileMimeType.pdfFileType, ignoreCase = true)
+            if (isPdf && withContext(Dispatchers.IO) { searchPdfByPage(file, searchPattern) }) return
             val text = withContext(Dispatchers.IO) {
-                DocumentTextExtractor.extract(file.file)
+                contentTextCache.getOrPut(file.file) { DocumentTextExtractor.extract(it) }
             }
-            if (text.isNotBlank() && isSearching) {
-                var lineNumber = 0
-                for (line in text.lineSequence()) {
-                    lineNumber++
-                    if (matchesQuery(line, searchPattern)) {
-                        addSearchResult(
-                            SearchResult(
-                                file = file,
-                                matchType = SearchResult.MatchType.CONTENT,
-                                lineNumber = lineNumber,
-                                matchedLine = line.trim().take(100)
-                            )
-                        )
-                        return
-                    }
-                    if (lineNumber % 500 == 0) yield()
-                }
-            }
+            if (!isSearching) return
+            val (matches, count) = findContentMatches(text, byPage = isPdf) { matchesQuery(it, searchPattern) }
+            addContentResult(file, matches, count)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {}
+    }
+
+    /**
+     * Searches the PDF's cached pages, then reads further pages only until one matches, caching what was
+     * read so the next search continues from there. A fully read PDF reports every match.
+     * @return false if the PDF can't be read page by page (the caller then extracts it whole)
+     */
+    private suspend fun searchPdfByPage(file: LocalFileHolder, searchPattern: Pattern?): Boolean {
+        val cached = contentTextCache.read(file.file)
+        val pages = cached?.text?.takeIf { it.isNotEmpty() }?.split('\u000C')?.toMutableList() ?: mutableListOf()
+        val matches: (String) -> Boolean = { matchesQuery(it, searchPattern) }
+
+        val (cachedMatches, cachedCount) = findContentMatches(pages.joinToString("\u000C"), byPage = true, matches = matches)
+        if (cachedCount > 0 || cached?.complete == true) {
+            addContentResult(file, cachedMatches, cachedCount)
+            return true
+        }
+
+        val reader = runCatching { PdfPageReader(file.file) }.getOrNull() ?: return false
+        reader.use {
+            var complete = pages.size >= reader.pageCount
+            try {
+                for (index in pages.size until reader.pageCount) {
+                    if (!isSearching) return true
+                    val text = reader.pageText(index)
+                    pages += text
+                    complete = pages.size == reader.pageCount
+                    val (found, count) = findContentMatches(text, byPage = true, firstPage = index + 1, matches = matches)
+                    if (count > 0) {
+                        addContentResult(file, found, count)
+                        return true
+                    }
+                }
+            } finally {
+                // Only whole pages are in [pages], so this is safe to keep even if the search was stopped.
+                if (pages.isNotEmpty()) contentTextCache.write(file.file, pages.joinToString("\u000C"), complete)
+            }
+        }
+        return true
     }
 
     private suspend fun searchInFileContent(
@@ -539,36 +614,40 @@ class SearchManager {
         try {
             if (!file.isValid() || file.size > searchOptions.maxFileSize) return
 
+            val matches = ArrayList<SearchResult.ContentMatch>()
+            var count = 0
             withContext(Dispatchers.IO) {
-                BufferedReader(FileReader(file.file)).use { reader ->
-                    var lineNumber = 0
-                    var line: String?
-
-                    while (reader.readLine().also { line = it } != null && isSearching) {
-                        lineNumber++
-                        line?.let { currentLine ->
-                            if (matchesQuery(currentLine, searchPattern)) {
-                                addSearchResult(
-                                    SearchResult(
-                                        file = file,
-                                        matchType = SearchResult.MatchType.CONTENT,
-                                        lineNumber = lineNumber,
-                                        matchedLine = currentLine.trim().take(100)
-                                    )
-                                )
-                                return@withContext
+                file.file.bufferedReader().useLines { lines ->
+                    for ((index, line) in lines.withIndex()) {
+                        if (!isSearching) break
+                        if (matchesQuery(line, searchPattern)) {
+                            count++
+                            if (matches.size < MAX_CONTENT_MATCHES) {
+                                matches += SearchResult.ContentMatch(line.trim().take(100), index + 1)
                             }
                         }
-
-                        if (lineNumber % 1000 == 0) {
-                            yield()
-                        }
+                        if (index % 1000 == 999) yield()
                     }
                 }
             }
+            addContentResult(file, matches, count)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             // Skip files that can't be read
         }
+    }
+
+    private fun addContentResult(file: ContentHolder, matches: List<SearchResult.ContentMatch>, count: Int) {
+        if (count == 0) return
+        addSearchResult(
+            SearchResult(
+                file = file,
+                matchType = SearchResult.MatchType.CONTENT,
+                matches = matches,
+                matchCount = count
+            )
+        )
     }
 
     private fun matchesQuery(text: String, searchPattern: Pattern?): Boolean {
@@ -584,4 +663,16 @@ class SearchManager {
         val extension = file.extension.lowercase()
         return extension in editableExtensions || extension in codeExtensions
     }
+}
+
+private const val SEARCH_PARALLELISM = 4
+
+private val contentTextCache by lazy {
+    ContentTextCache(File(globalClass.cacheDir, "content_text"), maxBytes = 100L * 1024 * 1024)
+}
+
+/** True if [path] is [root] or below it. Both must be canonical. "/a" is not inside "/ab". */
+internal fun isInsideTree(path: String, root: String?): Boolean {
+    if (root == null) return false
+    return path == root || path.startsWith(root.trimEnd('/') + "/")
 }

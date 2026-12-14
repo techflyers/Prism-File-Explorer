@@ -87,10 +87,11 @@ fun StorageAnalysisScreen(tab: StorageAnalysisTab) {
     var isAnalyzingFolders by remember { mutableStateOf(false) }
     val folderSizeCache = remember { mutableMapOf<String, Long>() }
 
-    // Load storage devices
+    // Load storage devices (local and OS-mounted removable volumes)
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             val devices = StorageProvider.getStorageDevices(context)
+                .filter { it.contentHolder is LocalFileHolder && it.pendingUsbDeviceKey == null }
             storageDevices = devices
         }
     }

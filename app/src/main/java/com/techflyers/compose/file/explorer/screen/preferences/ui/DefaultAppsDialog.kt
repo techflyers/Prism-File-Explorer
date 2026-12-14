@@ -124,8 +124,16 @@ fun DefaultAppsDialog(
                                     null
                                 }
                             }
-                            val appName = remember(appInfo, method.packageName) {
-                                appInfo?.let { pm.getApplicationLabel(it).toString() } ?: method.packageName
+                            val appName = remember(appInfo, method.packageName, method.className) {
+                                val resolvedActivityLabel = runCatching {
+                                    pm.getActivityInfo(
+                                        android.content.ComponentName(method.packageName, method.className),
+                                        0
+                                    ).loadLabel(pm).toString()
+                                }.getOrNull()?.takeIf { it.isNotBlank() }
+                                resolvedActivityLabel
+                                    ?: appInfo?.let { pm.getApplicationLabel(it).toString() }
+                                    ?: method.packageName
                             }
                             val appIcon = remember(appInfo) {
                                 appInfo?.let { pm.getApplicationIcon(it) }
