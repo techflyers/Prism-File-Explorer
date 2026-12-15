@@ -311,7 +311,7 @@ Tap a section to open it.
 
 Compared with [Raival-e/Prism-File-Explorer](https://github.com/Raival-e/Prism-File-Explorer) (v1.3.2):
 
-| | Original v1.3.2 | **Prism + (v2.6+)** |
+| | Original v1.3.2 | **Prism + (v2.7+)** |
 |---|:---:|:---:|
 | New features | — | **88** |
 | Big upgrades | — | **13** |
