@@ -189,4 +189,30 @@ class AarAbiRangeExtractorTest {
         assertFalse(File(staging, "libalpha.so").exists())
         assertFalse(File(staging, "libalpha.so.part").exists())
     }
+
+    @Test
+    fun rejectsMissingZipEntryAndLeavesStagingClean() {
+        val alphaBytes = ByteArray(128) { 0x11 }
+        val aar = buildSampleAar(alphaBytes, ByteArray(16))
+
+        val targets = listOf(
+            AarAbiRangeExtractor.ArchiveTarget(
+                aarUrl = "https://example.test/lib.aar",
+                archiveSizeBytes = aar.size.toLong(),
+                entryPath = "shared/libdoes_not_exist.so",
+                outputFileName = "libdoes_not_exist.so",
+                compressedSizeBytes = 64L,
+                uncompressedSizeBytes = alphaBytes.size.toLong(),
+                expectedSha256 = sha256Hex(alphaBytes)
+            )
+        )
+
+        val staging = tempFolder.newFolder("staging_missing_entry")
+        val transport = FakeRangeTransport(aar, supportRange = true)
+        assertThrows(IOException::class.java) {
+            AarAbiRangeExtractor.extractAll(targets, staging, transport = transport)
+        }
+        assertFalse(File(staging, "libdoes_not_exist.so").exists())
+        assertFalse(File(staging, "libdoes_not_exist.so.part").exists())
+    }
 }

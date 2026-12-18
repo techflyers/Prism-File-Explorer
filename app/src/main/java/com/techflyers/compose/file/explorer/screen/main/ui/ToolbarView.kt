@@ -62,7 +62,10 @@ import androidx.compose.material.icons.rounded.FormatColorText
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.MenuOpen
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.VerticalSplit
+import androidx.compose.material.icons.rounded.ViewSidebar
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
@@ -194,7 +197,14 @@ fun Toolbar(
     title: String,
     subtitle: String,
     onToggleAppInfoDialog: (Boolean) -> Unit,
-    hasNewUpdate: Boolean
+    hasNewUpdate: Boolean,
+    isLargeScreenLandscape: Boolean = false,
+    isSidebarExpanded: Boolean = true,
+    onToggleSidebar: (() -> Unit)? = null,
+    isDualPane: Boolean = false,
+    onToggleDualPane: (() -> Unit)? = null,
+    isInspectorVisible: Boolean = false,
+    onToggleInspector: (() -> Unit)? = null
 ) {
     val mainActivityManager = globalClass.mainActivityManager
     val prefs = globalClass.preferencesManager
@@ -232,11 +242,21 @@ fun Toolbar(
         buttonConfigs.forEach { itemConfig ->
             when (itemConfig.id) {
                 TopToolbarButtonItem.HAMBURGER_MENU.id -> {
-                    if (itemConfig.isEnabled) {
+                    if (itemConfig.isEnabled || isLargeScreenLandscape) {
                         Box {
                             TooltipIconButton(
-                                tooltip = stringResource(R.string.navigation_drawer),
-                                onClick = { onToggleAppInfoDialog(true) },
+                                tooltip = if (isLargeScreenLandscape) {
+                                    if (isSidebarExpanded) "Collapse sidebar" else "Expand sidebar"
+                                } else {
+                                    stringResource(R.string.navigation_drawer)
+                                },
+                                onClick = {
+                                    if (isLargeScreenLandscape && onToggleSidebar != null) {
+                                        onToggleSidebar()
+                                    } else {
+                                        onToggleAppInfoDialog(true)
+                                    }
+                                },
                                 modifier = buttonModifier
                             ) {
                                 if (hasNewUpdate) {
@@ -244,6 +264,12 @@ fun Toolbar(
                                         imageVector = PrismIcons.Upgrade,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.error
+                                    )
+                                } else if (isLargeScreenLandscape && isSidebarExpanded) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MenuOpen,
+                                        contentDescription = "Collapse sidebar",
+                                        tint = MaterialTheme.colorScheme.primary
                                     )
                                 } else {
                                     Icon(imageVector = Icons.Rounded.Menu, contentDescription = null)
@@ -504,6 +530,36 @@ fun Toolbar(
                 }
 
                 TopToolbarButtonItem.MORE_OPTIONS.id -> {
+                    if (isLargeScreenLandscape) {
+                        if (onToggleDualPane != null) {
+                            TooltipIconButton(
+                                tooltip = if (isDualPane) "Exit dual pane" else "Dual pane split view",
+                                onClick = onToggleDualPane,
+                                modifier = buttonModifier
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VerticalSplit,
+                                    contentDescription = "Dual pane",
+                                    tint = if (isDualPane) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (onToggleInspector != null) {
+                            TooltipIconButton(
+                                tooltip = if (isInspectorVisible) "Hide inspector" else "Show inspector",
+                                onClick = onToggleInspector,
+                                modifier = buttonModifier
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ViewSidebar,
+                                    contentDescription = "Inspector",
+                                    tint = if (isInspectorVisible) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
                     if (itemConfig.isEnabled) {
                         MoreOptionsButton(modifier = buttonModifier)
                     }

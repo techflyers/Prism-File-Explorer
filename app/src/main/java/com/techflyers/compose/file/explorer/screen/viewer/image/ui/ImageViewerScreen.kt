@@ -1,7 +1,11 @@
 package com.techflyers.compose.file.explorer.screen.viewer.image.ui
 
+import android.content.ClipData
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.webkit.MimeTypeMap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -12,6 +16,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,7 +37,12 @@ import java.io.File
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -86,6 +96,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -102,6 +114,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -123,17 +136,25 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.palette.graphics.Palette
+import coil3.BitmapImage
 import coil3.Image
 import coil3.request.ImageRequest
 import coil3.toBitmap
 import com.techflyers.compose.file.explorer.App.Companion.logger
 import com.techflyers.compose.file.explorer.R
+import com.techflyers.compose.file.explorer.coil.image.MagickImageDecoder
+import com.techflyers.compose.file.explorer.screen.preferences.constant.ImageDecoderMode
 import com.techflyers.compose.file.explorer.screen.viewer.ViewerActivity
 import com.techflyers.compose.file.explorer.screen.viewer.image.ImageEditorActivity
 import com.techflyers.compose.file.explorer.screen.viewer.image.ImageViewerActivity
 import com.techflyers.compose.file.explorer.screen.viewer.image.ImageViewerInstance
+import com.techflyers.compose.file.explorer.screen.viewer.image.magick.EpsPreviewExtractor
+import com.techflyers.compose.file.explorer.screen.viewer.image.magick.MagickDownloadDialog
+import com.techflyers.compose.file.explorer.screen.viewer.image.magick.MagickEngine
+import com.techflyers.compose.file.explorer.screen.viewer.image.misc.ImageErrorPolicy
 import com.techflyers.compose.file.explorer.screen.viewer.image.misc.ImageInfo
 import com.techflyers.compose.file.explorer.screen.viewer.image.misc.ImageInfo.Companion.extractImageInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -145,6 +166,23 @@ import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
 import me.saket.telephoto.zoomable.rememberZoomableImageState
 import me.saket.telephoto.zoomable.rememberZoomableState
 import com.techflyers.compose.file.explorer.screen.viewer.archive.ArchiveMediaQueueManager
+
+private enum class ImageRenderBackend {
+    UNKNOWN,
+    HW,
+    SW_BUILTIN,
+    SW_MAGICK
+}
+
+private data class ImageTopBarAction(
+    val id: String,
+    val label: String,
+    val icon: ImageVector,
+    val tint: Color? = null,
+    val badgeText: String? = null,
+    val isDestructive: Boolean = false,
+    val onClick: () -> Unit
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -165,6 +203,21 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
     var imageDimensions by remember { mutableStateOf("" to "") }
     var contentScale by remember { mutableStateOf(ContentScale.Fit) }
     val context = LocalContext.current
+
+    val prefs = globalClass.preferencesManager
+    val imageDecoderMode = remember { ImageDecoderMode.fromOrdinal(prefs.imageDecoderMode) }
+    val magickFallbackPolicy = remember { prefs.magickFallbackPolicy }
+    val forceMagickSwGlobal = remember { imageDecoderMode == ImageDecoderMode.MAGICK }
+    val forceMagickIntent = remember(instance.id) { instance.preferMagick }
+    val forceMagickByUri = remember { mutableStateMapOf<String, Boolean>() }
+    val bypassMagickByUri = remember { mutableStateMapOf<String, Boolean>() }
+    val usingMagickByUri = remember { mutableStateMapOf<String, Boolean>() }
+    val renderBackendByUri = remember { mutableStateMapOf<String, ImageRenderBackend>() }
+    val frameIndexByUri = remember { mutableStateMapOf<String, Int>() }
+    val frameCountByUri = remember { mutableStateMapOf<String, Int>() }
+    var showMagickDownloadDialog by remember { mutableStateOf(false) }
+    var magickPromptReason by remember { mutableStateOf<String?>(null) }
+    var magickRetryNonce by remember { mutableIntStateOf(0) }
 
     val scope = rememberCoroutineScope()
     var imageUris by remember { mutableStateOf(instance.imageList.ifEmpty { listOf(instance.uri) }) }
@@ -198,6 +251,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
 
     LaunchedEffect(currentUri) {
         rotationAngle = 0f
+        imageDimensions = "" to ""
         val resolvedPath = imagePaths.getOrNull(safeIndex)
         withContext(Dispatchers.IO) {
             val info = extractImageInfo(currentUri, explicitPath = resolvedPath)
@@ -213,7 +267,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
         }
     }
 
-    LaunchedEffect(imageDimensions) {
+    LaunchedEffect(imageDimensions, imageInfo) {
         if (imageDimensions.first.isNotEmpty() && imageDimensions.second.isNotEmpty()) {
             val newDims = "${imageDimensions.first} × ${imageDimensions.second}"
             if (imageInfo != null && imageInfo?.dimensions != newDims) {
@@ -276,7 +330,12 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
 
                 LaunchedEffect(pageUri, isExtracted) {
                     if (!isExtracted && targetPath != null && archiveSession != null) {
-                        ArchiveMediaQueueManager.ensureExtracted(archiveSession, page)
+                        try {
+                            ArchiveMediaQueueManager.ensureExtracted(archiveSession, page)
+                        } catch (t: Throwable) {
+                            if (t is CancellationException) throw t
+                            logger.logError(t)
+                        }
                         isExtracted = ArchiveMediaQueueManager.isExtracted(targetPath)
                     }
                 }
@@ -284,76 +343,350 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                 if (!isExtracted) {
                     LoadingState(text = stringResource(R.string.extracting_media))
                 } else {
+                    val uriKey = pageUri.toString()
                     var image by remember(pageUri) { mutableStateOf<Image?>(null) }
+                    var magickBitmap by remember(pageUri) { mutableStateOf<Bitmap?>(null) }
                     var isError by remember(pageUri) { mutableStateOf(false) }
+                    var errorReason by remember(pageUri) { mutableStateOf<String?>(null) }
+                    var magickFailedError by remember(pageUri) { mutableStateOf<String?>(null) }
+                    var magickMissingError by remember(pageUri) { mutableStateOf(false) }
                     var isLoading by remember(pageUri) { mutableStateOf(true) }
+                    var autoPromptedForPage by remember(pageUri) { mutableStateOf(false) }
+                    var preflightChecked by remember(pageUri, isExtracted, magickRetryNonce) { mutableStateOf(false) }
+                    var preflightEmpty by remember(pageUri, isExtracted, magickRetryNonce) { mutableStateOf(false) }
+                    var errorDialogDismissed by remember(pageUri) { mutableStateOf(false) }
 
-                    if (isError) {
-                        ErrorState(onClose = { (context as? ViewerActivity)?.finish() })
-                    } else {
-                        ZoomableAsyncImage(
-                            model = ImageRequest.Builder(LocalContext.current)
-                                .data(pageUri)
-                            .listener(
-                                onSuccess = { _, state ->
-                                    image = state.image
-                                    isLoading = false
-                                    if (page == pagerState.currentPage) {
-                                        state.image?.let {
-                                            imageDimensions = "${it.width}" to "${it.height}"
-                                        }
-                                    }
-                                },
-                                onError = { _, error ->
-                                    logger.logError(error.throwable)
-                                    isError = true
-                                    isLoading = false
-                                }
-                            ).build(),
-                        contentDescription = null,
-                        contentScale = contentScale,
-                        state = imageState,
-                        onClick = { showControls = !showControls },
-                        onDoubleClick = DoubleClickToZoomListener.cycle(maxZoomFactor = 3f),
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                if (page == pagerState.currentPage) {
-                                    rotationZ = rotationAngle
-                                }
-                            }
-                            .background(imageBackgroundColors[currentImageBackgroundColorIndex])
-                    )
-
-                    if (isLoading) LoadingState()
-
-                    LaunchedEffect(image, pagerState.currentPage) {
-                        if (image != null && page == pagerState.currentPage) {
-                            image?.let {
-                                imageDimensions = "${it.width}" to "${it.height}"
-                            }
+                    LaunchedEffect(pagerState.currentPage) {
+                        if (pagerState.currentPage != page) {
+                            errorDialogDismissed = false
                         }
                     }
 
-                    LaunchedEffect(image) {
-                        if (image != null && page == pagerState.currentPage) {
-                            try {
-                                withContext(Dispatchers.Default) {
-                                    val bitmap = image!!.toBitmap().copy(Bitmap.Config.ARGB_8888, false)
-                                    val palette = Palette.from(bitmap).generate()
-                                    val dominant = Color(palette.getDominantColor(defaultColor.toArgb()))
-                                    val secondary = Color(palette.getMutedColor(defaultColor.toArgb()))
-                                    withContext(Dispatchers.Main) {
-                                        dominantColor = dominant
-                                        secondaryColor = secondary
+                    LaunchedEffect(pageUri, isExtracted, magickRetryNonce) {
+                        preflightChecked = false
+                        val checkErr = withContext(Dispatchers.IO) {
+                            detectUnreadableOrEmptyImageError(context, pageUri, targetPath)
+                        }
+                        if (checkErr != null) {
+                            preflightEmpty = checkErr.contains("empty (0 bytes)", ignoreCase = true)
+                            isError = true
+                            isLoading = false
+                            usingMagickByUri[uriKey] = false
+                            renderBackendByUri[uriKey] = ImageRenderBackend.UNKNOWN
+                            errorReason = checkErr
+                        } else {
+                            preflightEmpty = false
+                        }
+                        preflightChecked = true
+                    }
+
+                    val shouldUseMagick = ((forceMagickSwGlobal || forceMagickIntent) && bypassMagickByUri[uriKey] != true) ||
+                        (forceMagickByUri[uriKey] == true)
+                    val frameIndex = frameIndexByUri[uriKey] ?: 0
+                    val magickInstalled = MagickEngine.isInstalled(context)
+
+                    LaunchedEffect(pageUri, shouldUseMagick, frameIndex, magickRetryNonce, magickInstalled, preflightChecked) {
+                        if (!preflightChecked || isError) return@LaunchedEffect
+                        if (!shouldUseMagick) {
+                            magickBitmap = null
+                            usingMagickByUri[uriKey] = false
+                            renderBackendByUri[uriKey] = ImageRenderBackend.UNKNOWN
+                            if (magickMissingError) {
+                                magickMissingError = false
+                                isError = false
+                                isLoading = true
+                            }
+                            return@LaunchedEffect
+                        }
+                        if (!MagickEngine.isInstalled(context)) {
+                            if (forceMagickSwGlobal && !forceMagickIntent && forceMagickByUri[uriKey] != true && magickFallbackPolicy == 2) {
+                                bypassMagickByUri[uriKey] = true
+                                return@LaunchedEffect
+                            }
+                            val ext = ImageErrorPolicy.extractExtension(targetPath ?: pageUri.toString())
+                            val shouldPrompt = ImageErrorPolicy.shouldPromptMagickDownload(
+                                extension = ext,
+                                isEmptyFile = preflightEmpty,
+                                isMagickInstalled = false,
+                                magickFallbackPolicy = magickFallbackPolicy,
+                                explicitMagickRequested = true
+                            )
+                            if (shouldPrompt && page == pagerState.currentPage && !autoPromptedForPage) {
+                                autoPromptedForPage = true
+                                magickPromptReason = "ImageMagick SW engine is configured to open this image."
+                                showMagickDownloadDialog = true
+                            }
+                            magickMissingError = true
+                            isLoading = false
+                            isError = true
+                            errorReason = "ImageMagick engine is required to open this image."
+                            return@LaunchedEffect
+                        }
+                        magickMissingError = false
+                        isLoading = true
+                        isError = false
+                        errorReason = null
+                        magickFailedError = null
+                        renderBackendByUri[uriKey] = ImageRenderBackend.UNKNOWN
+                        val decoded = try {
+                            MagickEngine.decodeToBitmap(
+                                context = context,
+                                uri = pageUri,
+                                explicitPath = targetPath,
+                                maxDimension = 4096,
+                                frameIndex = frameIndex
+                            )
+                        } catch (t: Throwable) {
+                            if (t is CancellationException) throw t
+                            logger.logError(t)
+                            null
+                        }
+                        if (decoded != null) {
+                            magickBitmap = decoded.bitmap
+                            usingMagickByUri[uriKey] = true
+                            renderBackendByUri[uriKey] = ImageRenderBackend.SW_MAGICK
+                            frameCountByUri[uriKey] = decoded.frameCount
+                            isLoading = false
+                            isError = false
+                            if (page == pagerState.currentPage) {
+                                imageDimensions = "${decoded.originalWidth}" to "${decoded.originalHeight}"
+                            }
+                        } else if (forceMagickSwGlobal && !forceMagickIntent && forceMagickByUri[uriKey] != true) {
+                            // Global MAGICK preference couldn't decode; record native error and fall back cleanly to built-in Coil.
+                            magickFailedError = MagickEngine.lastErrorFor(uri = pageUri, explicitPath = targetPath)
+                                ?: "ImageMagick could not decode this image."
+                            bypassMagickByUri[uriKey] = true
+                            usingMagickByUri[uriKey] = false
+                            renderBackendByUri[uriKey] = ImageRenderBackend.UNKNOWN
+                        } else {
+                            val err = MagickEngine.lastErrorFor(uri = pageUri, explicitPath = targetPath)
+                                ?: "ImageMagick could not decode this image."
+                            val readable = ImageErrorPolicy.formatReadableError(err, isEmptyFile = preflightEmpty)
+                            magickFailedError = readable
+                            isLoading = false
+                            isError = true
+                            usingMagickByUri[uriKey] = false
+                            renderBackendByUri[uriKey] = ImageRenderBackend.UNKNOWN
+                            errorReason = readable
+                        }
+                    }
+
+                    if (isError) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(imageBackgroundColors[currentImageBackgroundColorIndex])
+                                .clickable(
+                                    interactionSource = null,
+                                    indication = null,
+                                    onClick = {
+                                        showControls = !showControls
+                                        errorDialogDismissed = false
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ErrorOutline,
+                                contentDescription = stringResource(R.string.failed_to_load_image),
+                                modifier = Modifier.size(48.dp),
+                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                            )
+                        }
+                        if (page == pagerState.currentPage && !showMagickDownloadDialog && !errorDialogDismissed) {
+                            val isSingleImage = imageList.size <= 1
+                            ImageOpenErrorDialog(
+                                message = ImageErrorPolicy.formatReadableError(errorReason, isEmptyFile = preflightEmpty),
+                                onClose = { (context as? ViewerActivity)?.finish() },
+                                onDismiss = {
+                                    if (isSingleImage) {
+                                        (context as? ViewerActivity)?.finish()
+                                    } else {
+                                        errorDialogDismissed = true
                                     }
                                 }
-                            } catch (_: Exception) {
+                            )
+                        }
+                    } else {
+                        val activeModelData: Any = if (!preflightChecked) {
+                            Unit
+                        } else if (shouldUseMagick && magickBitmap != null) {
+                            magickBitmap!!
+                        } else if (!shouldUseMagick) {
+                            targetPath?.let(::File)?.takeIf { it.isFile } ?: pageUri
+                        } else {
+                            Unit
+                        }
+
+                        if (activeModelData !== Unit) {
+                            ZoomableAsyncImage(
+                                model = ImageRequest.Builder(LocalContext.current)
+                                    .data(activeModelData)
+                                    .apply {
+                                        if (bypassMagickByUri[uriKey] == true) {
+                                            extras[MagickImageDecoder.BYPASS_MAGICK_KEY] = true
+                                        } else {
+                                            extras[MagickImageDecoder.ALLOW_ANY_FORMAT_KEY] = true
+                                        }
+                                    }
+                                    .listener(
+                                        onSuccess = { _, state ->
+                                            image = state.image
+                                            isLoading = false
+                                            magickFailedError = null
+                                            if (renderBackendByUri[uriKey] != ImageRenderBackend.SW_MAGICK) {
+                                                val decoderBackend = MagickImageDecoder.lastDecoderBackend(targetPath, pageUri)
+                                                renderBackendByUri[uriKey] = when (decoderBackend) {
+                                                    MagickImageDecoder.BACKEND_MAGICK -> {
+                                                        usingMagickByUri[uriKey] = true
+                                                        ImageRenderBackend.SW_MAGICK
+                                                    }
+                                                    MagickImageDecoder.BACKEND_BUILTIN_SW -> {
+                                                        usingMagickByUri[uriKey] = false
+                                                        ImageRenderBackend.SW_BUILTIN
+                                                    }
+                                                    else -> {
+                                                        val bmpConfig = (state.image as? BitmapImage)?.bitmap?.config
+                                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                                            bmpConfig == Bitmap.Config.HARDWARE
+                                                        ) {
+                                                            ImageRenderBackend.HW
+                                                        } else {
+                                                            ImageRenderBackend.SW_BUILTIN
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if (page == pagerState.currentPage && magickBitmap == null) {
+                                                state.image?.let {
+                                                    imageDimensions = "${it.width}" to "${it.height}"
+                                                }
+                                            }
+                                        },
+                                        onError = { _, error ->
+                                            logger.logError(error.throwable)
+                                            val errMsg = error.throwable.message ?: "Unsupported or unreadable image format"
+                                            val pureVectorEps = errMsg == EpsPreviewExtractor.UNSUPPORTED_VECTOR_EPS_MESSAGE ||
+                                                errMsg.contains("Ghostscript", ignoreCase = true)
+                                            if (pureVectorEps) {
+                                                isError = true
+                                                isLoading = false
+                                                renderBackendByUri[uriKey] = ImageRenderBackend.UNKNOWN
+                                                errorReason = errMsg
+                                                return@listener
+                                            }
+                                            if (error.throwable is MagickImageDecoder.MagickDecodeException) {
+                                                // MagickImageDecoder already probed via native ImageMagick and got a real error.
+                                                val readable = ImageErrorPolicy.formatReadableError(errMsg)
+                                                magickFailedError = readable
+                                                isError = true
+                                                isLoading = false
+                                                renderBackendByUri[uriKey] = ImageRenderBackend.UNKNOWN
+                                                errorReason = readable
+                                                return@listener
+                                            }
+                                            if (bypassMagickByUri[uriKey] == true && magickFailedError != null) {
+                                                // Native ImageMagick already failed before falling back to Built-in Coil; surface native error.
+                                                isError = true
+                                                isLoading = false
+                                                renderBackendByUri[uriKey] = ImageRenderBackend.UNKNOWN
+                                                errorReason = magickFailedError
+                                                return@listener
+                                            }
+                                            if (!shouldUseMagick && imageDecoderMode != ImageDecoderMode.BUILTIN) {
+                                                if (MagickEngine.isInstalled(context) && magickFallbackPolicy != 2) {
+                                                    forceMagickByUri[uriKey] = true
+                                                    isLoading = true
+                                                    isError = false
+                                                    errorReason = null
+                                                    return@listener
+                                                }
+                                                val readable = ImageErrorPolicy.formatReadableError(errMsg, isEmptyFile = preflightEmpty)
+                                                isError = true
+                                                isLoading = false
+                                                renderBackendByUri[uriKey] = ImageRenderBackend.UNKNOWN
+                                                errorReason = readable
+                                                val ext = ImageErrorPolicy.extractExtension(targetPath ?: pageUri.toString())
+                                                if (ImageErrorPolicy.shouldPromptMagickDownload(
+                                                        extension = ext,
+                                                        isEmptyFile = preflightEmpty,
+                                                        isMagickInstalled = magickInstalled,
+                                                        magickFallbackPolicy = magickFallbackPolicy,
+                                                        explicitMagickRequested = false
+                                                    ) && page == pagerState.currentPage && !autoPromptedForPage
+                                                ) {
+                                                    autoPromptedForPage = true
+                                                    magickPromptReason = readable
+                                                    showMagickDownloadDialog = true
+                                                }
+                                            } else {
+                                                isError = true
+                                                isLoading = false
+                                                renderBackendByUri[uriKey] = ImageRenderBackend.UNKNOWN
+                                                errorReason = magickFailedError ?: ImageErrorPolicy.formatReadableError(errMsg, isEmptyFile = preflightEmpty)
+                                            }
+                                        }
+                                    ).build(),
+                                contentDescription = null,
+                                contentScale = contentScale,
+                                state = imageState,
+                                onClick = { showControls = !showControls },
+                                onDoubleClick = DoubleClickToZoomListener.cycle(maxZoomFactor = 3f),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        if (page == pagerState.currentPage) {
+                                            rotationZ = rotationAngle
+                                        }
+                                    }
+                                    .background(imageBackgroundColors[currentImageBackgroundColorIndex])
+                            )
+                        }
+
+                        if (isLoading) LoadingState()
+
+                        LaunchedEffect(image, pagerState.currentPage) {
+                            if (image != null && page == pagerState.currentPage && magickBitmap == null) {
+                                image?.let {
+                                    imageDimensions = "${it.width}" to "${it.height}"
+                                }
+                            }
+                        }
+
+                        LaunchedEffect(image) {
+                            val currentImage = image
+                            if (currentImage != null && page == pagerState.currentPage) {
+                                try {
+                                    withContext(Dispatchers.Default) {
+                                        val w = currentImage.width
+                                        val h = currentImage.height
+                                        if (w <= 0 || h <= 0) return@withContext
+                                        val scale = minOf(1f, 256f / maxOf(w, h))
+                                        val targetW = (w * scale).toInt().coerceAtLeast(1)
+                                        val targetH = (h * scale).toInt().coerceAtLeast(1)
+                                        val sampled = currentImage.toBitmap(targetW, targetH)
+                                        val swBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                            sampled.config == Bitmap.Config.HARDWARE
+                                        ) {
+                                            sampled.copy(Bitmap.Config.ARGB_8888, false) ?: return@withContext
+                                        } else {
+                                            sampled
+                                        }
+                                        val palette = Palette.from(swBitmap).generate()
+                                        val dominant = Color(palette.getDominantColor(defaultColor.toArgb()))
+                                        val secondary = Color(palette.getMutedColor(defaultColor.toArgb()))
+                                        withContext(Dispatchers.Main) {
+                                            dominantColor = dominant
+                                            secondaryColor = secondary
+                                        }
+                                    }
+                                } catch (t: Throwable) {
+                                    if (t is CancellationException) throw t
+                                }
                             }
                         }
                     }
                 }
-            }
         }
     }
 
@@ -411,130 +744,208 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
             enter = slideInVertically { -it } + fadeIn(),
             exit = slideOutVertically { -it } + fadeOut()
         ) {
-            TopAppBar(
-                title = {
-                    Column(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(enabled = currentResolvedPath != null) {
-                                showRenameDialog = true
-                            }
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = imageInfo?.name ?: (currentUri.lastPathSegment
-                                    ?: stringResource(R.string.unknown)),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+            val isCurrentUsingMagick = usingMagickByUri[currentUri.toString()] == true
+            val currentBackend = renderBackendByUri[currentUri.toString()] ?: if (isCurrentUsingMagick) {
+                ImageRenderBackend.SW_MAGICK
+            } else {
+                ImageRenderBackend.UNKNOWN
+            }
+            val rendererBadgeText = when (currentBackend) {
+                ImageRenderBackend.HW -> "HW"
+                ImageRenderBackend.SW_BUILTIN, ImageRenderBackend.SW_MAGICK -> "SW"
+                ImageRenderBackend.UNKNOWN -> null
+            }
+            val subtitle = remember(imageInfo, safeIndex, imageList.size, currentBackend) {
+                buildString {
+                    imageInfo?.let { info ->
+                        append("${info.size} • ${info.dimensions}")
+                    }
+                    if (imageList.size > 1) {
+                        if (isNotEmpty()) append(" • ")
+                        append("${safeIndex + 1} / ${imageList.size}")
+                    }
+                    when (currentBackend) {
+                        ImageRenderBackend.HW -> {
+                            if (isNotEmpty()) append(" • ")
+                            append("HW")
+                        }
+                        ImageRenderBackend.SW_BUILTIN -> {
+                            if (isNotEmpty()) append(" • ")
+                            append("SW (Built-in)")
+                        }
+                        ImageRenderBackend.SW_MAGICK -> {
+                            if (isNotEmpty()) append(" • ")
+                            append("SW (ImageMagick)")
+                        }
+                        ImageRenderBackend.UNKNOWN -> Unit
+                    }
+                }
+            }
+            val toggleMagickDecoder: () -> Unit = {
+                val key = currentUri.toString()
+                if (isCurrentUsingMagick) {
+                    forceMagickByUri[key] = false
+                    bypassMagickByUri[key] = true
+                    renderBackendByUri[key] = ImageRenderBackend.UNKNOWN
+                } else if (MagickEngine.isInstalled(context)) {
+                    bypassMagickByUri[key] = false
+                    forceMagickByUri[key] = true
+                    renderBackendByUri[key] = ImageRenderBackend.UNKNOWN
+                    magickRetryNonce++
+                } else {
+                    magickPromptReason =
+                        "Switch to ImageMagick (libMagickWand) software image engine."
+                    showMagickDownloadDialog = true
+                }
+            }
+            val topBarActions = buildList {
+                add(
+                    ImageTopBarAction(
+                        id = "share",
+                        label = stringResource(R.string.share),
+                        icon = Icons.Rounded.Share,
+                        onClick = {
+                            val shareUri = resolveShareableImageUri(context, currentUri, currentResolvedPath)
+                            val mimeType = resolveImageMimeType(
+                                context = context,
+                                uri = shareUri,
+                                fallbackName = currentResolvedPath ?: imageInfo?.name
                             )
-                            if (currentResolvedPath != null) {
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Icon(
-                                    imageVector = Icons.Default.Edit,
-                                    contentDescription = stringResource(R.string.rename),
-                                    modifier = Modifier.size(13.dp),
-                                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = mimeType
+                                putExtra(Intent.EXTRA_STREAM, shareUri)
+                                clipData = ClipData.newRawUri(imageInfo?.name ?: "Image", shareUri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            runCatching {
+                                context.startActivity(
+                                    Intent.createChooser(
+                                        shareIntent,
+                                        context.getString(R.string.share)
+                                    )
                                 )
+                            }.onFailure {
+                                globalClass.showMsg("No app available to share this image")
                             }
                         }
-                        val subtitle = buildString {
-                            imageInfo?.let { info ->
-                                append("${info.size} • ${info.dimensions}")
-                            }
-                            if (imageList.size > 1) {
-                                if (isNotEmpty()) append(" • ")
-                                append("${safeIndex + 1} / ${imageList.size}")
-                            }
-                        }
-                        if (subtitle.isNotEmpty()) {
-                            Text(
-                                text = subtitle,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                                fontSize = 12.sp
+                    )
+                )
+                add(
+                    ImageTopBarAction(
+                        id = "info",
+                        label = stringResource(R.string.extended_metadata),
+                        icon = Icons.Default.Info,
+                        onClick = { showInfo = true }
+                    )
+                )
+                add(
+                    ImageTopBarAction(
+                        id = "delete",
+                        label = stringResource(R.string.delete),
+                        icon = Icons.Default.Delete,
+                        isDestructive = true,
+                        onClick = { showDeleteConfirmation = true }
+                    )
+                )
+                add(
+                    ImageTopBarAction(
+                        id = "convert",
+                        label = "Convert format",
+                        icon = Icons.Rounded.Transform,
+                        onClick = { showConvertFormatDialog = true }
+                    )
+                )
+                add(
+                    ImageTopBarAction(
+                        id = "magick",
+                        label = if (isCurrentUsingMagick) {
+                            "Use built-in decoder"
+                        } else {
+                            "ImageMagick SW engine"
+                        },
+                        icon = Icons.Rounded.AutoFixHigh,
+                        tint = if (isCurrentUsingMagick) MaterialTheme.colorScheme.primary else null,
+                        badgeText = if (isCurrentUsingMagick) "SW" else rendererBadgeText,
+                        onClick = toggleMagickDecoder
+                    )
+                )
+                add(
+                    ImageTopBarAction(
+                        id = "open_with",
+                        label = stringResource(R.string.open_with),
+                        icon = Icons.Default.OpenInNew,
+                        onClick = {
+                            val openUri = resolveShareableImageUri(context, currentUri, currentResolvedPath)
+                            val mimeType = resolveImageMimeType(
+                                context = context,
+                                uri = openUri,
+                                fallbackName = currentResolvedPath ?: imageInfo?.name
                             )
+                            val openIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(openUri, mimeType)
+                                clipData = ClipData.newRawUri(imageInfo?.name ?: "Image", openUri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            runCatching {
+                                context.startActivity(
+                                    Intent.createChooser(
+                                        openIntent,
+                                        context.getString(R.string.open_with)
+                                    )
+                                )
+                            }.onFailure {
+                                globalClass.showMsg("No app available to open this image")
+                            }
                         }
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = { (context as? ViewerActivity)?.finish() }) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                },
-                actions = {
-                    if (currentResolvedPath != null) {
-                        IconButton(onClick = {
-                            val file = File(currentResolvedPath)
-                            if (file.exists()) {
-                                val localHolder = LocalFileHolder(file)
-                                val activeTab = globalClass.mainActivityManager.getActiveTab()
-                                if (activeTab is FilesTab) {
-                                    globalClass.mainActivityManager.replaceCurrentTabWith(FilesTab(source = localHolder))
+                    )
+                )
+                if (currentResolvedPath != null) {
+                    add(
+                        ImageTopBarAction(
+                            id = "locate",
+                            label = stringResource(R.string.locate),
+                            icon = Icons.Rounded.MyLocation,
+                            onClick = {
+                                val file = File(currentResolvedPath)
+                                if (file.exists()) {
+                                    val localHolder = LocalFileHolder(file)
+                                    val activeTab = globalClass.mainActivityManager.getActiveTab()
+                                    if (activeTab is FilesTab) {
+                                        globalClass.mainActivityManager.replaceCurrentTabWith(
+                                            FilesTab(source = localHolder)
+                                        )
+                                    } else {
+                                        globalClass.mainActivityManager.addTabAndSelect(
+                                            FilesTab(source = localHolder)
+                                        )
+                                    }
+                                    val intent = Intent(context, MainActivity::class.java).apply {
+                                        flags = Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                                            Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                    }
+                                    context.startActivity(intent)
+                                    (context as? ViewerActivity)?.finish()
                                 } else {
-                                    globalClass.mainActivityManager.addTabAndSelect(FilesTab(source = localHolder))
+                                    globalClass.showMsg(R.string.file_not_found)
                                 }
-                                val intent = Intent(context, MainActivity::class.java).apply {
-                                    flags = Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                                }
-                                context.startActivity(intent)
-                                (context as? ViewerActivity)?.finish()
-                            } else {
-                                globalClass.showMsg(R.string.file_not_found)
                             }
-                        }) {
-                            Icon(
-                                imageVector = Icons.Rounded.MyLocation,
-                                contentDescription = stringResource(R.string.locate),
-                                tint = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                    IconButton(onClick = {
-                        val openIntent = Intent(Intent.ACTION_VIEW).apply {
-                            data = currentUri
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        context.startActivity(
-                            Intent.createChooser(
-                                openIntent,
-                                context.getString(R.string.open_with)
-                            )
                         )
-                    }) {
-                        Icon(
-                            Icons.Default.OpenInNew,
-                            contentDescription = "Open with",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    IconButton(onClick = { showConvertFormatDialog = true }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Transform,
-                            contentDescription = "Convert Format",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    IconButton(onClick = { showInfo = true }) {
-                        Icon(
-                            Icons.Default.Info,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    IconButton(onClick = { showDeleteConfirmation = true }) {
-                        Icon(
-                            Icons.Default.Delete,
-                            contentDescription = stringResource(R.string.delete),
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
+                    )
+                }
+            }
+
+            DynamicImageViewerTopBar(
+                title = imageInfo?.name ?: (currentUri.lastPathSegment
+                    ?: stringResource(R.string.unknown)),
+                subtitle = subtitle,
+                canRename = currentResolvedPath != null,
+                rendererBadge = rendererBadgeText,
+                isSwMagick = currentBackend == ImageRenderBackend.SW_MAGICK,
+                onRendererBadgeClick = toggleMagickDecoder,
+                actions = topBarActions,
+                resetMenuKey = currentUri,
+                onBack = { (context as? ViewerActivity)?.finish() },
+                onRenameClick = { showRenameDialog = true }
             )
         }
 
@@ -554,6 +965,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                     val editIntent = Intent(context, ImageEditorActivity::class.java).apply {
                         data = currentUri
                         putExtra("extra_file_path", imageInfo?.path)
+                        putExtra("extra_prefer_magick", usingMagickByUri[currentUri.toString()] == true)
                         addFlags(
                             Intent.FLAG_ACTIVITY_NEW_DOCUMENT or
                                     Intent.FLAG_GRANT_READ_URI_PERMISSION or
@@ -567,7 +979,10 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
             )
         }
 
-        if (imageList.size > 1 && showControls) {
+        val currentUriKey = currentUri.toString()
+        val activeFrameCount = frameCountByUri[currentUriKey] ?: 1
+        val activeFrameIndex = (frameIndexByUri[currentUriKey] ?: 0).coerceIn(0, (activeFrameCount - 1).coerceAtLeast(0))
+        if ((imageList.size > 1 || (usingMagickByUri[currentUriKey] == true && activeFrameCount > 1)) && showControls) {
             AnimatedVisibility(
                 visible = showControls,
                 modifier = Modifier
@@ -577,23 +992,110 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                 exit = fadeOut()
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.Center,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)
-                    ) {
-                        Text(
-                            text = "${safeIndex + 1} / ${imageList.size}",
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                    if (imageList.size > 1) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)
+                        ) {
+                            Text(
+                                text = "${safeIndex + 1} / ${imageList.size}",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                    if (usingMagickByUri[currentUriKey] == true && activeFrameCount > 1) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        frameIndexByUri[currentUriKey] =
+                                            if (activeFrameIndex <= 0) activeFrameCount - 1 else activeFrameIndex - 1
+                                    },
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                                        contentDescription = "Previous Frame",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "Page ${activeFrameIndex + 1}/$activeFrameCount",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                IconButton(
+                                    onClick = {
+                                        frameIndexByUri[currentUriKey] =
+                                            (activeFrameIndex + 1) % activeFrameCount
+                                    },
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = "Next Frame",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
+        }
+
+        if (showMagickDownloadDialog) {
+            val dialogUriKey = currentUri.toString()
+            MagickDownloadDialog(
+                errorSummary = magickPromptReason,
+                secondaryFallbackLabel = if (forceMagickSwGlobal && bypassMagickByUri[dialogUriKey] != true) {
+                    "Use Built-in Viewer"
+                } else {
+                    "Open with External App"
+                },
+                onSecondaryFallback = {
+                    showMagickDownloadDialog = false
+                    if (forceMagickSwGlobal && bypassMagickByUri[dialogUriKey] != true) {
+                        bypassMagickByUri[dialogUriKey] = true
+                    } else {
+                        val openIntent = Intent(Intent.ACTION_VIEW).apply {
+                            data = currentUri
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        runCatching {
+                            context.startActivity(
+                                Intent.createChooser(openIntent, context.getString(R.string.open_with))
+                            )
+                        }
+                    }
+                },
+                onInstalledReady = {
+                    showMagickDownloadDialog = false
+                    bypassMagickByUri[dialogUriKey] = false
+                    forceMagickByUri[dialogUriKey] = true
+                    magickRetryNonce++
+                },
+                onDismiss = {
+                    showMagickDownloadDialog = false
+                    if (forceMagickSwGlobal) {
+                        bypassMagickByUri[dialogUriKey] = true
+                    }
+                }
+            )
         }
 
         if (showConvertFormatDialog) {
@@ -891,41 +1393,6 @@ private fun LoadingState(text: String = stringResource(R.string.loading_image)) 
 }
 
 @Composable
-private fun ErrorState(onClose: () -> Unit) {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(
-                Icons.Default.ErrorOutline,
-                contentDescription = null,
-                modifier = Modifier.size(64.dp),
-                tint = MaterialTheme.colorScheme.error
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = stringResource(R.string.failed_to_load_image),
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = stringResource(R.string.check_file_exists_and_try_again),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-            )
-            Spacer(modifier = Modifier.height(24.dp))
-            Button(
-                onClick = onClose,
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-            ) {
-                Icon(Icons.Default.Close, contentDescription = null)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.close))
-            }
-        }
-    }
-}
-
-@Composable
 private fun BottomControls(
     onInvertBackgroundColors: () -> Unit,
     onRotate: () -> Unit,
@@ -1048,4 +1515,224 @@ private fun InfoRow(label: String, value: String) {
             modifier = Modifier.weight(2f)
         )
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DynamicImageViewerTopBar(
+    title: String,
+    subtitle: String,
+    canRename: Boolean,
+    rendererBadge: String? = null,
+    isSwMagick: Boolean = false,
+    onRendererBadgeClick: () -> Unit = {},
+    actions: List<ImageTopBarAction>,
+    resetMenuKey: Any?,
+    onBack: () -> Unit,
+    onRenameClick: () -> Unit
+) {
+    var menuExpanded by remember(resetMenuKey) { mutableStateOf(false) }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        // Guarantee room for the Back button (48.dp), optional HW/SW badge (52.dp), and filename
+        // + metadata (~260.dp) so phones overflow cleanly while keeping the HW/SW pill visible.
+        val badgeReserved = if (rendererBadge != null) 52.dp else 0.dp
+        val reservedHeaderWidth = 308.dp + badgeReserved
+        val availableActionsWidth = (maxWidth - reservedHeaderWidth).coerceAtLeast(48.dp)
+        val totalSlots = (availableActionsWidth / 48.dp).toInt().coerceAtLeast(1)
+
+        val inlineActions: List<ImageTopBarAction>
+        val overflowActions: List<ImageTopBarAction>
+        if (actions.size <= totalSlots) {
+            inlineActions = actions
+            overflowActions = emptyList()
+        } else {
+            val inlineCount = (totalSlots - 1).coerceAtLeast(0)
+            inlineActions = actions.take(inlineCount)
+            overflowActions = actions.drop(inlineCount)
+        }
+
+        TopAppBar(
+            title = {
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = canRename, onClick = onRenameClick)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = title,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (canRename) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = stringResource(R.string.rename),
+                                modifier = Modifier.size(13.dp),
+                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                            )
+                        }
+                    }
+                    if (subtitle.isNotEmpty()) {
+                        Text(
+                            text = subtitle,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            },
+            navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            },
+            actions = {
+                if (rendererBadge != null) {
+                    Surface(
+                        onClick = onRendererBadgeClick,
+                        shape = RoundedCornerShape(8.dp),
+                        color = when {
+                            isSwMagick -> MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                            rendererBadge == "SW" -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+                            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+                        },
+                        modifier = Modifier.padding(end = 2.dp)
+                    ) {
+                        Text(
+                            text = rendererBadge,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = when {
+                                isSwMagick -> MaterialTheme.colorScheme.primary
+                                rendererBadge == "SW" -> MaterialTheme.colorScheme.onSecondaryContainer
+                                else -> MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+                inlineActions.forEach { action ->
+                    IconButton(onClick = action.onClick) {
+                        Icon(
+                            imageVector = action.icon,
+                            contentDescription = action.label,
+                            tint = action.tint ?: MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                if (overflowActions.isNotEmpty()) {
+                    Box {
+                        IconButton(onClick = { menuExpanded = true }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Menu,
+                                contentDescription = stringResource(R.string.options),
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false }
+                        ) {
+                            overflowActions.forEach { action ->
+                                val itemTint = when {
+                                    action.isDestructive -> MaterialTheme.colorScheme.error
+                                    action.tint != null -> action.tint
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                }
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = action.icon,
+                                            contentDescription = null,
+                                            tint = itemTint,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    },
+                                    text = {
+                                        Text(
+                                            text = action.label,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (action.isDestructive) {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                Color.Unspecified
+                                            }
+                                        )
+                                    },
+                                    trailingIcon = action.badgeText?.let { badge ->
+                                        {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                                            ) {
+                                                Text(
+                                                    text = badge,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        action.onClick()
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
+        )
+    }
+}
+
+private fun resolveShareableImageUri(
+    context: android.content.Context,
+    uri: Uri,
+    resolvedPath: String?
+): Uri {
+    val file = resolvedPath?.let(::File)?.takeIf { it.exists() }
+        ?: uri.path?.takeIf { uri.scheme == "file" }?.let(::File)?.takeIf { it.exists() }
+    if (file != null) {
+        runCatching {
+            androidx.core.content.FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.provider",
+                file
+            )
+        }.getOrNull()?.let { return it }
+    }
+    return uri
+}
+
+private fun resolveImageMimeType(
+    context: android.content.Context,
+    uri: Uri,
+    fallbackName: String?
+): String {
+    context.contentResolver.getType(uri)
+        ?.takeIf { it.isNotBlank() && it != "*/*" }
+        ?.let { return it }
+    val ext = (fallbackName ?: uri.lastPathSegment ?: "")
+        .substringAfterLast('.', "")
+        .lowercase()
+    return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+        ?.takeIf { it.isNotBlank() }
+        ?: "image/*"
 }

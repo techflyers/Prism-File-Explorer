@@ -1,12 +1,19 @@
 package com.techflyers.compose.file.explorer.screen.viewer.media.vlc
 
 import android.content.Context
+import android.os.Build
 import androidx.work.WorkerParameters
 import com.techflyers.compose.file.explorer.engine.AarAbiRangeExtractor
 import com.techflyers.compose.file.explorer.engine.BaseEngineDownloadWorker
 import com.techflyers.compose.file.explorer.engine.DynamicNativeLoader
 import com.techflyers.compose.file.explorer.engine.OnDemandEngineController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import org.videolan.libvlc.LibVLC
+import java.io.File
 
 object VlcEngineManifest {
     const val VERSION = "3.7.8"
@@ -123,6 +130,10 @@ class VlcEngineDownloadWorker(
 
     override fun targetsForAbi(abi: String): List<AarAbiRangeExtractor.ArchiveTarget> =
         VlcEngineManifest.targetsForAbi(abi)
+
+    override suspend fun onInstallCommitted(context: Context) {
+        VlcEngine.warmUpFontCacheAsync(context)
+    }
 }
 
 object VlcEngine : OnDemandEngineController(
@@ -135,6 +146,16 @@ object VlcEngine : OnDemandEngineController(
     requiredLibraryFiles = VlcEngineManifest.requiredFiles,
     targetsForAbi = VlcEngineManifest::targetsForAbi
 ) {
+    private const val FONT_CACHE_MARKER_NAME = ".fontconfig_warmed"
+
+    // Guards LibVLC nativeNew (setenv HOME / FONTCONFIG_FILE + fonts.conf write) across threads.
+    private val nativeNewLock = Any()
+    private val warmUpLock = Any()
+    private val warmUpScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var warmUpDeferred: Deferred<Boolean>? = null
+
     @Synchronized
     fun ensureLoaded(context: Context): Boolean {
         if (DynamicNativeLoader.isLoaded("vlcjni")) return true
@@ -151,6 +172,98 @@ object VlcEngine : OnDemandEngineController(
 
     fun createLibVlc(context: Context, options: ArrayList<String>): LibVLC? {
         if (!ensureLoaded(context)) return null
-        return LibVLC(context.applicationContext, options)
+        val appCtx = context.applicationContext
+        return synchronized(nativeNewLock) {
+            LibVLC(appCtx, options)
+        }
+    }
+
+    /**
+     * Returns true when LibVLC's persistent fontconfig cache has already been generated for the
+     * current Android system build fingerprint (avoiding the 15-25s first-frame freeze on Android
+     * devices with large system font directories).
+     */
+    fun isFontCacheWarmed(context: Context): Boolean {
+        val vlcHome = vlcHomeDir(context)
+        val cacheDir = File(vlcHome, ".cache/fontconfig")
+        val marker = File(vlcHome, FONT_CACHE_MARKER_NAME)
+        return hasCompleteFontCache(cacheDir, marker, currentFontCacheSignature())
+    }
+
+    /**
+     * Kicks off background fontconfig cache warming if LibVLC is installed and uncached.
+     * Safe to call repeatedly; concurrent calls join the same in-flight task.
+     */
+    fun warmUpFontCacheAsync(context: Context): Deferred<Boolean>? {
+        val appCtx = context.applicationContext
+        if (!isInstalled(appCtx) || isFontCacheWarmed(appCtx)) return null
+        synchronized(warmUpLock) {
+            val active = warmUpDeferred
+            if (active != null && active.isActive) return active
+            return warmUpScope.async {
+                buildFontCacheBlocking(appCtx)
+            }.also { warmUpDeferred = it }
+        }
+    }
+
+    /**
+     * Ensures the fontconfig cache has been built (or joins any active warmup task) without
+     * blocking the caller's thread. Cancelling the caller's coroutine stops only the wait,
+     * allowing background warming to finish writing the cache for subsequent playbacks.
+     */
+    suspend fun awaitFontCacheWarmed(context: Context): Boolean {
+        val appCtx = context.applicationContext
+        if (!isInstalled(appCtx)) return false
+        if (isFontCacheWarmed(appCtx)) return true
+        val job = warmUpFontCacheAsync(appCtx) ?: return isFontCacheWarmed(appCtx)
+        return job.await()
+    }
+
+    private fun buildFontCacheBlocking(appCtx: Context): Boolean {
+        if (isFontCacheWarmed(appCtx)) return true
+        val tempLibVlc = runCatching {
+            createLibVlc(appCtx, arrayListOf("--no-video", "--quiet"))
+        }.getOrNull() ?: return false
+        return try {
+            val built = runCatching { tempLibVlc.buildFontCache() }.getOrDefault(false)
+            val vlcHome = vlcHomeDir(appCtx)
+            val cacheDir = File(vlcHome, ".cache/fontconfig")
+            val marker = File(vlcHome, FONT_CACHE_MARKER_NAME)
+            val hasFiles = hasCompletedCacheFiles(cacheDir)
+            if (built || hasFiles) {
+                runCatching { marker.writeText(currentFontCacheSignature()) }
+            }
+            built || hasFiles
+        } finally {
+            runCatching { tempLibVlc.release() }
+        }
+    }
+
+    private fun vlcHomeDir(context: Context): File =
+        context.applicationContext.getDir("vlc", Context.MODE_PRIVATE)
+
+    private fun currentFontCacheSignature(): String =
+        "v1:${VlcEngineManifest.VERSION}:${Build.FINGERPRINT}"
+
+    internal fun hasCompletedCacheFiles(cacheDir: File): Boolean {
+        if (!cacheDir.isDirectory) return false
+        val entries = cacheDir.listFiles() ?: return false
+        return entries.any { file ->
+            file.isFile &&
+                file.length() > 0L &&
+                file.name.contains(".cache-") &&
+                !file.name.contains(".TMP-") &&
+                !file.name.endsWith(".LCK")
+        }
+    }
+
+    internal fun hasCompleteFontCache(
+        cacheDir: File,
+        markerFile: File,
+        expectedSignature: String
+    ): Boolean {
+        if (!markerFile.isFile) return false
+        val savedSignature = runCatching { markerFile.readText().trim() }.getOrNull() ?: return false
+        return savedSignature == expectedSignature && hasCompletedCacheFiles(cacheDir)
     }
 }

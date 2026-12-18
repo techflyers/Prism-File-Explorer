@@ -30,6 +30,7 @@ import com.techflyers.compose.file.explorer.coil.audio.AudioFileDecoder
 import com.techflyers.compose.file.explorer.coil.comic.ComicCoverDecoder
 import com.techflyers.compose.file.explorer.coil.document.OfficeFileDecoder
 import com.techflyers.compose.file.explorer.coil.epub.EpubCoverDecoder
+import com.techflyers.compose.file.explorer.coil.image.MagickImageDecoder
 import com.techflyers.compose.file.explorer.coil.pdf.PdfFileDecoder
 import com.techflyers.compose.file.explorer.coil.remote.RemoteFileFetcher
 import com.techflyers.compose.file.explorer.coil.usb.UsbFileFetcher
@@ -47,6 +48,8 @@ import com.techflyers.compose.file.explorer.screen.preferences.PreferencesManage
 import com.techflyers.compose.file.explorer.screen.textEditor.TextEditorManager
 import com.techflyers.compose.file.explorer.screen.textEditor.keyword.KeywordManager
 import com.techflyers.compose.file.explorer.screen.viewer.ViewersManager
+import com.techflyers.compose.file.explorer.screen.viewer.image.magick.MagickEngine
+import com.techflyers.compose.file.explorer.screen.viewer.media.vlc.VlcEngine
 import io.github.rosemoe.sora.langs.textmate.registry.FileProviderRegistry
 
 import io.github.rosemoe.sora.langs.textmate.registry.GrammarRegistry
@@ -146,6 +149,12 @@ class App : Application(), coil3.SingletonImageLoader.Factory {
 
         cleanOnExitDir()
         initRecycleBinCleanup()
+        applicationScope.launch(Dispatchers.IO) {
+            if (VlcEngine.isInstalled(this@App)) {
+                VlcEngine.warmUpFontCacheAsync(this@App)
+            }
+            MagickEngine.refreshState(this@App)
+        }
     }
 
     private fun initRecycleBinCleanup() {
@@ -280,6 +289,7 @@ class App : Application(), coil3.SingletonImageLoader.Factory {
                 add(JxlDecoder.Factory())
                 add(AnimatedAvifDecoder.Factory())
                 add(HeifDecoder.Factory())
+                add(com.techflyers.compose.file.explorer.coil.image.Jp2CoilDecoder.Factory())
                 add(VideoFrameDecoder.Factory())
                 add(ApkFileDecoder.Factory())
                 add(PdfFileDecoder.Factory())
@@ -287,6 +297,7 @@ class App : Application(), coil3.SingletonImageLoader.Factory {
                 add(ComicCoverDecoder.Factory())
                 add(EpubCoverDecoder.Factory())
                 add(AudioFileDecoder.Factory())
+                add(MagickImageDecoder.Factory())
                 add(ZipFileFetcher.Factory())
                 add(ZipFileKeyer())
                 add(RemoteFileFetcher.Factory())

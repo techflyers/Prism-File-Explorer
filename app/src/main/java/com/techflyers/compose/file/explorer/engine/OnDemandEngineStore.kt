@@ -101,6 +101,7 @@ class OnDemandEngineStore(
                 src.delete()
             }
             dst.setReadable(true, true)
+            dst.setWritable(false, false)
         }
 
         if (targetDir.exists()) {

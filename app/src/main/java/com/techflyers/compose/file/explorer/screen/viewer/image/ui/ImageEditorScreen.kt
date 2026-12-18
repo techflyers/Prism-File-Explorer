@@ -35,7 +35,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -57,7 +63,10 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -68,13 +77,16 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.style.TextAlign
@@ -95,11 +107,20 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.toBitmap
+import com.techflyers.compose.file.explorer.common.showMsg
+import com.techflyers.compose.file.explorer.screen.viewer.image.magick.MagickDrawStroke
+import com.techflyers.compose.file.explorer.screen.viewer.image.magick.MagickEngine
+import com.techflyers.compose.file.explorer.screen.viewer.image.magick.MagickSwFilter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -125,12 +146,25 @@ data class DrawPathFraction(
 @Composable
 fun ImageEditorScreen(
     originalBitmap: Bitmap,
-    onSave: (Bitmap, overwrite: Boolean, filename: String) -> Unit,
+    initialUseMagickEngine: Boolean = false,
+    defaultFilename: String = "edited_image",
+    originalExtension: String = "jpg",
+    onRequestMagickDownload: ((reason: String, onReady: () -> Unit) -> Unit)? = null,
+    onSave: (Bitmap, overwrite: Boolean, filename: String, formatExtension: String) -> Unit,
     onCancel: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     var currentBitmap by remember { mutableStateOf(originalBitmap) }
     val undoStack = remember { mutableStateListOf<Bitmap>() }
     val redoStack = remember { mutableStateListOf<Bitmap>() }
+
+    var useMagickEngine by remember {
+        mutableStateOf(initialUseMagickEngine && MagickEngine.isInstalled(context))
+    }
+    var isProcessingOp by remember { mutableStateOf(false) }
+    var showResizeDialog by remember { mutableStateOf(false) }
 
     fun commitState(newBitmap: Bitmap) {
         undoStack.add(currentBitmap.copy(currentBitmap.config ?: Bitmap.Config.ARGB_8888, true))
@@ -138,17 +172,85 @@ fun ImageEditorScreen(
         currentBitmap = newBitmap
     }
     fun undo() {
-        if (undoStack.isNotEmpty()) {
+        if (undoStack.isNotEmpty() && !isProcessingOp) {
             val last = undoStack.removeAt(undoStack.lastIndex)
             redoStack.add(currentBitmap.copy(currentBitmap.config ?: Bitmap.Config.ARGB_8888, true))
             currentBitmap = last
         }
     }
     fun redo() {
-        if (redoStack.isNotEmpty()) {
+        if (redoStack.isNotEmpty() && !isProcessingOp) {
             val next = redoStack.removeAt(redoStack.lastIndex)
             undoStack.add(currentBitmap.copy(currentBitmap.config ?: Bitmap.Config.ARGB_8888, true))
             currentBitmap = next
+        }
+    }
+
+    /**
+     * Executes an edit operation using ImageMagick SW when [preferSw] is true,
+     * falling back between Built-in Android Canvas/Bitmap and ImageMagick SW on errors.
+     */
+    fun runEditOperation(
+        preferSw: Boolean = useMagickEngine,
+        requireMagick: Boolean = false,
+        magickReason: String = "This operation uses the on-demand ImageMagick (libMagickWand) software engine.",
+        magickOp: suspend (Bitmap) -> Bitmap?,
+        builtInOp: (() -> Bitmap?)? = null
+    ) {
+        if (isProcessingOp) return
+        if (requireMagick && !MagickEngine.isInstalled(context)) {
+            onRequestMagickDownload?.invoke(magickReason) {
+                useMagickEngine = true
+                runEditOperation(
+                    preferSw = true,
+                    requireMagick = true,
+                    magickReason = magickReason,
+                    magickOp = magickOp,
+                    builtInOp = builtInOp
+                )
+            } ?: showMsg("ImageMagick engine is required for this operation.")
+            return
+        }
+
+        scope.launch {
+            isProcessingOp = true
+            try {
+                val result: Bitmap? = withContext(Dispatchers.IO) {
+                    val tryMagickFirst = (preferSw || requireMagick) && MagickEngine.isInstalled(context)
+                    if (tryMagickFirst) {
+                        val swRes = runCatching { magickOp(currentBitmap) }.getOrNull()
+                        if (swRes != null) return@withContext swRes
+                        if (requireMagick) return@withContext null
+                    }
+                    val builtInRes = builtInOp?.let { op ->
+                        runCatching { op() }.getOrNull()
+                    }
+                    if (builtInRes != null) return@withContext builtInRes
+
+                    if (!tryMagickFirst && MagickEngine.isInstalled(context)) {
+                        runCatching { magickOp(currentBitmap) }.getOrNull()
+                    } else null
+                }
+
+                if (result != null) {
+                    commitState(result)
+                } else if (!MagickEngine.isInstalled(context) && onRequestMagickDownload != null) {
+                    onRequestMagickDownload("Built-in image processing failed; download ImageMagick SW fallback?") {
+                        useMagickEngine = true
+                        runEditOperation(
+                            preferSw = true,
+                            requireMagick = requireMagick,
+                            magickReason = magickReason,
+                            magickOp = magickOp,
+                            builtInOp = builtInOp
+                        )
+                    }
+                } else {
+                    showMsg("Image operation failed.")
+                }
+            } finally {
+                isProcessingOp = false
+            }
         }
     }
 
@@ -190,8 +292,41 @@ fun ImageEditorScreen(
     val drawPaths  = remember { mutableStateListOf<DrawPathFraction>() }
     val currentPathPoints = remember { mutableStateListOf<DrawPointFraction>() }
 
-    // Filters
-    var selectedFilterIndex by remember { mutableStateOf(0) }
+    // Filters (indexed over MagickSwFilter.entries)
+    var selectedFilterIndex by remember { mutableIntStateOf(0) }
+    var swFilterPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(selectedFilterIndex, currentBitmap, activeTab) {
+        if (activeTab != EditorTab.FILTERS) {
+            swFilterPreviewBitmap = null
+            return@LaunchedEffect
+        }
+        val filter = MagickSwFilter.entries.getOrNull(selectedFilterIndex)
+        if (filter == null || !filter.requiresMagick || !MagickEngine.isInstalled(context)) {
+            swFilterPreviewBitmap = null
+            return@LaunchedEffect
+        }
+        val preview = withContext(Dispatchers.IO) {
+            val maxPrev = 640
+            val w = currentBitmap.width
+            val h = currentBitmap.height
+            val scaled = if (w > maxPrev || h > maxPrev) {
+                val scale = maxPrev.toFloat() / max(w, h).toFloat()
+                Bitmap.createScaledBitmap(
+                    currentBitmap,
+                    (w * scale).toInt().coerceAtLeast(1),
+                    (h * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else {
+                currentBitmap
+            }
+            val result = MagickEngine.applyFilter(context, scaled, filter)
+            if (scaled !== currentBitmap && scaled !== result) scaled.recycle()
+            result
+        }
+        swFilterPreviewBitmap = preview
+    }
 
     // Adjust
     var brightness  by remember { mutableFloatStateOf(0f) }
@@ -213,7 +348,21 @@ fun ImageEditorScreen(
             canRedo = redoStack.isNotEmpty(),
             onSave = { showSaveDialog = true },
             isCanvasLocked = isCanvasLocked,
-            onToggleLock = { isCanvasLocked = !isCanvasLocked }
+            onToggleLock = { isCanvasLocked = !isCanvasLocked },
+            useMagickEngine = useMagickEngine,
+            onToggleMagickEngine = {
+                if (useMagickEngine) {
+                    useMagickEngine = false
+                } else if (MagickEngine.isInstalled(context)) {
+                    useMagickEngine = true
+                } else {
+                    onRequestMagickDownload?.invoke(
+                        "Enable ImageMagick (libMagickWand) software engine for editing and extra filters."
+                    ) {
+                        useMagickEngine = true
+                    }
+                }
+            }
         )
 
         // ── IMAGE CANVAS (pan/zoom applies ONLY here) ─────────────────────
@@ -277,6 +426,7 @@ fun ImageEditorScreen(
                     )
                     EditorTab.FILTERS -> FiltersImageOverlay(
                         bitmap = currentBitmap,
+                        swPreviewBitmap = swFilterPreviewBitmap,
                         previewRect = previewImageRect,
                         selectedFilterIndex = selectedFilterIndex
                     )
@@ -303,6 +453,31 @@ fun ImageEditorScreen(
                     Box(modifier = Modifier.fillMaxSize().pointerInput(Unit) {})
                 }
             }
+
+            if (isProcessingOp) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xCC1E1E1E),
+                    tonalElevation = 6.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = colorScheme.primary
+                        )
+                        Text(
+                            text = if (useMagickEngine) "Processing with ImageMagick…" else "Applying…",
+                            color = Color.White,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
         }
 
         // ── BOTTOM TABS ────────────────────────────────────────────────────
@@ -325,7 +500,6 @@ fun ImageEditorScreen(
                 onRatioChange = { ratio ->
                     selectedRatio = ratio
                     if (ratio == "Free") {
-                        // Keep current crop bounds so user can freely adjust from current framing
                         return@CropToolOptions
                     }
                     val r = when (ratio) { "1:1"->1f; "4:3"->4f/3f; "16:9"->16f/9f; else->1f }
@@ -341,33 +515,57 @@ fun ImageEditorScreen(
                     cropBottom = 1f
                     selectedRatio = "Free"
                 },
+                onOpenResize = { showResizeDialog = true },
                 onRotate = { degrees ->
-                    val m = Matrix().apply { postRotate(degrees) }
-                    commitState(Bitmap.createBitmap(currentBitmap, 0,0, currentBitmap.width, currentBitmap.height, m, true))
+                    runEditOperation(
+                        magickOp = { MagickEngine.rotateBitmap(context, it, degrees) },
+                        builtInOp = {
+                            val m = Matrix().apply { postRotate(degrees) }
+                            Bitmap.createBitmap(currentBitmap, 0, 0, currentBitmap.width, currentBitmap.height, m, true)
+                        }
+                    )
                 },
                 onFlip = { sx, sy ->
-                    val m = Matrix().apply { postScale(sx, sy) }
-                    commitState(Bitmap.createBitmap(currentBitmap, 0,0, currentBitmap.width, currentBitmap.height, m, true))
+                    runEditOperation(
+                        magickOp = { MagickEngine.flipBitmap(context, it, horizontal = sx < 0f) },
+                        builtInOp = {
+                            val m = Matrix().apply { postScale(sx, sy) }
+                            Bitmap.createBitmap(currentBitmap, 0, 0, currentBitmap.width, currentBitmap.height, m, true)
+                        }
+                    )
                 },
                 onApplyCrop = {
-                    val x = (cropLeft * currentBitmap.width).toInt().coerceIn(0, currentBitmap.width-1)
-                    val y = (cropTop * currentBitmap.height).toInt().coerceIn(0, currentBitmap.height-1)
-                    val w = ((cropRight-cropLeft)*currentBitmap.width).toInt().coerceIn(1, currentBitmap.width-x)
-                    val h = ((cropBottom-cropTop)*currentBitmap.height).toInt().coerceIn(1, currentBitmap.height-y)
-                    commitState(Bitmap.createBitmap(currentBitmap, x, y, w, h))
+                    val x = (cropLeft * currentBitmap.width).toInt().coerceIn(0, currentBitmap.width - 1)
+                    val y = (cropTop * currentBitmap.height).toInt().coerceIn(0, currentBitmap.height - 1)
+                    val w = ((cropRight - cropLeft) * currentBitmap.width).toInt().coerceIn(1, currentBitmap.width - x)
+                    val h = ((cropBottom - cropTop) * currentBitmap.height).toInt().coerceIn(1, currentBitmap.height - y)
+                    runEditOperation(
+                        magickOp = { MagickEngine.cropBitmap(context, it, x, y, w, h) },
+                        builtInOp = { Bitmap.createBitmap(currentBitmap, x, y, w, h) }
+                    )
                 }
             )
             EditorTab.FILTERS -> FiltersToolOptions(
-                bitmap = currentBitmap,
                 selectedFilterIndex = selectedFilterIndex,
                 onFilterSelected = { selectedFilterIndex = it },
                 onApply = { filterIdx ->
-                    val fl = filtersList[filterIdx].second
-                    val out = Bitmap.createBitmap(currentBitmap.width, currentBitmap.height, Bitmap.Config.ARGB_8888)
-                    val cv = Canvas(out)
-                    val p = Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(ColorMatrix(fl)) }
-                    cv.drawBitmap(currentBitmap, 0f, 0f, p)
-                    commitState(out)
+                    val filter = MagickSwFilter.entries.getOrNull(filterIdx) ?: return@FiltersToolOptions
+                    if (filter == MagickSwFilter.ORIGINAL) return@FiltersToolOptions
+                    runEditOperation(
+                        requireMagick = filter.requiresMagick,
+                        magickReason = "${filter.label} filter runs on the ImageMagick (libMagickWand) software engine.",
+                        magickOp = { MagickEngine.applyFilter(context, it, filter) },
+                        builtInOp = if (!filter.requiresMagick && filterIdx in filtersList.indices) {
+                            {
+                                val fl = filtersList[filterIdx].second
+                                val out = Bitmap.createBitmap(currentBitmap.width, currentBitmap.height, Bitmap.Config.ARGB_8888)
+                                val cv = Canvas(out)
+                                val p = Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(ColorMatrix(fl)) }
+                                cv.drawBitmap(currentBitmap, 0f, 0f, p)
+                                out
+                            }
+                        } else null
+                    )
                 }
             )
             EditorTab.ADJUST -> AdjustToolOptions(
@@ -376,12 +574,17 @@ fun ImageEditorScreen(
                 onContrastChange  = { contrast = it },
                 onSaturationChange = { saturation = it },
                 onApply = {
-                    val ma = buildAdjustMatrix(brightness, contrast, saturation)
-                    val out = Bitmap.createBitmap(currentBitmap.width, currentBitmap.height, Bitmap.Config.ARGB_8888)
-                    val cv = Canvas(out)
-                    val p = Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(ColorMatrix(ma)) }
-                    cv.drawBitmap(currentBitmap, 0f, 0f, p)
-                    commitState(out)
+                    runEditOperation(
+                        magickOp = { MagickEngine.adjustBitmap(context, it, brightness, contrast, saturation) },
+                        builtInOp = {
+                            val ma = buildAdjustMatrix(brightness, contrast, saturation)
+                            val out = Bitmap.createBitmap(currentBitmap.width, currentBitmap.height, Bitmap.Config.ARGB_8888)
+                            val cv = Canvas(out)
+                            val p = Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(ColorMatrix(ma)) }
+                            cv.drawBitmap(currentBitmap, 0f, 0f, p)
+                            out
+                        }
+                    )
                 }
             )
             EditorTab.DRAW -> DrawToolOptions(
@@ -395,37 +598,70 @@ fun ImageEditorScreen(
                 onUndoPath = { if (drawPaths.isNotEmpty()) drawPaths.removeAt(drawPaths.lastIndex) },
                 onClearPaths = { drawPaths.clear() },
                 onApply = {
-                    val drawn = currentBitmap.copy(currentBitmap.config ?: Bitmap.Config.ARGB_8888, true)
-                    val cv = Canvas(drawn)
-                    drawPaths.forEach { dp ->
-                        val pts = dp.points
-                        if (pts.size > 1) {
-                            val p = Paint().apply {
-                                color = if (dp.isEraser) android.graphics.Color.BLACK else dp.color.toArgb()
-                                style = Paint.Style.STROKE
-                                strokeWidth = dp.strokeWidth * (currentBitmap.width / previewImageRect.width.coerceAtLeast(1f))
-                                strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
-                            }
-                            val path = Path().apply {
-                                moveTo(pts[0].x * currentBitmap.width, pts[0].y * currentBitmap.height)
-                                for (i in 1 until pts.size) lineTo(pts[i].x * currentBitmap.width, pts[i].y * currentBitmap.height)
-                            }
-                            cv.drawPath(path, p)
-                        }
+                    val pathsSnapshot = drawPaths.toList()
+                    if (pathsSnapshot.isEmpty()) return@DrawToolOptions
+                    val scaleFactor = currentBitmap.width / previewImageRect.width.coerceAtLeast(1f)
+                    val strokesForMagick = pathsSnapshot.mapNotNull { dp ->
+                        if (dp.points.size < 2) null
+                        else MagickDrawStroke(
+                            points = dp.points.map { (it.x * currentBitmap.width) to (it.y * currentBitmap.height) },
+                            colorArgb = if (dp.isEraser) android.graphics.Color.BLACK else dp.color.toArgb(),
+                            strokeWidth = dp.strokeWidth * scaleFactor
+                        )
                     }
                     drawPaths.clear()
-                    commitState(drawn)
+                    runEditOperation(
+                        magickOp = { MagickEngine.drawStrokes(context, it, strokesForMagick) },
+                        builtInOp = {
+                            val drawn = currentBitmap.copy(currentBitmap.config ?: Bitmap.Config.ARGB_8888, true)
+                            val cv = Canvas(drawn)
+                            pathsSnapshot.forEach { dp ->
+                                val pts = dp.points
+                                if (pts.size > 1) {
+                                    val p = Paint().apply {
+                                        color = if (dp.isEraser) android.graphics.Color.BLACK else dp.color.toArgb()
+                                        style = Paint.Style.STROKE
+                                        strokeWidth = dp.strokeWidth * scaleFactor
+                                        strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+                                    }
+                                    val path = Path().apply {
+                                        moveTo(pts[0].x * currentBitmap.width, pts[0].y * currentBitmap.height)
+                                        for (i in 1 until pts.size) lineTo(pts[i].x * currentBitmap.width, pts[i].y * currentBitmap.height)
+                                    }
+                                    cv.drawPath(path, p)
+                                }
+                            }
+                            drawn
+                        }
+                    )
                 }
             )
         }
     }
 
+    if (showResizeDialog) {
+        ResizeImageDialog(
+            currentWidth = currentBitmap.width,
+            currentHeight = currentBitmap.height,
+            onDismiss = { showResizeDialog = false },
+            onConfirm = { newW, newH ->
+                showResizeDialog = false
+                runEditOperation(
+                    magickOp = { MagickEngine.resizeBitmap(context, it, newW, newH) },
+                    builtInOp = { Bitmap.createScaledBitmap(currentBitmap, newW, newH, true) }
+                )
+            }
+        )
+    }
+
     if (showSaveDialog) {
         SaveChooserDialog(
+            defaultFilename = defaultFilename,
+            originalExtension = originalExtension,
             onDismiss = { showSaveDialog = false },
-            onConfirm = { filename, overwrite ->
+            onConfirm = { filename, overwrite, formatExt ->
                 showSaveDialog = false
-                onSave(currentBitmap, overwrite, filename)
+                onSave(currentBitmap, overwrite, filename, formatExt)
             }
         )
     }
@@ -461,7 +697,9 @@ fun TopEditorBar(
     canRedo: Boolean,
     onSave: () -> Unit,
     isCanvasLocked: Boolean = false,
-    onToggleLock: () -> Unit = {}
+    onToggleLock: () -> Unit = {},
+    useMagickEngine: Boolean = false,
+    onToggleMagickEngine: () -> Unit = {}
 ) {
     Surface(
         color = Color(0xFF1E1E1E),
@@ -502,6 +740,25 @@ fun TopEditorBar(
             }
 
             Spacer(modifier = Modifier.weight(1f))
+
+            FilterChip(
+                selected = useMagickEngine,
+                onClick = onToggleMagickEngine,
+                label = {
+                    Text(
+                        text = if (useMagickEngine) "Magick" else "Built-in",
+                        fontSize = 11.sp
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoFixHigh,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp)
+                    )
+                },
+                modifier = Modifier.padding(end = 4.dp)
+            )
 
             // Lock/Unlock canvas toggle
             IconButton(onClick = onToggleLock) {
@@ -960,6 +1217,7 @@ fun CropToolOptions(
     onRotate: (Float) -> Unit,
     onFlip: (Float, Float) -> Unit,
     onResetCrop: () -> Unit,
+    onOpenResize: () -> Unit,
     onApplyCrop: () -> Unit
 ) {
     Surface(color = Color(0xFF1E1E1E), modifier = Modifier.fillMaxWidth()) {
@@ -1020,6 +1278,13 @@ fun CropToolOptions(
                 IconButton(onClick = { onFlip(1f, -1f) }) {
                     Icon(Icons.Default.FlipCameraAndroid, "Flip V", tint = Color.White)
                 }
+                IconButton(onClick = onOpenResize) {
+                    Icon(
+                        Icons.Rounded.AspectRatio,
+                        "Resize (${bitmap.width}x${bitmap.height})",
+                        tint = Color.White
+                    )
+                }
                 IconButton(onClick = onResetCrop) {
                     Icon(Icons.Rounded.RestartAlt, "Reset Crop", tint = Color.White)
                 }
@@ -1040,18 +1305,42 @@ fun CropToolOptions(
 // 2. FILTERS — IMAGE OVERLAY
 // ═════════════════════════════════════════════════════════════════════════════
 @Composable
-fun FiltersImageOverlay(bitmap: Bitmap, previewRect: Rect, selectedFilterIndex: Int) {
+fun FiltersImageOverlay(
+    bitmap: Bitmap,
+    swPreviewBitmap: Bitmap?,
+    previewRect: Rect,
+    selectedFilterIndex: Int
+) {
     ComposeCanvas(modifier = Modifier.fillMaxSize()) {
         if (previewRect.width > 0) {
-            val fl = filtersList[selectedFilterIndex].second
-            val img = bitmap.asImageBitmap()
-            drawImage(img,
-                srcOffset = androidx.compose.ui.unit.IntOffset.Zero,
-                srcSize = androidx.compose.ui.unit.IntSize(img.width, img.height),
-                dstOffset = androidx.compose.ui.unit.IntOffset(previewRect.left.toInt(), previewRect.top.toInt()),
-                dstSize = androidx.compose.ui.unit.IntSize(previewRect.width.toInt(), previewRect.height.toInt()),
-                colorFilter = androidx.compose.ui.graphics.ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix(fl))
-            )
+            val dstOffset = androidx.compose.ui.unit.IntOffset(previewRect.left.toInt(), previewRect.top.toInt())
+            val dstSize = androidx.compose.ui.unit.IntSize(previewRect.width.toInt(), previewRect.height.toInt())
+            val filterEntry = MagickSwFilter.entries.getOrNull(selectedFilterIndex)
+            if (filterEntry?.requiresMagick == true) {
+                if (swPreviewBitmap != null && !swPreviewBitmap.isRecycled) {
+                    val img = swPreviewBitmap.asImageBitmap()
+                    drawImage(
+                        image = img,
+                        srcOffset = androidx.compose.ui.unit.IntOffset.Zero,
+                        srcSize = androidx.compose.ui.unit.IntSize(img.width, img.height),
+                        dstOffset = dstOffset,
+                        dstSize = dstSize
+                    )
+                }
+            } else {
+                val fl = filtersList.getOrNull(selectedFilterIndex)?.second ?: filtersList[0].second
+                val img = bitmap.asImageBitmap()
+                drawImage(
+                    image = img,
+                    srcOffset = androidx.compose.ui.unit.IntOffset.Zero,
+                    srcSize = androidx.compose.ui.unit.IntSize(img.width, img.height),
+                    dstOffset = dstOffset,
+                    dstSize = dstSize,
+                    colorFilter = androidx.compose.ui.graphics.ColorFilter.colorMatrix(
+                        androidx.compose.ui.graphics.ColorMatrix(fl)
+                    )
+                )
+            }
         }
     }
 }
@@ -1061,36 +1350,62 @@ fun FiltersImageOverlay(bitmap: Bitmap, previewRect: Rect, selectedFilterIndex: 
 // ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun FiltersToolOptions(
-    bitmap: Bitmap,
     selectedFilterIndex: Int,
     onFilterSelected: (Int) -> Unit,
     onApply: (Int) -> Unit
 ) {
+    val filters = MagickSwFilter.entries
     Surface(color = Color(0xFF1E1E1E), modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp)) {
             androidx.compose.foundation.lazy.LazyRow(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(filtersList.size) { index ->
-                    val (name, _) = filtersList[index]
-                    Box(modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (selectedFilterIndex == index) colorScheme.primary.copy(alpha=0.2f) else Color(0xFF2D2D2D))
-                        .border(if (selectedFilterIndex == index) 1.5.dp else 0.dp,
-                                if (selectedFilterIndex == index) colorScheme.primary else Color.Transparent,
-                                RoundedCornerShape(8.dp))
-                        .clickable { onFilterSelected(index) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                items(filters.size) { index ->
+                    val filter = filters[index]
+                    val selected = selectedFilterIndex == index
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (selected) colorScheme.primary.copy(alpha = 0.2f) else Color(0xFF2D2D2D)
+                            )
+                            .border(
+                                width = if (selected) 1.5.dp else 0.dp,
+                                color = if (selected) colorScheme.primary else Color.Transparent,
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .clickable { onFilterSelected(index) }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(name, color = if (selectedFilterIndex == index) Color.White else Color.LightGray, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = filter.label,
+                            color = if (selected) Color.White else Color.LightGray,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (filter.requiresMagick) {
+                            Text(
+                                text = "SW",
+                                color = colorScheme.primary,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .background(colorScheme.primary.copy(alpha = 0.16f), RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
                     }
                 }
             }
             Spacer(Modifier.height(12.dp))
             Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.End) {
-                IconButton(onClick = { onApply(selectedFilterIndex) },
-                           modifier = Modifier.background(colorScheme.primary, CircleShape).size(44.dp)) {
+                IconButton(
+                    onClick = { onApply(selectedFilterIndex) },
+                    modifier = Modifier.background(colorScheme.primary, CircleShape).size(44.dp)
+                ) {
                     Icon(Icons.Default.Check, "Apply Filter", tint = Color.Black)
                 }
             }
@@ -1273,32 +1588,181 @@ fun DrawToolOptions(
     }
 }
 
-// SAVE TYPE CHOOSER DIALOG — with rename support
+@Composable
+fun ResizeImageDialog(
+    currentWidth: Int,
+    currentHeight: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (newWidth: Int, newHeight: Int) -> Unit
+) {
+    var widthText by remember(currentWidth) { mutableStateOf(currentWidth.toString()) }
+    var heightText by remember(currentHeight) { mutableStateOf(currentHeight.toString()) }
+    var keepAspect by remember { mutableStateOf(true) }
+    val aspect = remember(currentWidth, currentHeight) {
+        if (currentHeight > 0) currentWidth.toFloat() / currentHeight.toFloat() else 1f
+    }
+
+    val parsedW = widthText.toIntOrNull()
+    val parsedH = heightText.toIntOrNull()
+    val valid = parsedW != null && parsedH != null && parsedW in 1..8192 && parsedH in 1..8192
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Resize Image") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Current size: ${currentWidth} × ${currentHeight} px",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colorScheme.onSurfaceVariant
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = widthText,
+                        onValueChange = { raw ->
+                            val clean = raw.filter { it.isDigit() }
+                            widthText = clean
+                            if (keepAspect) {
+                                val w = clean.toIntOrNull()
+                                if (w != null && w > 0) {
+                                    heightText = max(1, (w / aspect).toInt()).toString()
+                                }
+                            }
+                        },
+                        label = { Text("Width") },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Next
+                        ),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = heightText,
+                        onValueChange = { raw ->
+                            val clean = raw.filter { it.isDigit() }
+                            heightText = clean
+                            if (keepAspect) {
+                                val h = clean.toIntOrNull()
+                                if (h != null && h > 0) {
+                                    widthText = max(1, (h * aspect).toInt()).toString()
+                                }
+                            }
+                        },
+                        label = { Text("Height") },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Done
+                        ),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { keepAspect = !keepAspect },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Checkbox(
+                        checked = keepAspect,
+                        onCheckedChange = { keepAspect = it }
+                    )
+                    Text("Lock aspect ratio", fontSize = 14.sp)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(0.5f to "50%", 0.75f to "75%", 1.5f to "150%", 2.0f to "200%").forEach { (scale, label) ->
+                        OutlinedButton(
+                            onClick = {
+                                val newW = max(1, (currentWidth * scale).toInt()).coerceAtMost(8192)
+                                val newH = max(1, (currentHeight * scale).toInt()).coerceAtMost(8192)
+                                widthText = newW.toString()
+                                heightText = newH.toString()
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(label, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (parsedW != null && parsedH != null) {
+                        onConfirm(parsedW, parsedH)
+                    }
+                },
+                enabled = valid,
+                colors = ButtonDefaults.buttonColors(containerColor = colorScheme.primary)
+            ) {
+                Text("Resize", color = Color.Black)
+            }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+// SAVE TYPE CHOOSER DIALOG — with rename & format support
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SaveChooserDialog(
+    defaultFilename: String,
+    originalExtension: String,
     onDismiss: () -> Unit,
-    onConfirm: (filename: String, overwrite: Boolean) -> Unit
+    onConfirm: (filename: String, overwrite: Boolean, formatExtension: String) -> Unit
 ) {
+    val supportedFormats = remember {
+        listOf("png", "jpg", "webp", "tiff", "bmp", "gif", "tga", "jp2", "ico", "psd", "qoi")
+    }
+    val initialExt = remember(originalExtension) {
+        when (val normalized = originalExtension.lowercase().trimStart('.')) {
+            "jpeg" -> "jpg"
+            "tif" -> "tiff"
+            in supportedFormats -> normalized
+            else -> "png"
+        }
+    }
+
     // List existing images in Pictures/DCIM for context
     val existingFiles = remember {
         val picDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
         val dcimDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM)
-        val imageExts = setOf("jpg", "jpeg", "png", "webp", "bmp")
+        val imageExts = supportedFormats.toSet() + "jpeg" + "tif"
         (picDir.listFiles()?.toList().orEmpty() + dcimDir.listFiles()?.toList().orEmpty())
             .filter { it.isFile && it.extension.lowercase() in imageExts }
             .map { it.name }
             .sorted()
     }
 
-    var filename by remember { mutableStateOf("edited_image") }
+    var filename by remember(defaultFilename) {
+        mutableStateOf(defaultFilename.ifBlank { "edited_image" })
+    }
     var overwrite by remember { mutableStateOf(false) }
-    val conflict = existingFiles.any { it.startsWith(filename) }
+    var selectedFormat by remember(initialExt) { mutableStateOf(initialExt) }
+    val conflict = existingFiles.any {
+        it.equals("$filename.$selectedFormat", ignoreCase = true)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Save Image") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 // Filename input
                 OutlinedTextField(
                     value = filename,
@@ -1314,16 +1778,46 @@ fun SaveChooserDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                Text(
+                    text = "Output format",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colorScheme.onSurfaceVariant
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    supportedFormats.forEach { ext ->
+                        val activeExt = if (overwrite) initialExt else selectedFormat
+                        FilterChip(
+                            selected = activeExt == ext,
+                            onClick = { if (!overwrite) selectedFormat = ext },
+                            enabled = !overwrite,
+                            label = { Text(ext.uppercase(), fontSize = 11.sp) }
+                        )
+                    }
+                }
+
+                val targetExt = if (overwrite) initialExt else selectedFormat
+                if (MagickEngine.requiresMagickForSaving(targetExt)) {
+                    Text(
+                        text = "${targetExt.uppercase()} encoding uses the on-demand ImageMagick SW engine (falls back to PNG if declined).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.primary
+                    )
+                }
+
                 // Overwrite checkbox row
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { overwrite = !overwrite }
-                        .padding(vertical = 4.dp),
+                        .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    androidx.compose.material3.Checkbox(
+                    Checkbox(
                         checked = overwrite,
                         onCheckedChange = { overwrite = it }
                     )
@@ -1340,7 +1834,7 @@ fun SaveChooserDialog(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(120.dp)
+                            .height(96.dp)
                     ) {
                         items(existingFiles) { name ->
                             Text(
@@ -1358,7 +1852,10 @@ fun SaveChooserDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(filename, overwrite) },
+                onClick = {
+                    val outExt = if (overwrite) initialExt else selectedFormat
+                    onConfirm(filename, overwrite, outExt)
+                },
                 enabled = overwrite || filename.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = colorScheme.primary)
             ) {

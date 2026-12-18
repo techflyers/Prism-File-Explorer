@@ -12,6 +12,8 @@ class ImageViewerInstance(
     val imagePaths: List<String> = emptyList(),
     /** Index of the originally opened image. */
     val initialIndex: Int = 0,
+    /** Explicit request to use ImageMagick for this viewer session. */
+    val preferMagick: Boolean = false,
 ) : ViewerInstance {
     override fun onClose() {
     }

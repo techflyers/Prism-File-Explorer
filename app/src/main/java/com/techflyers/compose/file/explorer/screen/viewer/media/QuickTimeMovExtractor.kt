@@ -841,15 +841,15 @@ class QuickTimeMovExtractor(
                 lowerFourcc == "mjpg" || lowerFourcc == "mjp2" || lowerFourcc == "dmb1" -> MimeTypes.VIDEO_MJPEG
             lowerFourcc.startsWith("apch") || lowerFourcc.startsWith("apcn") ||
                 lowerFourcc.startsWith("apcs") || lowerFourcc.startsWith("apco") ||
-                lowerFourcc.startsWith("ap4h") || lowerFourcc.startsWith("ap4x") -> ExtendedFfmpegVideoRenderer.MIME_VIDEO_PRORES
-            lowerFourcc == "svq1" -> ExtendedFfmpegVideoRenderer.MIME_VIDEO_SVQ1
-            lowerFourcc == "svq3" -> ExtendedFfmpegVideoRenderer.MIME_VIDEO_SVQ3
-            lowerFourcc == "rle " || trimmedFourcc.equals("rle", ignoreCase = true) -> ExtendedFfmpegVideoRenderer.MIME_VIDEO_QTRLE
-            lowerFourcc == "rpza" || lowerFourcc == "azpr" -> ExtendedFfmpegVideoRenderer.MIME_VIDEO_RPZA
-            lowerFourcc == "smc " || trimmedFourcc.equals("smc", ignoreCase = true) -> ExtendedFfmpegVideoRenderer.MIME_VIDEO_SMC
-            lowerFourcc == "cvid" -> ExtendedFfmpegVideoRenderer.MIME_VIDEO_CINEPAK
+                lowerFourcc.startsWith("ap4h") || lowerFourcc.startsWith("ap4x") -> MIME_VIDEO_PRORES
+            lowerFourcc == "svq1" -> MIME_VIDEO_SVQ1
+            lowerFourcc == "svq3" -> MIME_VIDEO_SVQ3
+            lowerFourcc == "rle " || trimmedFourcc.equals("rle", ignoreCase = true) -> MIME_VIDEO_QTRLE
+            lowerFourcc == "rpza" || lowerFourcc == "azpr" -> MIME_VIDEO_RPZA
+            lowerFourcc == "smc " || trimmedFourcc.equals("smc", ignoreCase = true) -> MIME_VIDEO_SMC
+            lowerFourcc == "cvid" -> MIME_VIDEO_CINEPAK
             lowerFourcc == "dvc " || lowerFourcc == "dvcp" || lowerFourcc == "dvpp" ||
-                lowerFourcc == "dv5p" || lowerFourcc == "dv5n" || lowerFourcc == "dvsd" -> ExtendedFfmpegVideoRenderer.MIME_VIDEO_DV
+                lowerFourcc == "dv5p" || lowerFourcc == "dv5n" || lowerFourcc == "dvsd" -> MIME_VIDEO_DV
             lowerFourcc == "vp08" -> MimeTypes.VIDEO_VP8
             lowerFourcc == "vp09" -> MimeTypes.VIDEO_VP9
             lowerFourcc == "av01" -> MimeTypes.VIDEO_AV1
@@ -857,7 +857,7 @@ class QuickTimeMovExtractor(
             lowerFourcc == "m1v " || lowerFourcc == "mpg1" -> MimeTypes.VIDEO_MPEG
             lowerFourcc == "m2v1" || lowerFourcc == "hdv1" || lowerFourcc == "hdv2" || lowerFourcc == "xdv2" -> MimeTypes.VIDEO_MPEG2
             lowerFourcc == "wvc1" || lowerFourcc == "vc-1" -> MimeTypes.VIDEO_VC1
-            lowerFourcc == "wmv1" || lowerFourcc == "wmv2" || lowerFourcc == "wmv3" -> ExtendedFfmpegVideoRenderer.MIME_VIDEO_WMV
+            lowerFourcc == "wmv1" || lowerFourcc == "wmv2" || lowerFourcc == "wmv3" -> MIME_VIDEO_WMV
             else -> MimeTypes.VIDEO_UNKNOWN
         }
 
@@ -899,12 +899,12 @@ class QuickTimeMovExtractor(
             }
         }
 
-        // For QuickTime RLE / SMC / RPZA, FFmpeg expects the 86-byte QuickTime Stsd entry header as extradata
+        // For QuickTime RLE / SMC / RPZA, decoders expect the 86-byte QuickTime Stsd entry header as extradata
         if (initData.isEmpty() && mimeType in setOf(
-                ExtendedFfmpegVideoRenderer.MIME_VIDEO_QTRLE,
-                ExtendedFfmpegVideoRenderer.MIME_VIDEO_SMC,
-                ExtendedFfmpegVideoRenderer.MIME_VIDEO_RPZA,
-                ExtendedFfmpegVideoRenderer.MIME_VIDEO_SVQ3
+                MIME_VIDEO_QTRLE,
+                MIME_VIDEO_SMC,
+                MIME_VIDEO_RPZA,
+                MIME_VIDEO_SVQ3
             )
         ) {
             initData.add(buf.copyOfRange(entryStart, entryEnd))
@@ -1377,6 +1377,16 @@ class QuickTimeMovExtractor(
     }
 
     companion object {
+        private const val MIME_VIDEO_PRORES = "video/prores"
+        private const val MIME_VIDEO_SVQ1 = "video/x-svq1"
+        private const val MIME_VIDEO_SVQ3 = "video/x-svq3"
+        private const val MIME_VIDEO_QTRLE = "video/x-qtrle"
+        private const val MIME_VIDEO_RPZA = "video/x-rpza"
+        private const val MIME_VIDEO_SMC = "video/x-smc"
+        private const val MIME_VIDEO_CINEPAK = "video/x-cinepak"
+        private const val MIME_VIDEO_DV = "video/dv"
+        private const val MIME_VIDEO_WMV = "video/x-ms-wmv"
+
         private val TOP_LEVEL_QT_BOXES = setOf(
             "ftyp", "moov", "wide", "mdat", "free", "skip", "pnot", "pict", "uuid", "meta", "styp"
         )

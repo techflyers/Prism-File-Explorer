@@ -60,8 +60,12 @@ import com.techflyers.compose.file.explorer.base.BaseActivity
 import com.techflyers.compose.file.explorer.common.isNot
 import com.techflyers.compose.file.explorer.common.showMsg
 import com.techflyers.compose.file.explorer.common.toJson
+import com.techflyers.compose.file.explorer.common.ui.LocalAdaptiveLayout
+import com.techflyers.compose.file.explorer.common.ui.ProvideAdaptiveLayout
 import com.techflyers.compose.file.explorer.common.ui.SafeSurface
+import com.techflyers.compose.file.explorer.screen.main.tab.Tab
 import com.techflyers.compose.file.explorer.screen.main.tab.apps.AppsTab
+import com.techflyers.compose.file.explorer.screen.main.ui.LargeScreenMainLayout
 import com.techflyers.compose.file.explorer.screen.main.tab.apps.ui.AppsTabContentView
 import com.techflyers.compose.file.explorer.screen.main.tab.files.FilesTab
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
@@ -254,6 +258,20 @@ class MainActivity : BaseActivity() {
                         onDismissRequest = { mainActivityManager.toggleApkDialog(null) }
                     )
 
+                    ProvideAdaptiveLayout {
+                        val adaptive = LocalAdaptiveLayout.current
+                        if (adaptive.isLargeScreenLandscape) {
+                            LargeScreenMainLayout(
+                                state = mainActivityState,
+                                mainActivityManager = mainActivityManager,
+                                singlePaneContent = {
+                                    TabsPager(state = mainActivityState)
+                                },
+                                tabContent = { tab ->
+                                    TabContentView(tab)
+                                }
+                            )
+                        } else {
                     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
                     val drawerScope = rememberCoroutineScope()
 
@@ -428,6 +446,8 @@ class MainActivity : BaseActivity() {
                                     )
                                 }
                             }
+                        }
+                    }
                         }
                     }
                 }
@@ -662,48 +682,7 @@ class MainActivity : BaseActivity() {
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             if (state.tabs.isNotEmpty()) {
-                                val currentTab = state.tabs[index]
-                                when (currentTab) {
-                                    is FilesTab -> {
-                                        FilesTabContentView(currentTab)
-                                    }
-
-                                is HomeTab -> {
-                                    HomeTabContentView(currentTab)
-                                }
-
-                                is AppsTab -> {
-                                    AppsTabContentView(currentTab)
-                                }
-
-                                is VaultTab -> {
-                                    VaultTabContentView(currentTab)
-                                }
-
-                                is FtpServerTab -> {
-                                    FtpServerTabContentView(currentTab)
-                                }
-
-                                is WebSharingTab -> {
-                                    WebSharingTabContentView(currentTab)
-                                }
-
-                                is NetworkConnectionWizardTab -> {
-                                    NetworkConnectionWizardScreen(currentTab)
-                                }
-
-                                is RemoteExplorerTab -> {
-                                    RemoteExplorerScreen(currentTab)
-                                }
-
-                                    is StorageAnalysisTab -> {
-                                        StorageAnalysisScreen(currentTab)
-                                    }
-
-                                    is DuplicateFinderTab -> {
-                                        DuplicateFinderScreen(currentTab)
-                                    }
-                                }
+                                TabContentView(state.tabs[index])
                             }
                         }
                     }
@@ -737,6 +716,22 @@ class MainActivity : BaseActivity() {
                     }
                 }
             }
+        }
+    }
+
+    @Composable
+    fun ColumnScope.TabContentView(currentTab: Tab) {
+        when (currentTab) {
+            is FilesTab -> FilesTabContentView(currentTab)
+            is HomeTab -> HomeTabContentView(currentTab)
+            is AppsTab -> AppsTabContentView(currentTab)
+            is VaultTab -> VaultTabContentView(currentTab)
+            is FtpServerTab -> FtpServerTabContentView(currentTab)
+            is WebSharingTab -> WebSharingTabContentView(currentTab)
+            is NetworkConnectionWizardTab -> NetworkConnectionWizardScreen(currentTab)
+            is RemoteExplorerTab -> RemoteExplorerScreen(currentTab)
+            is StorageAnalysisTab -> StorageAnalysisScreen(currentTab)
+            is DuplicateFinderTab -> DuplicateFinderScreen(currentTab)
         }
     }
 

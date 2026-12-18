@@ -29,6 +29,11 @@ android {
         targetSdk = 36
         versionCode = 19
         versionName = "2.7"
+        externalNativeBuild {
+            cmake {
+                cFlags("-O2")
+            }
+        }
     }
 
     dependenciesInfo {
@@ -140,6 +145,13 @@ android {
         }
     }
 
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
     lint {
         abortOnError = false
         checkReleaseBuilds = false
@@ -182,7 +194,9 @@ dependencies {
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.ui.compose)
-    implementation(libs.nextlib.media3ext)
+    implementation(libs.androidx.media3.transformer)
+    implementation(libs.androidx.media3.effect)
+    implementation(libs.androidx.media3.muxer)
     implementation(libs.androidx.palette.ktx)
 
     // On-demand LibVLC Java bindings (native .so downloaded at runtime)
@@ -275,6 +289,8 @@ configurations.all {
     exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
     exclude(group = "org.bouncycastle", module = "bcpkix-jdk15to18")
     exclude(group = "org.bouncycastle", module = "bcutil-jdk15to18")
+    // APKEditor.jar bundles javax.annotation.Nonnull/Nullable; exclude jsr305 brought transitively (e.g. media3-effect -> kotlinx-coroutines-guava -> guava)
+    exclude(group = "com.google.code.findbugs", module = "jsr305")
 }
 
 abstract class NativeLoadRedirectVisitorFactory :

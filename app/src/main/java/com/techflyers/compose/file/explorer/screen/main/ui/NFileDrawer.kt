@@ -78,6 +78,247 @@ fun NFileDrawerContent(
     drawerState: DrawerState,
     onNavigate: () -> Unit
 ) {
+    ModalDrawerSheet(
+        modifier = Modifier
+            .fillMaxHeight()
+            .width(320.dp)
+    ) {
+        NFileSidebarBody(
+            isVisible = drawerState.isOpen,
+            onNavigate = onNavigate
+        )
+    }
+}
+
+/**
+ * Persistent docked sidebar for large-screen landscape layouts.
+ * Reuses the exact same customizable sections, bookmarks, storage bars, and remote connections
+ * as the modal drawer, rendered inside a flat Material 3 surface with a subtle right divider.
+ */
+@Composable
+fun NFileDockedSidebar(
+    width: androidx.compose.ui.unit.Dp,
+    onNavigate: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    Row(modifier = modifier.fillMaxHeight().width(width)) {
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+            color = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            NFileSidebarBody(
+                isVisible = true,
+                onNavigate = onNavigate
+            )
+        }
+        VerticalDivider(
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        )
+    }
+}
+
+/**
+ * Compact 64dp Material 3 navigation rail shown when the large-screen sidebar is collapsed
+ * or auto-compacted for Dual-Pane on medium-large landscape screens.
+ */
+@Composable
+fun NFileCompactRail(
+    onExpandSidebar: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val manager = globalClass.mainActivityManager
+    val mainActivityState by manager.state.collectAsState()
+    val activeTab = mainActivityState.tabs.getOrNull(mainActivityState.selectedTabIndex)
+    val internalDevice = remember(mainActivityState.storageDevices) {
+        mainActivityState.storageDevices.firstOrNull { it.type == INTERNAL_STORAGE }
+    }
+
+    val isHomeActive = activeTab is HomeTab
+    val activeFolder = (activeTab as? FilesTab)?.activeFolder
+    val isInternalActive = activeFolder is LocalFileHolder &&
+        internalDevice != null &&
+        activeFolder.uniquePath.startsWith(internalDevice.contentHolder.uniquePath)
+    val isRecentActive = (activeFolder as? VirtualFileHolder)?.type == VirtualFileHolder.RECENT
+    val isAllFilesActive = (activeFolder as? VirtualFileHolder)?.type == VirtualFileHolder.ALL_FILES
+    val isRecycleBinActive = activeFolder is LocalFileHolder &&
+        (activeFolder.uniquePath == globalClass.recycleBinDir.uniquePath ||
+            activeFolder.hasParent(globalClass.recycleBinDir))
+    val isVaultActive = activeTab is VaultTab
+
+    Row(modifier = modifier.fillMaxHeight().width(64.dp)) {
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+            color = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                TooltipIconButton(
+                    tooltip = "Expand sidebar",
+                    onClick = onExpandSidebar
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MenuOpen,
+                        contentDescription = "Expand sidebar",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
+
+                CompactRailDestination(
+                    icon = Icons.Rounded.Home,
+                    label = "Home",
+                    selected = isHomeActive,
+                    onClick = {
+                        manager.replaceCurrentTabWith(HomeTab(), keepCurrentTabAsParent = true)
+                    }
+                )
+                CompactRailDestination(
+                    icon = Icons.Rounded.Smartphone,
+                    label = "Storage",
+                    selected = isInternalActive,
+                    onClick = {
+                        if (internalDevice != null) {
+                            manager.openStorageDevice(context, internalDevice) {}
+                        } else {
+                            manager.replaceCurrentTabWith(
+                                FilesTab(LocalFileHolder(android.os.Environment.getExternalStorageDirectory())),
+                                keepCurrentTabAsParent = true
+                            )
+                        }
+                    }
+                )
+                CompactRailDestination(
+                    icon = Icons.Rounded.History,
+                    label = "Recent",
+                    selected = isRecentActive,
+                    onClick = {
+                        manager.replaceCurrentTabWith(
+                            FilesTab(VirtualFileHolder(VirtualFileHolder.RECENT)),
+                            keepCurrentTabAsParent = true
+                        )
+                    }
+                )
+                CompactRailDestination(
+                    icon = Icons.Rounded.FolderCopy,
+                    label = "Files",
+                    selected = isAllFilesActive,
+                    onClick = {
+                        manager.replaceCurrentTabWith(
+                            FilesTab(VirtualFileHolder(VirtualFileHolder.ALL_FILES)),
+                            keepCurrentTabAsParent = true
+                        )
+                    }
+                )
+                CompactRailDestination(
+                    icon = Icons.Rounded.DeleteSweep,
+                    label = "Bin",
+                    selected = isRecycleBinActive,
+                    onClick = {
+                        manager.replaceCurrentTabWith(
+                            FilesTab(globalClass.recycleBinDir),
+                            keepCurrentTabAsParent = true
+                        )
+                    }
+                )
+                CompactRailDestination(
+                    icon = Icons.Rounded.VpnKey,
+                    label = "Vault",
+                    selected = isVaultActive,
+                    onClick = {
+                        manager.openToolInNewTab(VaultTab())
+                    }
+                )
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                TooltipIconButton(
+                    tooltip = stringResource(R.string.preferences),
+                    onClick = {
+                        context.startActivity(Intent(context, PreferencesActivity::class.java))
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = stringResource(R.string.preferences),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        VerticalDivider(
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        )
+    }
+}
+
+@Composable
+private fun CompactRailDestination(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val containerColor = if (selected) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        Color.Transparent
+    }
+    val contentColor = if (selected) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(containerColor)
+            .clickable(onClick = onClick)
+            .padding(vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = contentColor,
+            modifier = Modifier.size(20.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 9.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = contentColor
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+private fun NFileSidebarBody(
+    isVisible: Boolean,
+    onNavigate: () -> Unit
+) {
     val context = LocalContext.current
     val manager = globalClass.mainActivityManager
     val preferencesManager = globalClass.preferencesManager
@@ -107,9 +348,9 @@ fun NFileDrawerContent(
 
     val drawerScroll = rememberScrollState()
 
-    // Refresh connections & storage when drawer opens, and auto-update storage periodically while open
-    LaunchedEffect(drawerState.isOpen) {
-        if (drawerState.isOpen) {
+    // Refresh connections & storage when sidebar is visible, and auto-update storage periodically
+    LaunchedEffect(isVisible) {
+        if (isVisible) {
             if (preferencesManager.drawerAlwaysScrollToTop) {
                 drawerScroll.scrollTo(0)
             }
@@ -117,7 +358,7 @@ fun NFileDrawerContent(
                 remoteConnections = NetworkConnectionsService.getConnections(context)
                 manager.updateStorageDevices()
             }
-            while (isActive && drawerState.isOpen) {
+            while (isActive && isVisible) {
                 delay(15_000)
                 manager.updateStorageDevices()
             }
@@ -147,11 +388,7 @@ fun NFileDrawerContent(
         }
     }
 
-    ModalDrawerSheet(
-        modifier = Modifier
-            .fillMaxHeight()
-            .width(320.dp)
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
         val overscrollConfig = if (preferencesManager.disableSpringEffect) null else OverscrollConfiguration()
 
         val renderDrawerSection: @Composable (String, Int, Int) -> Unit = { sectionId, sectionIndex, totalSections ->

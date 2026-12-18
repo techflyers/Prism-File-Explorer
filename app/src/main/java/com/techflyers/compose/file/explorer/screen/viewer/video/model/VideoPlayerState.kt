@@ -46,7 +46,6 @@ data class VideoPlayerState(
     /** Positive shows subtitles later. Applies only to subtitle files, not embedded tracks. */
     val subtitleDelayMs: Long = 0L,
     val decoderMode: VideoDecoderMode = VideoDecoderMode.AUTO,
-    val preferSoftwareDecoder: Boolean = false,
     val activeDecoderLabel: String = "Auto • HW (MediaCodec)",
     val usePlatformPlayerFallback: Boolean = false,
     val isUsingLibVlc: Boolean = false,

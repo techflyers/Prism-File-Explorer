@@ -62,17 +62,53 @@ object AarAbiRangeExtractor {
     object DefaultHttpTransport : HttpTransport {
         private const val CONNECT_TIMEOUT_MS = 20_000
         private const val READ_TIMEOUT_MS = 60_000
+        private const val MAX_REDIRECTS = 5
+
+        private fun openConnectedFollowingRedirects(
+            initialUrl: String,
+            method: String,
+            rangeHeader: String?
+        ): HttpURLConnection {
+            var currentUrl = initialUrl
+            for (hop in 0..MAX_REDIRECTS) {
+                val parsed = URL(currentUrl)
+                val conn = (parsed.openConnection() as HttpURLConnection).apply {
+                    requestMethod = method
+                    // Follow redirects manually so cross-host HTTPS redirects (e.g. GitHub Releases -> CDN)
+                    // reliably preserve Range and Accept-Encoding headers across all Android HTTP stacks.
+                    instanceFollowRedirects = false
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    setRequestProperty("Accept-Encoding", "identity")
+                    if (rangeHeader != null) {
+                        setRequestProperty("Range", rangeHeader)
+                    }
+                }
+                conn.connect()
+                val code = conn.responseCode
+                if (code in setOf(301, 302, 303, 307, 308)) {
+                    val location = conn.getHeaderField("Location")
+                    conn.disconnect()
+                    if (location.isNullOrBlank()) {
+                        throw IOException("HTTP $code redirect missing Location for $currentUrl")
+                    }
+                    val next = URL(parsed, location)
+                    if (parsed.protocol.equals("https", ignoreCase = true) &&
+                        !next.protocol.equals("https", ignoreCase = true)
+                    ) {
+                        throw IOException("Refusing insecure redirect from HTTPS to ${next.protocol}")
+                    }
+                    currentUrl = next.toString()
+                    continue
+                }
+                return conn
+            }
+            throw IOException("Too many redirects for $initialUrl")
+        }
 
         override fun head(url: String): ProbeResult {
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "HEAD"
-                instanceFollowRedirects = true
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                setRequestProperty("Accept-Encoding", "identity")
-            }
+            val conn = openConnectedFollowingRedirects(url, "HEAD", rangeHeader = null)
             return try {
-                conn.connect()
                 val length = conn.contentLengthLong
                 val acceptRanges = conn.getHeaderField("Accept-Ranges")
                     ?.contains("bytes", ignoreCase = true) == true
@@ -83,17 +119,7 @@ object AarAbiRangeExtractor {
         }
 
         override fun openGet(url: String, rangeHeader: String?): GetResponse {
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                instanceFollowRedirects = true
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                setRequestProperty("Accept-Encoding", "identity")
-                if (rangeHeader != null) {
-                    setRequestProperty("Range", rangeHeader)
-                }
-            }
-            conn.connect()
+            val conn = openConnectedFollowingRedirects(url, "GET", rangeHeader)
             val code = conn.responseCode
             if (code !in 200..299) {
                 val errBody = runCatching { conn.errorStream?.bufferedReader()?.readText()?.take(200) }

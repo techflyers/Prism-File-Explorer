@@ -68,7 +68,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
 import com.techflyers.compose.file.explorer.common.ui.DialogStatusBar
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.R
@@ -83,7 +82,9 @@ import com.techflyers.compose.file.explorer.common.splitFileName
 import com.techflyers.compose.file.explorer.common.ui.Space
 import com.techflyers.compose.file.explorer.common.ui.autoShowKeyboard
 import com.techflyers.compose.file.explorer.screen.main.tab.files.FilesTab
+import com.techflyers.compose.file.explorer.screen.main.tab.files.coil.buildThumbnailImageRequest
 import com.techflyers.compose.file.explorer.screen.main.tab.files.coil.canUseCoil
+import com.techflyers.compose.file.explorer.screen.main.tab.files.coil.thumbnailGateVersion
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.ContentHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.task.RenameTask
 import com.techflyers.compose.file.explorer.screen.main.tab.files.task.RenameTask.Companion.transformFileName
@@ -874,16 +875,14 @@ fun AdvanceRenameDialog(
                                                     RoundedCornerShape(6.dp)
                                                 )
                                         ) {
-                                            var useCoil by remember(item.second.uid) {
+                                            val thumbGate = thumbnailGateVersion()
+                                            var useCoil by remember(item.second.uid, item.second.size, item.second.lastModified, thumbGate) {
                                                 mutableStateOf(canUseCoil(item.second))
                                             }
                                             if (useCoil) {
                                                 AsyncImage(
                                                     modifier = Modifier.fillMaxSize(),
-                                                    model = ImageRequest
-                                                        .Builder(globalClass)
-                                                        .data(item.second)
-                                                        .build(),
+                                                    model = buildThumbnailImageRequest(globalClass, item.second, 128),
                                                     filterQuality = FilterQuality.Low,
                                                     contentScale = ContentScale.Fit,
                                                     contentDescription = null,

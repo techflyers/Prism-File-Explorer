@@ -27,8 +27,15 @@ import com.artifex.mupdf.fitz.PDFPage
 import com.artifex.mupdf.fitz.Pixmap
 import com.artifex.mupdf.fitz.Quad
 import com.artifex.mupdf.fitz.Rect
+import coil3.SingletonImageLoader
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.toBitmap
 import com.artifex.mupdf.fitz.StructuredText
 import com.techflyers.compose.file.explorer.screen.viewer.document.core.PlatformPdf
+import com.techflyers.compose.file.explorer.screen.viewer.image.magick.MagickEngine
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.core.MuPdfEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -86,6 +93,12 @@ enum class TargetImageFormat(val extension: String, val mimeType: String, val co
     PNG("png", "image/png", Bitmap.CompressFormat.PNG),
     WEBP("webp", "image/webp", if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Bitmap.CompressFormat.WEBP_LOSSY else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP)
 }
+
+data class ImageConvertResult(
+    val success: Boolean,
+    val requiresMagickEngine: Boolean = false,
+    val message: String? = null
+)
 
 object PdfOperations {
 
@@ -1002,7 +1015,20 @@ object PdfOperations {
         targetFormat: TargetImageFormat,
         quality: Int = 90
     ): Boolean = withContext(Dispatchers.IO) {
-        val bitmap = decodeBitmap(context, sourceUri) ?: return@withContext false
+        val bitmap = decodeBitmap(context, sourceUri)
+        if (bitmap == null) {
+            if (MagickEngine.isInstalled(context)) {
+                val res = MagickEngine.convertFile(
+                    context = context,
+                    sourceUri = sourceUri,
+                    destFile = destinationFile,
+                    targetFormat = targetFormat.extension,
+                    quality = quality.coerceIn(10, 100)
+                )
+                return@withContext res.success && destinationFile.exists()
+            }
+            return@withContext false
+        }
         val finalBitmap = if (targetFormat == TargetImageFormat.JPEG) {
             flattenAlphaToWhite(bitmap)
         } else {
@@ -1026,13 +1052,164 @@ object PdfOperations {
         }
     }
 
-    private fun decodeBitmap(context: Context, uri: Uri): Bitmap? {
-        return try {
-            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-        } catch (e: Exception) {
-            Log.e(TAG, "decodeBitmap error for uri: $uri", e)
-            null
+    /**
+     * Convert [sourceFile] to [targetExtension], seamlessly supporting both Android built-in
+     * formats (PNG, JPG, WEBP) and on-demand ImageMagick formats (TIFF, BMP, GIF, TGA, JP2, ICO, PSD, QOI).
+     */
+    suspend fun convertImageFormatAny(
+        context: Context,
+        sourceFile: File,
+        destinationFile: File,
+        targetExtension: String,
+        quality: Int = 90
+    ): ImageConvertResult = withContext(Dispatchers.IO) {
+        val normalizedExt = targetExtension.lowercase(Locale.ROOT).trimStart('.')
+        val clampedQuality = quality.coerceIn(10, 100)
+        val sourceExt = sourceFile.extension.lowercase(Locale.ROOT)
+        val nativeTarget = when (normalizedExt) {
+            "jpg", "jpeg" -> TargetImageFormat.JPEG
+            "png" -> TargetImageFormat.PNG
+            "webp" -> TargetImageFormat.WEBP
+            else -> null
         }
+
+        val needsMagickTarget = nativeTarget == null
+        val sourceIsSpecialty = MagickEngine.isSpecialtyImageExtension(sourceExt)
+
+        // When Magick is installed and either source or destination benefits from ImageMagick,
+        // execute a direct native conversion (preserves full resolution and avoids unnecessary Bitmap copies).
+        if (MagickEngine.isInstalled(context) && (needsMagickTarget || sourceIsSpecialty)) {
+            val res = MagickEngine.convertFile(
+                context = context,
+                sourceUri = Uri.fromFile(sourceFile),
+                destFile = destinationFile,
+                targetFormat = normalizedExt,
+                quality = clampedQuality,
+                explicitSourcePath = sourceFile.absolutePath
+            )
+            if (res.success && destinationFile.exists() && destinationFile.length() > 0L) {
+                return@withContext ImageConvertResult(success = true, message = res.error)
+            }
+        }
+
+        // Decode bitmap via built-in / Coil decoders (handles JXL, AVIF, SVG, HEIC, JPEG, PNG, WEBP, etc.)
+        val decoded = decodeBitmapWithoutRecycleSharing(context, Uri.fromFile(sourceFile), sourceFile)
+        if (decoded == null) {
+            if (!MagickEngine.isInstalled(context)) {
+                return@withContext ImageConvertResult(
+                    success = false,
+                    requiresMagickEngine = true,
+                    message = "ImageMagick SW engine is needed to decode ${sourceExt.uppercase().ifBlank { "this" }} image."
+                )
+            }
+            val magickRes = MagickEngine.convertFile(
+                context = context,
+                sourceUri = Uri.fromFile(sourceFile),
+                destFile = destinationFile,
+                targetFormat = normalizedExt,
+                quality = clampedQuality,
+                explicitSourcePath = sourceFile.absolutePath
+            )
+            return@withContext ImageConvertResult(
+                success = magickRes.success && destinationFile.exists(),
+                requiresMagickEngine = false,
+                message = magickRes.error
+            )
+        }
+
+        try {
+            if (nativeTarget != null) {
+                val finalBitmap = if (nativeTarget == TargetImageFormat.JPEG) {
+                    flattenAlphaToWhite(decoded)
+                } else {
+                    decoded
+                }
+                try {
+                    FileOutputStream(destinationFile).use { out ->
+                        finalBitmap.compress(nativeTarget.compressFormat, clampedQuality, out)
+                        out.flush()
+                    }
+                    return@withContext ImageConvertResult(success = true)
+                } finally {
+                    if (finalBitmap !== decoded) finalBitmap.recycle()
+                }
+            }
+
+            if (!MagickEngine.isInstalled(context)) {
+                return@withContext ImageConvertResult(
+                    success = false,
+                    requiresMagickEngine = true,
+                    message = "ImageMagick SW engine is needed to encode ${normalizedExt.uppercase()} images."
+                )
+            }
+
+            val encodeRes = MagickEngine.encodeBitmapToFile(
+                context = context,
+                bitmap = decoded,
+                destFile = destinationFile,
+                formatHint = normalizedExt,
+                quality = clampedQuality
+            )
+            ImageConvertResult(
+                success = encodeRes.success && destinationFile.exists(),
+                requiresMagickEngine = false,
+                message = encodeRes.error
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "convertImageFormatAny error", e)
+            destinationFile.delete()
+            ImageConvertResult(success = false, message = e.message)
+        } finally {
+            decoded.recycle()
+        }
+    }
+
+    internal suspend fun decodeBitmap(context: Context, uri: Uri): Bitmap? =
+        decodeBitmapWithoutRecycleSharing(context, uri, explicitFile = null)
+
+    private suspend fun decodeBitmapWithoutRecycleSharing(
+        context: Context,
+        uri: Uri,
+        explicitFile: File?
+    ): Bitmap? {
+        try {
+            val streamBitmap = if (explicitFile != null) {
+                BitmapFactory.decodeFile(explicitFile.absolutePath)
+            } else {
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+            }
+            if (streamBitmap != null) return streamBitmap
+        } catch (e: Exception) {
+            Log.w(TAG, "BitmapFactory decode failed for uri: $uri", e)
+        }
+
+        // Fall back to Coil (supports AVIF, JXL, SVG, HEIC, GIF, WebP, and MagickImageDecoder if installed)
+        try {
+            val request = ImageRequest.Builder(context)
+                .data(explicitFile ?: uri)
+                .allowHardware(false)
+                .memoryCachePolicy(CachePolicy.DISABLED)
+                .build()
+            val result = SingletonImageLoader.get(context).execute(request)
+            if (result is SuccessResult) {
+                val bmp = result.image.toBitmap()
+                return bmp.copy(Bitmap.Config.ARGB_8888, false)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Coil fallback decode failed for uri: $uri", e)
+        }
+
+        // Direct MagickEngine fallback when installed
+        if (MagickEngine.isInstalled(context)) {
+            val magickFrame = MagickEngine.decodeToBitmap(
+                context = context,
+                uri = uri,
+                explicitPath = explicitFile?.absolutePath,
+                maxDimension = 4096
+            )
+            if (magickFrame != null) return magickFrame.bitmap
+        }
+        return null
     }
 
     /**

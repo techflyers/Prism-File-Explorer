@@ -193,6 +193,9 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:mimeType="image/*"/>
+                <data android:mimeType="application/postscript"/>
+                <data android:mimeType="application/eps"/>
+                <data android:mimeType="application/x-eps"/>
                 <data android:scheme="file"/>
                 <data android:scheme="content"/>
             </intent-filter>
@@ -246,6 +249,16 @@
                 <data android:scheme="content" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".screen.viewer.video.editor.VideoEditorActivity"
+            android:exported="true"
+            android:label="@string/title_activity_video_editor"
+            android:theme="@style/Theme.FileExplorer"
+            android:windowSoftInputMode="adjustResize"
+            android:documentLaunchMode="intoExisting"
+            android:autoRemoveFromRecents="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden" />
 
         <activity
             android:name=".screen.logs.LogsActivity"
@@ -850,6 +863,12 @@
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
+
+        <!-- Isolated ImageMagick worker process so native codec crashes cannot take down the UI -->
+        <service
+            android:name=".screen.viewer.image.magick.MagickSandboxService"
+            android:exported="false"
+            android:process=":magick" />
 
         <!-- Terminal Emulator -->
         <activity

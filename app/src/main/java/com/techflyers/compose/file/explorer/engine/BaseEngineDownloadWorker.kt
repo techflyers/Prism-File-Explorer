@@ -99,6 +99,7 @@ abstract class BaseEngineDownloadWorker(
                 libraries = libNames
             )
             store.commitInstall(stagingDir, manifest)
+            runCatching { onInstallCommitted(applicationContext) }
             Result.success()
         } catch (ce: CancellationException) {
             throw ce
@@ -128,6 +129,8 @@ abstract class BaseEngineDownloadWorker(
             ForegroundInfo(notificationId, notification)
         }
     }
+
+    protected open suspend fun onInstallCommitted(context: Context) {}
 
     private fun ensureNotificationChannel() {
         val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

@@ -806,6 +806,25 @@ class LocalFileHolder(
             }
         }
 
+        val imageComponent = android.content.ComponentName(
+            globalClass.packageName,
+            ImageViewerActivity::class.java.name
+        )
+        val imageKey = "${imageComponent.packageName}/${imageComponent.className}"
+        if (!file.isDirectory && seenActivities.add(imageKey)) {
+            runCatching {
+                val info = packageManager.getActivityInfo(imageComponent, 0)
+                appsList.add(
+                    OpenWithActivityHolder(
+                        label = info.loadLabel(packageManager).toString(),
+                        name = info.name,
+                        packageName = info.packageName,
+                        icon = info.loadIcon(packageManager).drawableToBitmap()
+                    )
+                )
+            }
+        }
+
         return appsList
     }
 
@@ -813,10 +832,12 @@ class LocalFileHolder(
         val uri = createUri()
         val effectiveMime = if (mimeType == anyFileType || mimeType == "application/octet-stream" || mimeType.isBlank()) {
             when {
+                className == ImageViewerActivity::class.java.name -> "image/*"
                 FileMimeType.videoFileType.contains(extension) ->
                     com.techflyers.compose.file.explorer.screen.viewer.video.VideoPlayerInstance.resolveVideoMimeTypeHint(uri) ?: "video/*"
                 FileMimeType.audioFileType.contains(extension) -> "audio/*"
-                FileMimeType.imageFileType.contains(extension) -> "image/*"
+                FileMimeType.imageFileType.contains(extension) ||
+                    extension in setOf("svg", "eps", "epsf", "epsi", "ept") -> "image/*"
                 else -> mimeType
             }
         } else {
@@ -1058,15 +1079,6 @@ class LocalFileHolder(
             return true
         }
 
-        if (FileMimeType.imageFileType.contains(extension)) {
-            openFileWithPackage(
-                context,
-                context.packageName,
-                ImageViewerActivity::class.java.name
-            )
-            return true
-        }
-
         if (FileMimeType.pdfFileType.contains(extension)) {
             openFileWithPackage(
                 context,
@@ -1076,10 +1088,38 @@ class LocalFileHolder(
             return true
         }
 
+        if (FileMimeType.imageFileType.contains(extension) ||
+            extension in setOf("eps", "epsf", "epsi", "ept", "svg", "ai")
+        ) {
+            if (extension == "ai" && isPdfSignature(file)) {
+                openFileWithPackage(
+                    context,
+                    context.packageName,
+                    PdfViewerActivity::class.java.name
+                )
+            } else {
+                openFileWithPackage(
+                    context,
+                    context.packageName,
+                    ImageViewerActivity::class.java.name
+                )
+            }
+            return true
+        }
+
         // MIME / Magika fallback for missing/rare/wrong extensions
         if (extension.isEmpty() || !hasKnownExtension()) {
             val detected = MagikaFileTypeDetector.detect(file)
             if (detected != null && openByDetectedType(detected, context)) {
+                return true
+            }
+            val magicDetected = com.techflyers.compose.file.explorer.common.MimeTypeDetector.detect(file)
+            if (magicDetected != null && (
+                    magicDetected.mimeType.startsWith("image/") ||
+                        magicDetected.mimeType in setOf("application/postscript", "application/eps", "application/x-eps")
+                    )
+            ) {
+                openFileWithPackage(context, context.packageName, ImageViewerActivity::class.java.name)
                 return true
             }
         }
@@ -1134,7 +1174,14 @@ class LocalFileHolder(
                 openFileWithPackage(context, context.packageName, PdfViewerActivity::class.java.name)
                 return true
             }
-            mime.startsWith("image/") || label in setOf("png", "jpeg", "gif", "webp", "bmp", "tiff", "svg", "ico") -> {
+            mime.startsWith("image/") ||
+                mime in setOf("application/postscript", "application/eps", "application/x-eps") ||
+                label in setOf(
+                    "png", "jpeg", "gif", "webp", "bmp", "tiff", "svg", "ico", "avif", "jxl",
+                    "heic", "heif", "psd", "tga", "xcf", "jp2", "j2k", "j2c", "jpf", "jpx",
+                    "jpm", "dds", "hdr", "exr", "pcx", "qoi", "eps", "ps", "postscript",
+                    "ppm", "pgm", "pbm", "pnm", "pam", "sgi", "dpx", "fits", "wbmp", "xbm", "xpm"
+                ) -> {
                 openFileWithPackage(context, context.packageName, ImageViewerActivity::class.java.name)
                 return true
             }
@@ -1210,6 +1257,15 @@ class LocalFileHolder(
     /**
      * Check if the file has a well-known extension that Prism recognizes.
      */
+    private fun isPdfSignature(file: File): Boolean = runCatching {
+        java.io.FileInputStream(file).use { fis ->
+            val buf = ByteArray(5)
+            val read = fis.read(buf)
+            read == 5 && buf[0] == 0x25.toByte() && buf[1] == 0x50.toByte() &&
+                buf[2] == 0x44.toByte() && buf[3] == 0x46.toByte() && buf[4] == 0x2D.toByte()
+        }
+    }.getOrDefault(false)
+
     private fun hasKnownExtension(): Boolean {
         if (extension.isEmpty()) return false
         return codeFileType.contains(extension) ||
@@ -1217,6 +1273,7 @@ class LocalFileHolder(
                 FileMimeType.videoFileType.contains(extension) ||
                 FileMimeType.audioFileType.contains(extension) ||
                 FileMimeType.imageFileType.contains(extension) ||
+                FileMimeType.vectorFileType.contains(extension) ||
                 FileMimeType.model3dFileType.contains(extension) ||
                 FileMimeType.archiveFileType.contains(extension) ||
                 FileMimeType.supportedArchiveFileType.contains(extension) ||

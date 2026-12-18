@@ -91,7 +91,7 @@ object FileMimeType {
 
     @JvmField
     val vectorFileType = setOf(
-        "svg", "ai", "eps", "pdf", "dxf",
+        "svg", "ai", "eps", "epsf", "epsi", "ept", "pdf", "dxf",
         "wmf", "emf", "cdr", "odg", "swf"
     )
 
@@ -174,7 +174,37 @@ object FileMimeType {
 
     @JvmField
     val imageFileType = setOf(
-        "png", "jpeg", "jpg", "heic", "heif", "avif", "jxl", "tiff", "gif", "webp", svgFileType, "bmp", "raw"
+        "png", "jpeg", "jpg", "jpe", "jfif",
+        "heic", "heif", "avif", "jxl",
+        "tiff", "tif", "gif", "webp", svgFileType, "bmp", "dib",
+        "ico", "cur", "psd", "psb", "xcf", "tga", "pcx", "dds", "hdr",
+        "jp2", "j2k", "jpc", "jpt", "qoi",
+        "pbm", "pgm", "ppm", "pam", "pfm", "pnm",
+        "sgi", "rgb", "rgba", "wbmp", "xbm", "xpm",
+        "fits", "fts", "dpx", "cin", "pcd", "pict", "pct",
+        "sun", "ras", "wpg", "xwd", "mng", "jng",
+        "viff", "vicar", "tim", "tm2", "fax", "raw"
+    )
+
+    /** Image extensions decoded natively by Android BitmapFactory/ImageDecoder or bundled Coil decoders. */
+    @JvmField
+    val builtInThumbnailImageExtensions = setOf(
+        "png", "jpeg", "jpg", "jpe", "jfif",
+        "heic", "heif", "avif", "jxl",
+        "gif", "webp", svgFileType, "bmp", "wbmp",
+        "jp2", "j2k", "jpc", "jpx"
+    )
+
+    /**
+     * Specialty raster formats with distinct binary headers that can be thumbnailed via
+     * on-demand ImageMagick when installed and enabled. Excludes headerless/ambiguous formats
+     * (e.g. raw, rgb, rgba, cin, tim, fax, wpg) that are unsafe for automatic list previews.
+     */
+    @JvmField
+    val magickThumbnailImageExtensions = setOf(
+        "tiff", "tif", "psd", "psb", "xcf", "tga", "pcx", "dds", "hdr", "qoi",
+        "pbm", "pgm", "ppm", "pam", "pfm", "pnm",
+        "sgi", "ico", "cur", "dpx", "fits", "fts", "dib"
     )
 
     @JvmField

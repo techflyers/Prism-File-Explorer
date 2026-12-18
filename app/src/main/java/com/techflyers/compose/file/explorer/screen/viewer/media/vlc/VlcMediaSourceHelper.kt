@@ -70,7 +70,13 @@ object VlcMediaSourceHelper {
         uri: Uri,
         onParsed: (title: String?, artist: String?, album: String?, durationMs: Long) -> Unit
     ) {
-        val libVlc = VlcEngine.createLibVlc(context, arrayListOf("--no-video", "--quiet")) ?: return
+        if (uri.scheme == "file") {
+            val file = uri.path?.let(::File)
+            if (file == null || !file.isFile || file.length() < 64L || file.extension.equals("bin", ignoreCase = true)) {
+                return
+            }
+        }
+        val libVlc = VlcEngine.createLibVlc(context, arrayListOf("--no-video", "--no-audio", "--quiet")) ?: return
         var opened: OpenedMedia? = null
         try {
             opened = openMedia(context, libVlc, uri, forceSoftwareDecoding = true) ?: return

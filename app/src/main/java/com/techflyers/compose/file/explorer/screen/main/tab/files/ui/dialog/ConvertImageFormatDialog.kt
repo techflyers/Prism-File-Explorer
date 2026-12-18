@@ -5,6 +5,8 @@ import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,7 +19,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -40,11 +42,14 @@ import androidx.compose.ui.unit.dp
 import com.techflyers.compose.file.explorer.screen.main.tab.files.FilesTab
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.ContentHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
+import com.techflyers.compose.file.explorer.screen.viewer.image.magick.MagickDownloadDialog
+import com.techflyers.compose.file.explorer.screen.viewer.image.magick.MagickEngine
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.operations.PdfOperations
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.operations.TargetImageFormat
 import kotlinx.coroutines.launch
 import java.io.File
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ConvertImageFormatDialog(
     show: Boolean,
@@ -62,13 +67,90 @@ fun ConvertImageFormatDialog(
         targetFiles.filterIsInstance<LocalFileHolder>().map { it.file }
     }
 
-    var selectedFormat by remember { mutableStateOf(TargetImageFormat.PNG) }
+    var selectedExtension by remember { mutableStateOf(TargetImageFormat.PNG.extension) }
     var quality by remember { mutableFloatStateOf(90f) }
     var isProcessing by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var showMagickDialog by remember { mutableStateOf(false) }
+    var magickReason by remember { mutableStateOf<String?>(null) }
 
+    val extendedFormats = remember { listOf("tiff", "bmp", "gif", "tga", "jp2", "ico", "psd", "qoi") }
     val isBatch = localFiles.size > 1
+
+    fun startConversion() {
+        if (localFiles.isEmpty()) return
+        isProcessing = true
+        progress = 0f
+        errorMessage = null
+
+        scope.launch {
+            val convertedFiles = mutableListOf<File>()
+            var count = 0
+            var needsMagickMsg: String? = null
+            var lastError: String? = null
+
+            for (src in localFiles) {
+                val parent = src.parentFile ?: continue
+                val baseName = src.nameWithoutExtension
+                var targetFile = File(parent, "$baseName.$selectedExtension")
+                if (targetFile.absolutePath == src.absolutePath) {
+                    targetFile = File(parent, "${baseName}_converted.$selectedExtension")
+                }
+
+                val res = PdfOperations.convertImageFormatAny(
+                    context = context,
+                    sourceFile = src,
+                    destinationFile = targetFile,
+                    targetExtension = selectedExtension,
+                    quality = quality.toInt()
+                )
+                if (res.success && targetFile.exists()) {
+                    convertedFiles.add(targetFile)
+                } else if (res.requiresMagickEngine) {
+                    needsMagickMsg = res.message
+                    break
+                } else if (!res.message.isNullOrBlank()) {
+                    lastError = res.message
+                }
+                count++
+                progress = count.toFloat() / localFiles.size
+            }
+
+            isProcessing = false
+            if (needsMagickMsg != null) {
+                magickReason = needsMagickMsg
+                showMagickDialog = true
+            } else if (convertedFiles.isNotEmpty()) {
+                val upperExt = selectedExtension.uppercase()
+                Toast.makeText(
+                    context,
+                    if (isBatch) "Converted ${convertedFiles.size} images to $upperExt"
+                    else "Saved as ${convertedFiles.first().name}",
+                    Toast.LENGTH_SHORT
+                ).show()
+                tab?.unselectAllFiles()
+                tab?.reloadFiles()
+                onSuccess?.invoke(convertedFiles)
+                onDismissRequest()
+            } else {
+                errorMessage = lastError ?: "Failed to convert image(s)"
+            }
+        }
+    }
+
+    if (showMagickDialog) {
+        MagickDownloadDialog(
+            errorSummary = magickReason,
+            onInstalledReady = {
+                showMagickDialog = false
+                startConversion()
+            },
+            onDismiss = {
+                showMagickDialog = false
+            }
+        )
+    }
 
     AlertDialog(
         onDismissRequest = { if (!isProcessing) onDismissRequest() },
@@ -118,17 +200,18 @@ fun ConvertImageFormatDialog(
                         )
                     }
                 } else {
-                    // Format selection cards
+                    // Built-in format selection cards
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         TargetImageFormat.values().forEach { fmt ->
+                            val selected = selectedExtension == fmt.extension
                             Card(
-                                onClick = { selectedFormat = fmt },
+                                onClick = { selectedExtension = fmt.extension },
                                 shape = RoundedCornerShape(14.dp),
                                 colors = CardDefaults.cardColors(
-                                    containerColor = if (selectedFormat == fmt)
+                                    containerColor = if (selected)
                                         MaterialTheme.colorScheme.primaryContainer
                                     else
                                         MaterialTheme.colorScheme.surfaceContainer
@@ -144,7 +227,7 @@ fun ConvertImageFormatDialog(
                                     Text(
                                         text = fmt.name,
                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = if (selectedFormat == fmt)
+                                        color = if (selected)
                                             MaterialTheme.colorScheme.onPrimaryContainer
                                         else
                                             MaterialTheme.colorScheme.onSurface
@@ -154,8 +237,39 @@ fun ConvertImageFormatDialog(
                         }
                     }
 
+                    // Extended / ImageMagick formats
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Extended SW formats (ImageMagick)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            extendedFormats.forEach { ext ->
+                                FilterChip(
+                                    selected = selectedExtension == ext,
+                                    onClick = { selectedExtension = ext },
+                                    label = { Text(ext.uppercase()) }
+                                )
+                            }
+                        }
+                    }
+
+                    if (MagickEngine.requiresMagickForSaving(selectedExtension) &&
+                        !MagickEngine.isInstalled(context)
+                    ) {
+                        Text(
+                            text = "${selectedExtension.uppercase()} uses the on-demand ImageMagick SW engine when converting.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
                     // Quality slider for lossy formats
-                    if (selectedFormat != TargetImageFormat.PNG) {
+                    if (selectedExtension !in setOf("png", "bmp", "ico", "tiff", "tga", "qoi")) {
                         Column {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -186,47 +300,7 @@ fun ConvertImageFormatDialog(
         confirmButton = {
             if (!isProcessing) {
                 Button(
-                    onClick = {
-                        if (localFiles.isEmpty()) return@Button
-                        isProcessing = true
-                        errorMessage = null
-
-                        scope.launch {
-                            val convertedFiles = mutableListOf<File>()
-                            var count = 0
-                            for (src in localFiles) {
-                                val parent = src.parentFile ?: continue
-                                val baseName = src.nameWithoutExtension
-                                val targetFile = File(parent, "$baseName.${selectedFormat.extension}")
-                                val ok = PdfOperations.convertImageFormat(
-                                    context = context,
-                                    sourceUri = Uri.fromFile(src),
-                                    destinationFile = targetFile,
-                                    targetFormat = selectedFormat,
-                                    quality = quality.toInt()
-                                )
-                                if (ok && targetFile.exists()) {
-                                    convertedFiles.add(targetFile)
-                                    count++
-                                }
-                                progress = count.toFloat() / localFiles.size
-                            }
-                            isProcessing = false
-                            if (convertedFiles.isNotEmpty()) {
-                                Toast.makeText(
-                                    context,
-                                    if (isBatch) "Converted ${convertedFiles.size} images to ${selectedFormat.name}" else "Saved as ${convertedFiles.first().name}",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                                tab?.unselectAllFiles()
-                                tab?.reloadFiles()
-                                onSuccess?.invoke(convertedFiles)
-                                onDismissRequest()
-                            } else {
-                                errorMessage = "Failed to convert image(s)"
-                            }
-                        }
-                    },
+                    onClick = { startConversion() },
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Text("Convert")

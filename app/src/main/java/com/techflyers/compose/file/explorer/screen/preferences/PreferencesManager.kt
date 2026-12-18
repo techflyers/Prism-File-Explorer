@@ -30,6 +30,7 @@ import com.techflyers.compose.file.explorer.screen.preferences.constant.DragDrop
 import com.techflyers.compose.file.explorer.screen.preferences.constant.FileItemSize
 import com.techflyers.compose.file.explorer.screen.preferences.constant.TerminalAppPreference
 import com.techflyers.compose.file.explorer.screen.preferences.constant.ThemePreference
+import com.techflyers.compose.file.explorer.screen.preferences.constant.ImageDecoderMode
 import com.techflyers.compose.file.explorer.screen.preferences.constant.VideoDecoderMode
 import com.techflyers.compose.file.explorer.screen.preferences.misc.prefDataStore
 import com.techflyers.compose.file.explorer.screen.preferences.misc.prefMutableState
@@ -249,6 +250,26 @@ class PreferencesManager {
         getPreferencesKey = { booleanPreferencesKey(it) }
     )
 
+    //---------- Large-Screen Landscape Layout -------------//
+    var largeScreenSidebarExpanded by prefMutableState(
+        keyName = "largeScreenSidebarExpanded",
+        defaultValue = true,
+        getPreferencesKey = { booleanPreferencesKey(it) }
+    )
+
+    var largeScreenDualPaneEnabled by prefMutableState(
+        keyName = "largeScreenDualPaneEnabled",
+        defaultValue = false,
+        getPreferencesKey = { booleanPreferencesKey(it) }
+    )
+
+    var largeScreenInspectorEnabled by prefMutableState(
+        keyName = "largeScreenInspectorEnabled",
+        defaultValue = false,
+        getPreferencesKey = { booleanPreferencesKey(it) }
+    )
+
+
 
     //---------- File List -------------//
     var itemSize by prefMutableState(
@@ -463,6 +484,25 @@ class PreferencesManager {
         keyName = "libVlcFallbackPolicy",
         defaultValue = 0,
         getPreferencesKey = { intPreferencesKey(it) }
+    )
+
+    var imageDecoderMode by prefMutableState(
+        keyName = "imageDecoderMode",
+        defaultValue = ImageDecoderMode.AUTO.ordinal,
+        getPreferencesKey = { intPreferencesKey(it) }
+    )
+
+    // 0 = Ask on built-in image decode/save error, 1 = Auto-use ImageMagick when installed, 2 = Manual only
+    var magickFallbackPolicy by prefMutableState(
+        keyName = "magickFallbackPolicy",
+        defaultValue = 0,
+        getPreferencesKey = { intPreferencesKey(it) }
+    )
+
+    var magickThumbnailPreviews by prefMutableState(
+        keyName = "magickThumbnailPreviews",
+        defaultValue = true,
+        getPreferencesKey = { booleanPreferencesKey(it) }
     )
 
     var startupTabs by prefMutableState(

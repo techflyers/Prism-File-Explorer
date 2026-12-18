@@ -1270,7 +1270,8 @@ fun MainControls(
             ) {
                 if (isLoading) {
                     CircularProgressIndicator(
-                        color = colorScheme.primary,
+                        color = colorScheme.tintColor,
+                        strokeWidth = 3.dp,
                         modifier = Modifier.size(32.dp)
                     )
                 } else {

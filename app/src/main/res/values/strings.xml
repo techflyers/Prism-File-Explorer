@@ -8,6 +8,7 @@
     <string name="title_activity_epub_viewer">Prism+ E-Book Reader</string>
     <string name="title_activity_djvu_viewer">Prism+ DjVu Viewer</string>
     <string name="title_activity_image_editor">Prism+ Image Editor</string>
+    <string name="title_activity_video_editor">Prism+ Video Editor</string>
     <string name="title_activity_latex_viewer">Prism+ LaTeX Viewer</string>
     <string name="title_activity_markdown_viewer">Prism+ Markdown Viewer</string>
     <string name="title_activity_html_viewer">Prism+ HTML Viewer</string>

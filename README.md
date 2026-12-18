@@ -29,10 +29,10 @@ Most file managers copy, paste and delete. **Prism + does that too — then keep
 
 | | |
 |---|---|
-| 📖 **Opens almost anything** | PDF (with annotations), Word, Excel, PowerPoint, e-books, comics, Markdown, LaTeX, 3D models (GLB/glTF/OBJ/STL/PLY/3MF/OFF), code, JXL/AVIF, video, audio. No extra apps needed. |
+| 📖 **Opens almost anything** | PDF (with annotations), Word, Excel, PowerPoint, e-books, comics, Markdown, LaTeX, 3D models, code, photo, video, audio. No extra apps needed. |
 | 🛠️ **Built-in tools** | Edit PDFs, edit images, merge videos, compare folders in the background, find duplicates, run a Linux terminal. |
 | 🔒 **Keeps secrets safe** | A PIN-locked Private Wallet and AES-encrypted folder locks. |
-| 🌐 **Shares and connects** | Run an FTP or Web Share server (with folder ZIP/upload), or open FTP, SFTP, WebDAV, SMB2/3, and USB OTG/NTFS drives. |
+| 🌐 **Shares and connects** | Run an FTP or Web Share server or open FTP, SFTP, WebDAV, SMB, and USB OTG (NTFS) drives. |
 | 🧠 **Searches smartly** | Find files by *meaning*, by text inside photos/scanned PDFs, or scoped to the current folder and subfolders — all on your phone. |
 | 🎨 **Looks great** | Material 3 design, dynamic or Prism blue themes, in-app language picker, tabs, directory tree view, and a fast Compose interface. |
 
@@ -124,16 +124,15 @@ Tap a section to open it.
 
 | Feature | What you get |
 |---|---|
-| **Office files** | Word, Excel, PowerPoint and OpenDocument files with first-page folder thumbnails (DOC/DOCX, XLS/XLSX, PPT/PPTX, ODT/ODS/ODP, RTF), the optional LibreOffice engine, or the built-in viewer. |
+| **Office files** | Word, Excel, PowerPoint and OpenDocument files with first-page folder thumbnails, the optional LibreOffice engine, or the built-in viewer. |
 | **Spreadsheets** | XLS, XLSX, ODS, CSV and TSV in a scrollable grid with sheet tabs. |
 | **E-books** | EPUB, MOBI, AZW, AZW3, PRC, FB2, RTF and ODT. |
 | **Comics** | CBZ, CBR, CB7 and CBT. |
 | **DjVu** | Open scanned DjVu documents. |
-| **3D models** | Interactive PBR viewport for GLB, glTF, OBJ (+MTL), STL, PLY, 3MF and OFF with orbit/pan/zoom, auto-rotate, gyro tilt, studio lighting, shadows, animations, material variants and screenshots (on-demand Google Filament). |
+| **3D models** | Interactive PBR viewport for GLB, glTF, OBJ, STL, PLY, 3MF and OFF with orbit, pan, zoom, auto-rotate, gyro tilt, studio lighting, shadows, animations, material variants and screenshots (on-demand Google Filament). |
 | **Markdown** | Clean WebView preview with KaTeX math, syntax-highlighted code blocks, tables, task lists, footnotes, front matter and printing. |
 | **HTML** | Preview a page, edit its code, or open a live preview. |
 | **LaTeX** | Write and compile LaTeX offline with the built-in Tectonic engine and on-demand package downloads. |
-| **Quick summary & Q&A** | Get a fast summary of a document and ask it questions. Works offline. |
 | **Convert to PDF online** | *Optional.* Use your own Convertio key to convert hard-to-open files. |
 
 </details>
@@ -161,18 +160,19 @@ Tap a section to open it.
 </details>
 
 <details>
-<summary><b>🎬 Photos, music and video (12 features)</b></summary>
+<summary><b>🎬 Photos, music and video (13 features)</b></summary>
 <br/>
 
 | Feature | What you get |
 |---|---|
-| **Image editor** | Crop, rotate, flip, filters, adjustments and drawing. |
+| **Image editor** | Crop, rotate, flip, resize, built-in + ImageMagick SW filters, adjustments, drawing, and multi-format export (`PNG`, `JPG`, `WEBP`, `TIFF`, `BMP`, `GIF`, `TGA`, `JP2`, `ICO`, `PSD`, `QOI`). |
 | **Convert images** | Change an image to another format. |
 | **Merge images** | Stitch photos into one, side by side or top to bottom. |
 | **Merge audio** | Join audio files into one track. |
 | **Merge video** | Join video clips into one. |
 | **More video formats** | Bundled Media3 + FFmpeg software decoding plays files other players skip. |
 | **On-demand LibVLC fallback & diagnostics** | Prompts to download LibVLC if hardware decoding fails (or switch decoders anytime in audio/video players), plus a copyable popup diagnostic dialog on audio playback errors. |
+| **On-demand ImageMagick SW fallback** | Downloads `libMagickWand` (`7.1.2-38`) per ABI (~7.2 MB on `arm64-v8a`) on demand to view, thumbnail, convert, and edit specialty formats (`TIFF`, `PSD`, `PSB`, `XCF`, `TGA`, `DDS`, `HDR`, `JP2`, `QOI`, `PPM`, `ICO`, etc.) with multi-layer/page switching, or fall back automatically or by prompt on decode/save errors. |
 | **Picture-in-picture** | Keep watching in a small window. |
 | **Shuffle & sleep timer** | Shuffle your queue, and let the music stop by itself. |
 | **Equalizer** | Shape the sound with your device equalizer (Media3) or LibVLC's 10-band equalizer. Your settings are remembered. |
@@ -298,7 +298,7 @@ Tap a section to open it.
 | **Recycle Bin** | Restore files to their *original* place, auto-empty after a chosen retention period, or disable permanently in Settings. |
 | **Video player** | Speed control, brightness and volume gestures, resume playback, audio/subtitle track picker, subtitle timing shift, delete from the viewer, and optional on-demand LibVLC fallback. |
 | **Audio player** | Play queue, working device equalizer, clean FLAC playback, notification player, foreground service background playback, popup error diagnostics, and optional on-demand LibVLC fallback. |
-| **Image viewer** | Smoother swiping, static & animated `.jxl` / `.avif` / `.heif` support, delete from the viewer, and advances to the next photo after deleting. |
+| **Image viewer** | Smoother swiping, static & animated `.jxl` / `.avif` / `.heif` support, optional on-demand ImageMagick SW fallback & multi-page/layer switcher (`TIFF`, `PSD`, `TGA`, `HDR`, `JP2`, `QOI`, etc.), delete from the viewer, and advances to the next photo after deleting. |
 | **Home screen** | Reorder the dashboard, customize pinned file tiles (icons, colors, rename, add by path), and toggle Material You vs Prism blue palette. |
 | **Search** | SQLite FTS4 filename index for instant hits, scoped folder search, filter-aware Select All, and cached In-Content search listing every match. |
 | **Checksums** | Now with a progress bar and faster head+tail duplicate partial hashing. |
@@ -377,7 +377,7 @@ No. Root and Shizuku are optional extras for protected folders.
 <details>
 <summary><b>What uses the internet?</b></summary>
 <br/>
-Only features you choose to use: Web share and its public link, FTP/SFTP/WebDAV/SMB connections, optional on-demand engines (Office engine ~45 MB, LibVLC fallback ~24 MB on arm64, Filament 3D engine ~3 MB on arm64), the smart-search model (~23 MB, or ~90 MB for the full one), the Ubuntu terminal setup, and optional Convertio cloud conversion. Searching and OCR run on your device.
+Only features you choose to use: Web share and its public link, FTP/SFTP/WebDAV/SMB connections, optional on-demand engines (Office engine ~45 MB, LibVLC fallback ~24 MB on arm64, Filament 3D engine ~3 MB on arm64, ImageMagick SW fallback ~7.2 MB on arm64), the smart-search model (~23 MB, or ~90 MB for the full one), the Ubuntu terminal setup, and optional Convertio cloud conversion. Searching and OCR run on your device.
 </details>
 
 <details>
@@ -399,9 +399,9 @@ Some power tools look unusual to scanners. The <b>Linux terminal (PRoot)</b> may
 </details>
 
 <details>
-<summary><b>Office, 3D models or LibVLC ask for an extra download. Why?</b></summary>
+<summary><b>Office, 3D models, LibVLC or ImageMagick ask for an extra download. Why?</b></summary>
 <br/>
-To keep the base APK compact, heavy native engines are downloaded on demand per device ABI and verified by SHA-256 before loading: <b>LibreOffice</b> (64/32-bit ARM only; skipped files fall back to the built-in viewer), <b>LibVLC</b> (arm64, armv7, x86_64; optional fallback decoder when Media3 hardware decoding fails or is toggled manually), and <b>Google Filament</b> (arm64, armv7, x86_64) for hardware-accelerated 3D rendering. You can install, configure policies, or remove them anytime in <b>Preferences → Behavior</b>.
+To keep the base APK compact, heavy native engines are downloaded on demand per device ABI and verified by SHA-256 before loading: <b>LibreOffice</b> (64/32-bit ARM only; skipped files fall back to the built-in viewer), <b>LibVLC</b> (arm64, armv7, x86_64; optional fallback decoder when Media3 hardware decoding fails or is toggled manually), <b>ImageMagick</b> (`libMagickWand`, arm64, armv7, x86_64; optional software fallback for specialty/multi-layer images, SW filters, and format conversion), and <b>Google Filament</b> (arm64, armv7, x86_64) for hardware-accelerated 3D rendering. You can install, configure policies, or remove them anytime in <b>Preferences → Behavior</b>.
 </details>
 
 <details>
@@ -461,7 +461,8 @@ Without them, release builds use the debug key.
 | **SSHJ** · **smbj** · **Commons Net** | SFTP/SSH · SMB · FTP | 0.41.2 · 0.15.0 · 3.13.0 |
 | **Shizuku** | Privileged access | 13.1.5 |
 | **Tectonic** | Offline LaTeX | bundled |
-| **Coil 3** + JXL / AVIF decoders | Images and thumbnails | 3.6.3 · 2.6.1 / 3.0.0 |
+| **Coil 3** | Images and thumbnails | 3.6.3 |
+| **ImageMagick** | SW image decode, edit & convert fallback | 7.1.2-38 |
 | **libntfs-3g** · **FatFs** (`:usb-fs`) | Userspace USB OTG NTFS/exFAT/FAT32 | 2026.11.30 · R0.16 |
 
 <details>
@@ -514,6 +515,7 @@ Prism + stands on the shoulders of great open-source work:
 - **[NTFS-3G](https://github.com/tuxera/ntfs-3g)** & **[FatFs](http://elm-chan.org/fsw/ff/)** — userspace NTFS, exFAT and FAT12/16/32 support over USB OTG (`:usb-fs`).
 - **[Google Filament](https://github.com/google/filament)** — on-demand 3D PBR rendering engine.
 - **[VideoLAN LibVLC](https://www.videolan.org/vlc/libvlc.html)** — optional on-demand fallback audio/video decoder.
+- **[ImageMagick](https://imagemagick.org/)** / **[Android-ImageMagick7](https://github.com/MolotovCherry/Android-ImageMagick7)** — optional on-demand software image viewer, editor, and converter fallback (`libMagickWand`).
 - **[Shizuku](https://github.com/RikkaApps/Shizuku)**, **[Sora Editor](https://github.com/Rosemoe/sora-editor)**, **[Tectonic](https://tectonic-typesetting.github.io/)**, **[Magika](https://github.com/google/magika)** and every library in the table above.
 
 ---

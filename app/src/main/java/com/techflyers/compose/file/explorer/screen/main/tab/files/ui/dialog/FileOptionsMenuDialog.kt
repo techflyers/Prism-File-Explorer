@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.FileCopy
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FormatColorText
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Merge
@@ -691,6 +692,17 @@ fun FileOptionsMenuDialog(
                     globalClass.textEditorManager.openTextEditor(targetContentHolder, context)
                     tab.unselectAllFiles()
                 }
+                if (!targetContentHolder.isFolder) {
+                    FileOption(Icons.Rounded.Image, "Open in Image Viewer") {
+                        onDismissRequest()
+                        targetContentHolder.openFileWithPackage(
+                            context,
+                            context.packageName,
+                            com.techflyers.compose.file.explorer.screen.viewer.image.ImageViewerActivity::class.java.name
+                        )
+                        tab.unselectAllFiles()
+                    }
+                }
 
                 if (com.techflyers.compose.file.explorer.screen.textEditor.FileRunner.isRunnable(targetContentHolder.file)) {
                     FileOption(Icons.Rounded.Terminal, "Run (${com.techflyers.compose.file.explorer.screen.textEditor.FileRunner.getRunnerLabel(targetContentHolder.file)})") {
@@ -799,7 +811,7 @@ fun FileOptionsMenuDialog(
                 }
             }
 
-            val imageExtensions = listOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif", "jxl", "svg")
+            val imageExtensions = com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType.imageFileType
             val isAllImages = selectedFilesCount >= 2 && targetFiles.all {
                 it is LocalFileHolder && it.isFile() && it.extension.lowercase() in imageExtensions
             }

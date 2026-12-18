@@ -223,7 +223,8 @@ class OpenWithDispatchActivity : BaseActivity() {
         // 2. Images
         if (FileMimeType.imageFileType.contains(lowerExt) ||
             FileMimeType.vectorFileType.contains(lowerExt) ||
-            mimeType.startsWith("image/")
+            mimeType.startsWith("image/") ||
+            mimeType in setOf("application/postscript", "application/eps", "application/x-eps")
         ) {
             startViewer(ImageViewerActivity::class.java, uri, mimeType, localFile)
             return
@@ -427,7 +428,14 @@ class OpenWithDispatchActivity : BaseActivity() {
                         startViewer(PdfViewerActivity::class.java, uri, detectedMime, ensuredFile)
                         return
                     }
-                    detectedMime.startsWith("image/") || label in setOf("png", "jpeg", "gif", "webp", "bmp", "tiff", "svg", "ico", "avif", "jxl", "heic", "heif") -> {
+                    detectedMime.startsWith("image/") ||
+                        detectedMime in setOf("application/postscript", "application/eps", "application/x-eps") ||
+                        label in setOf(
+                            "png", "jpeg", "gif", "webp", "bmp", "tiff", "svg", "ico", "avif", "jxl",
+                            "heic", "heif", "psd", "tga", "xcf", "jp2", "j2k", "j2c", "jpf", "jpx",
+                            "jpm", "dds", "hdr", "exr", "pcx", "qoi", "eps", "ps", "postscript",
+                            "ppm", "pgm", "pbm", "pnm", "pam", "sgi", "dpx", "fits", "wbmp", "xbm", "xpm"
+                        ) -> {
                         startViewer(ImageViewerActivity::class.java, uri, detectedMime, ensuredFile)
                         return
                     }

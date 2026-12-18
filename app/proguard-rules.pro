@@ -79,16 +79,16 @@
 
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 
-# Media3 & NextLib FFmpeg JNI Decoders
--keep class io.github.anilbeesetti.nextlib.media3ext.** { *; }
+# Media3 Decoders
 -keep class androidx.media3.decoder.** { *; }
 
 # MuPDF Fitz JNI bindings
 -keep class com.artifex.mupdf.fitz.** { *; }
 
 
-# Dynamic on-demand native engines (LibVLC & Google Filament)
+# Dynamic on-demand native engines (LibVLC, Google Filament, ImageMagick MagickWand)
 -keep class com.techflyers.compose.file.explorer.engine.** { *; }
+-keep class com.techflyers.compose.file.explorer.screen.viewer.image.magick.** { *; }
 -keep class org.videolan.libvlc.** { *; }
 -dontwarn org.videolan.libvlc.**
 -keep class com.google.android.filament.** { *; }

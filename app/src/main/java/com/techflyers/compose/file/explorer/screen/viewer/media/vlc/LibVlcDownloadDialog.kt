@@ -38,7 +38,7 @@ fun LibVlcDownloadDialog(
     OnDemandEngineDownloadDialog(
         state = state,
         engineTitle = "Download LibVLC Engine?",
-        engineSubtitle = "LibVLC provides broad codec & container support (AC-3, DTS, HEVC, MKV, APE, WavPack, SSA/ASS) without bloating the base app. Media3 HW + NextLib FFmpeg remain unchanged.",
+        engineSubtitle = "LibVLC provides broad software codec & container support (AC-3, DTS, WMV, MKV, AVI, ASF, APE, SSA/ASS) without bloating the base app. Hardware MediaCodec playback remains intact.",
         estimatedDownloadBytes = VlcEngine.estimatedDownloadBytes(),
         icon = Icons.Rounded.VideoSettings,
         contextBannerTitle = if (!hwErrorSummary.isNullOrBlank()) "Hardware Decoder Error" else null,

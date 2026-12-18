@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.net.Uri
+import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -30,10 +32,14 @@ import com.techflyers.compose.file.explorer.common.ui.FilenameExtensionInput
 import com.techflyers.compose.file.explorer.screen.main.tab.files.FilesTab
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.ContentHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
+import com.techflyers.compose.file.explorer.screen.viewer.image.magick.MagickDownloadDialog
+import com.techflyers.compose.file.explorer.screen.viewer.image.magick.MagickEngine
+import com.techflyers.compose.file.explorer.screen.viewer.pdf.operations.PdfOperations
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 
 @Composable
 fun MergeImagesDialog(
@@ -52,6 +58,124 @@ fun MergeImagesDialog(
     var isProcessing by remember { mutableStateOf(false) }
     var orderedFiles by remember { mutableStateOf(targetFiles.filterIsInstance<LocalFileHolder>()) }
     var outputName by remember { mutableStateOf("merged_${System.currentTimeMillis()}.jpg") }
+    var showMagickDialog by remember { mutableStateOf(false) }
+    var magickPromptReason by remember { mutableStateOf<String?>(null) }
+
+    fun startMerge() {
+        isProcessing = true
+        scope.launch {
+            try {
+                val localPaths = orderedFiles.map { it.file }
+                if (localPaths.size < 2) {
+                    throw Exception("Select at least 2 local images")
+                }
+
+                val parentDir = localPaths.first().parentFile ?: File("/")
+                val trimmed = if (outputName.isBlank()) "merged_${System.currentTimeMillis()}.jpg" else outputName.trim()
+                val rawExt = trimmed.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                val nativeExts = setOf("jpg", "jpeg", "png", "webp")
+                val supportedOut = rawExt in nativeExts || rawExt in MagickEngine.magickWritableExtensions
+                val finalOutputName = if (supportedOut && '.' in trimmed) trimmed else "$trimmed.jpg"
+                val outExt = finalOutputName.substringAfterLast('.', "jpg").lowercase(Locale.ROOT)
+                val outputFile = File(parentDir, finalOutputName)
+
+                if (outExt !in nativeExts && !MagickEngine.isInstalled(context)) {
+                    withContext(Dispatchers.Main) {
+                        isProcessing = false
+                        magickPromptReason = "Saving merged image as ${outExt.uppercase()} requires the on-demand ImageMagick SW engine."
+                        showMagickDialog = true
+                    }
+                    return@launch
+                }
+
+                val missingEngineForDecode = withContext(Dispatchers.IO) {
+                    val bitmaps = mutableListOf<Bitmap>()
+                    try {
+                        for (file in localPaths) {
+                            val bmp = PdfOperations.decodeBitmap(context, Uri.fromFile(file))
+                            if (bmp == null) {
+                                if (!MagickEngine.isInstalled(context)) {
+                                    return@withContext "ImageMagick SW engine is required to decode ${file.name}."
+                                }
+                                throw Exception("Could not decode image: ${file.name}")
+                            }
+                            bitmaps.add(bmp)
+                        }
+
+                        val mergedBitmap = mergeBitmaps(bitmaps, isHorizontal)
+                        try {
+                            val compressFormat = when (outExt) {
+                                "png" -> Bitmap.CompressFormat.PNG
+                                "webp" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    Bitmap.CompressFormat.WEBP_LOSSY
+                                } else {
+                                    @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
+                                }
+                                "jpg", "jpeg" -> Bitmap.CompressFormat.JPEG
+                                else -> null
+                            }
+
+                            if (compressFormat != null) {
+                                outputFile.outputStream().use { out ->
+                                    mergedBitmap.compress(compressFormat, quality.toInt().coerceIn(10, 100), out)
+                                }
+                            } else {
+                                val res = MagickEngine.encodeBitmapToFile(
+                                    context = context,
+                                    bitmap = mergedBitmap,
+                                    destFile = outputFile,
+                                    formatHint = outExt,
+                                    quality = quality.toInt().coerceIn(10, 100)
+                                )
+                                if (!res.success) {
+                                    throw Exception(res.error ?: "ImageMagick encoding failed")
+                                }
+                            }
+                        } finally {
+                            mergedBitmap.recycle()
+                        }
+                        null
+                    } finally {
+                        for (bmp in bitmaps) {
+                            if (!bmp.isRecycled) bmp.recycle()
+                        }
+                    }
+                }
+
+                withContext(Dispatchers.Main) {
+                    isProcessing = false
+                    if (missingEngineForDecode != null) {
+                        magickPromptReason = missingEngineForDecode
+                        showMagickDialog = true
+                    } else {
+                        Toast.makeText(context, "Images merged: ${outputFile.name}", Toast.LENGTH_LONG).show()
+                        tab.unselectAllFiles()
+                        tab.reloadFiles()
+                        onDismissRequest()
+                    }
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+                withContext(Dispatchers.Main) {
+                    isProcessing = false
+                    Toast.makeText(context, "Merge failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    if (showMagickDialog) {
+        MagickDownloadDialog(
+            errorSummary = magickPromptReason,
+            onInstalledReady = {
+                showMagickDialog = false
+                startMerge()
+            },
+            onDismiss = {
+                showMagickDialog = false
+            }
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismissRequest,
@@ -201,57 +325,7 @@ fun MergeImagesDialog(
         },
         confirmButton = {
             Button(
-                onClick = {
-                    isProcessing = true
-                    scope.launch {
-                        try {
-                            val localPaths = orderedFiles.map { it.file }
-                            if (localPaths.size < 2) {
-                                throw Exception("Select at least 2 local images")
-                            }
-
-                            val parentDir = localPaths.first().parentFile ?: File("/")
-                            val finalOutputName = if (outputName.isBlank()) "merged_${System.currentTimeMillis()}.jpg" else outputName.trim()
-                            val outputFile = File(parentDir, if (finalOutputName.endsWith(".jpg", ignoreCase = true) || finalOutputName.endsWith(".jpeg", ignoreCase = true)) finalOutputName else "$finalOutputName.jpg")
-
-                            withContext(Dispatchers.IO) {
-                                // Load bitmaps
-                                val bitmaps = localPaths.map { file ->
-                                    BitmapFactory.decodeFile(file.absolutePath)
-                                        ?: throw Exception("Could not decode image: ${file.name}")
-                                }
-
-                                // Merge them
-                                val mergedBitmap = mergeBitmaps(bitmaps, isHorizontal)
-
-                                // Save output
-                                outputFile.outputStream().use { out ->
-                                    mergedBitmap.compress(Bitmap.CompressFormat.JPEG, quality.toInt(), out)
-                                }
-
-                                // Clean up bitmaps
-                                for (bmp in bitmaps) {
-                                    bmp.recycle()
-                                }
-                                mergedBitmap.recycle()
-                            }
-
-                            withContext(Dispatchers.Main) {
-                                isProcessing = false
-                                Toast.makeText(context, "Images merged: ${outputFile.name}", Toast.LENGTH_LONG).show()
-                                tab.unselectAllFiles()
-                                tab.reloadFiles()
-                                onDismissRequest()
-                            }
-                        } catch (e: Exception) {
-                            e.printStackTrace()
-                            withContext(Dispatchers.Main) {
-                                isProcessing = false
-                                Toast.makeText(context, "Merge failed: ${e.message}", Toast.LENGTH_LONG).show()
-                            }
-                        }
-                    }
-                },
+                onClick = { startMerge() },
                 enabled = !isProcessing && orderedFiles.size >= 2
             ) {
                 Text("Merge")

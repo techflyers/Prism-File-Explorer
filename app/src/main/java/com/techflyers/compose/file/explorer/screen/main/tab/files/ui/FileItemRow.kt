@@ -27,6 +27,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
@@ -40,7 +41,10 @@ import coil3.request.ImageRequest
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.common.emptyString
 import com.techflyers.compose.file.explorer.common.ui.Space
+import com.techflyers.compose.file.explorer.screen.main.tab.files.coil.buildThumbnailImageRequest
 import com.techflyers.compose.file.explorer.screen.main.tab.files.coil.canUseCoil
+import com.techflyers.compose.file.explorer.screen.main.tab.files.coil.thumbnailGateVersion
+import kotlin.math.roundToInt
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.ContentHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.SourceFolderResolver
 import com.techflyers.compose.file.explorer.screen.preferences.constant.FileItemSizeMap.FontSize
@@ -204,17 +208,16 @@ fun FileIcon(
             .graphicsLayer { alpha = if (contentHolder.isHidden()) 0.4f else 1f },
     ) {
         val remoteThumbs = (contentHolder as? com.techflyers.compose.file.explorer.screen.main.tab.files.holder.RemoteFileHolder)?.connection?.effectiveShowThumbnails
-        var useCoil by remember(contentHolder.uniquePath, contentHolder.size, contentHolder.lastModified, remoteThumbs) {
+        val thumbGate = thumbnailGateVersion()
+        var useCoil by remember(contentHolder.uniquePath, contentHolder.size, contentHolder.lastModified, remoteThumbs, thumbGate) {
             mutableStateOf(canUseCoil(contentHolder))
         }
 
         if (useCoil) {
+            val thumbPx = with(LocalDensity.current) { iconSize.dp.toPx().roundToInt() }.coerceIn(128, 512)
             AsyncImage(
                 modifier = Modifier.size(iconSize.dp),
-                model = ImageRequest
-                    .Builder(globalClass)
-                    .data(contentHolder)
-                    .build(),
+                model = buildThumbnailImageRequest(globalClass, contentHolder, thumbPx),
                 filterQuality = FilterQuality.Low,
                 contentScale = ContentScale.Fit,
                 contentDescription = null,

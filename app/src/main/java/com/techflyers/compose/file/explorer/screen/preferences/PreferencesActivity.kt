@@ -49,6 +49,28 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.techflyers.compose.file.explorer.R
 import com.techflyers.compose.file.explorer.base.BaseActivity
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.FolderCopy
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.techflyers.compose.file.explorer.common.ui.LocalAdaptiveLayout
+import com.techflyers.compose.file.explorer.common.ui.ProvideAdaptiveLayout
 import com.techflyers.compose.file.explorer.common.ui.SafeSurface
 import com.techflyers.compose.file.explorer.common.ui.fastScrollbar
 import com.techflyers.compose.file.explorer.screen.preferences.ui.AppInfoContainer
@@ -64,6 +86,12 @@ import com.techflyers.compose.file.explorer.screen.preferences.ui.TerminalContai
 import com.techflyers.compose.file.explorer.screen.preferences.ui.TextEditorContainer
 import com.techflyers.compose.file.explorer.theme.FileExplorerTheme
 
+private data class PreferenceCategoryItem(
+    val id: String,
+    val title: String,
+    val icon: ImageVector
+)
+
 class PreferencesActivity : BaseActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,116 +104,257 @@ class PreferencesActivity : BaseActivity() {
         setContent {
             FileExplorerTheme {
                 SafeSurface {
-                    val prefsListState = androidx.compose.foundation.lazy.rememberLazyListState()
-                    var isSearchOpen by rememberSaveable { mutableStateOf(false) }
-                    var searchQuery by rememberSaveable { mutableStateOf("") }
+                    ProvideAdaptiveLayout {
+                        val adaptive = LocalAdaptiveLayout.current
+                        val prefsListState = androidx.compose.foundation.lazy.rememberLazyListState()
+                        var isSearchOpen by rememberSaveable { mutableStateOf(false) }
+                        var searchQuery by rememberSaveable { mutableStateOf("") }
+                        var selectedCategoryId by rememberSaveable { mutableStateOf("appearance") }
 
-                    BackHandler(enabled = isSearchOpen) {
-                        isSearchOpen = false
-                        searchQuery = ""
+                        BackHandler(enabled = isSearchOpen) {
+                            isSearchOpen = false
+                            searchQuery = ""
+                        }
+
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(60.dp)
+                                    .background(color = colorScheme.surfaceContainer)
+                                    .padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (isSearchOpen) {
+                                    val focusRequester = remember { FocusRequester() }
+                                    LaunchedEffect(Unit) {
+                                        focusRequester.requestFocus()
+                                    }
+                                    IconButton(onClick = {
+                                        isSearchOpen = false
+                                        searchQuery = ""
+                                    }) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                            contentDescription = stringResource(id = R.string.back)
+                                        )
+                                    }
+                                    TextField(
+                                        value = searchQuery,
+                                        onValueChange = { searchQuery = it },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .focusRequester(focusRequester),
+                                        placeholder = {
+                                            Text(
+                                                text = "Search settings…",
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = colorScheme.onSurfaceVariant
+                                            )
+                                        },
+                                        singleLine = true,
+                                        colors = TextFieldDefaults.colors(
+                                            focusedContainerColor = Color.Transparent,
+                                            unfocusedContainerColor = Color.Transparent,
+                                            disabledContainerColor = Color.Transparent,
+                                            focusedIndicatorColor = Color.Transparent,
+                                            unfocusedIndicatorColor = Color.Transparent,
+                                            disabledIndicatorColor = Color.Transparent
+                                        ),
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                        keyboardActions = KeyboardActions(onSearch = { })
+                                    )
+                                    if (searchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { searchQuery = "" }) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Clear search"
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    IconButton(onClick = { onBackPressedDispatcher.onBackPressed() }) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                            contentDescription = stringResource(id = R.string.back)
+                                        )
+                                    }
+                                    Text(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(start = 8.dp),
+                                        text = stringResource(id = R.string.preferences),
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    IconButton(onClick = { isSearchOpen = true }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Search,
+                                            contentDescription = stringResource(id = R.string.search)
+                                        )
+                                    }
+                                }
+                            }
+
+                            SingleChoiceDialog()
+
+                            CompositionLocalProvider(LocalPreferenceSearchQuery provides searchQuery) {
+                                if (adaptive.isLargeScreenLandscape) {
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                    )
+                                    LargeScreenPreferencesContent(
+                                        sidebarWidth = adaptive.sidebarWidth,
+                                        selectedCategoryId = selectedCategoryId,
+                                        onSelectCategory = { selectedCategoryId = it },
+                                        isSearching = searchQuery.isNotBlank()
+                                    )
+                                } else {
+                                    androidx.compose.foundation.lazy.LazyColumn(
+                                        state = prefsListState,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .fastScrollbar(prefsListState),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        item(key = "appearance") { AppearanceContainer() }
+                                        item(key = "file_list") { FileListContainer() }
+                                        item(key = "file_operation") { FileOperationContainer() }
+                                        item(key = "behavior") { BehaviorContainer() }
+                                        item(key = "shizuku") { ShizukuContainer() }
+                                        item(key = "recent_files") { RecentFilesContainer() }
+                                        item(key = "text_editor") { TextEditorContainer() }
+                                        item(key = "terminal") { TerminalContainer() }
+                                        item(key = "app_info") { AppInfoContainer() }
+                                    }
+                                }
+                            }
+                        }
                     }
+                }
+            }
+        }
+    }
+}
 
+@Composable
+private fun LargeScreenPreferencesContent(
+    sidebarWidth: androidx.compose.ui.unit.Dp,
+    selectedCategoryId: String,
+    onSelectCategory: (String) -> Unit,
+    isSearching: Boolean
+) {
+    val categories = remember {
+        listOf(
+            PreferenceCategoryItem("appearance", "Appearance", Icons.Rounded.Palette),
+            PreferenceCategoryItem("file_list", "File List", Icons.Rounded.FolderCopy),
+            PreferenceCategoryItem("file_operation", "File Operations", Icons.Rounded.DriveFileMove),
+            PreferenceCategoryItem("behavior", "Behavior", Icons.Rounded.Tune),
+            PreferenceCategoryItem("shizuku", "Shizuku & Root", Icons.Rounded.Security),
+            PreferenceCategoryItem("recent_files", "Recent Files", Icons.Rounded.History),
+            PreferenceCategoryItem("text_editor", "Text Editor", Icons.Rounded.Code),
+            PreferenceCategoryItem("terminal", "Terminal", Icons.Rounded.Terminal),
+            PreferenceCategoryItem("app_info", "About & Backup", Icons.Rounded.Info)
+        )
+    }
+    val detailListState = androidx.compose.foundation.lazy.rememberLazyListState()
+
+    LaunchedEffect(selectedCategoryId) {
+        detailListState.scrollToItem(0)
+    }
+
+    Row(modifier = Modifier.fillMaxSize()) {
+        // Master category list
+        Surface(
+            modifier = Modifier
+                .width(sidebarWidth)
+                .fillMaxHeight(),
+            color = colorScheme.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                categories.forEach { category ->
+                    val isSelected = !isSearching && category.id == selectedCategoryId
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(60.dp)
-                            .background(color = colorScheme.surfaceContainer)
-                            .padding(horizontal = 4.dp),
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (isSelected) colorScheme.secondaryContainer
+                                else Color.Transparent
+                            )
+                            .clickable { onSelectCategory(category.id) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (isSearchOpen) {
-                            val focusRequester = remember { FocusRequester() }
-                            LaunchedEffect(Unit) {
-                                focusRequester.requestFocus()
-                            }
-                            IconButton(onClick = {
-                                isSearchOpen = false
-                                searchQuery = ""
-                            }) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = stringResource(id = R.string.back)
-                                )
-                            }
-                            TextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .focusRequester(focusRequester),
-                                placeholder = {
-                                    Text(
-                                        text = "Search settings…",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = colorScheme.onSurfaceVariant
-                                    )
-                                },
-                                singleLine = true,
-                                colors = TextFieldDefaults.colors(
-                                    focusedContainerColor = Color.Transparent,
-                                    unfocusedContainerColor = Color.Transparent,
-                                    disabledContainerColor = Color.Transparent,
-                                    focusedIndicatorColor = Color.Transparent,
-                                    unfocusedIndicatorColor = Color.Transparent,
-                                    disabledIndicatorColor = Color.Transparent
-                                ),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { })
-                            )
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { searchQuery = "" }) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Clear search"
-                                    )
-                                }
-                            }
-                        } else {
-                            IconButton(onClick = { onBackPressedDispatcher.onBackPressed() }) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = stringResource(id = R.string.back)
-                                )
-                            }
-                            Text(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(start = 8.dp),
-                                text = stringResource(id = R.string.preferences),
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            IconButton(onClick = { isSearchOpen = true }) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Search,
-                                    contentDescription = stringResource(id = R.string.search)
-                                )
-                            }
-                        }
+                        Icon(
+                            imageVector = category.icon,
+                            contentDescription = null,
+                            tint = if (isSelected) colorScheme.onSecondaryContainer
+                            else colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = category.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isSelected) colorScheme.onSecondaryContainer
+                            else colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
+                }
+            }
+        }
 
-                    SingleChoiceDialog()
+        VerticalDivider(
+            thickness = 1.dp,
+            color = colorScheme.outlineVariant.copy(alpha = 0.5f)
+        )
 
-                    CompositionLocalProvider(LocalPreferenceSearchQuery provides searchQuery) {
-                        androidx.compose.foundation.lazy.LazyColumn(
-                            state = prefsListState,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .fastScrollbar(prefsListState),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            item(key = "appearance") { AppearanceContainer() }
-                            item(key = "file_list") { FileListContainer() }
-                            item(key = "file_operation") { FileOperationContainer() }
-                            item(key = "behavior") { BehaviorContainer() }
-                            item(key = "shizuku") { ShizukuContainer() }
-                            item(key = "recent_files") { RecentFilesContainer() }
-                            item(key = "text_editor") { TextEditorContainer() }
-                            item(key = "terminal") { TerminalContainer() }
-                            item(key = "app_info") { AppInfoContainer() }
-                        }
+        // Detail pane (shows selected category, or all matching categories while searching)
+        androidx.compose.foundation.lazy.LazyColumn(
+            state = detailListState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .fastScrollbar(detailListState)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (isSearching) {
+                item(key = "appearance") { AppearanceContainer() }
+                item(key = "file_list") { FileListContainer() }
+                item(key = "file_operation") { FileOperationContainer() }
+                item(key = "behavior") { BehaviorContainer() }
+                item(key = "shizuku") { ShizukuContainer() }
+                item(key = "recent_files") { RecentFilesContainer() }
+                item(key = "text_editor") { TextEditorContainer() }
+                item(key = "terminal") { TerminalContainer() }
+                item(key = "app_info") { AppInfoContainer() }
+            } else {
+                item(key = selectedCategoryId) {
+                    when (selectedCategoryId) {
+                        "appearance" -> AppearanceContainer()
+                        "file_list" -> FileListContainer()
+                        "file_operation" -> FileOperationContainer()
+                        "behavior" -> BehaviorContainer()
+                        "shizuku" -> ShizukuContainer()
+                        "recent_files" -> RecentFilesContainer()
+                        "text_editor" -> TextEditorContainer()
+                        "terminal" -> TerminalContainer()
+                        "app_info" -> AppInfoContainer()
+                        else -> AppearanceContainer()
                     }
                 }
             }

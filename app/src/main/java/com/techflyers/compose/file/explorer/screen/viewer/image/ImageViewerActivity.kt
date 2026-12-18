@@ -111,7 +111,8 @@ class ImageViewerActivity : ViewerActivity() {
             id = uid,
             imageList = finalUris,
             imagePaths = paths,
-            initialIndex = initialIndex.coerceIn(0, finalUris.lastIndex)
+            initialIndex = initialIndex.coerceIn(0, finalUris.lastIndex),
+            preferMagick = intent.getBooleanExtra("extra_prefer_magick", false)
         )
     }
 

@@ -2,6 +2,9 @@ package com.techflyers.compose.file.explorer.engine
 
 import android.content.Context
 import android.os.Build
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.Observer
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
@@ -43,21 +46,42 @@ open class OnDemandEngineController(
     @Volatile
     private var observingWork = false
 
+    @Volatile
+    private var installedCache: Boolean? = null
+
+    var installedRevision by mutableIntStateOf(0)
+        private set
+
+    private fun updateInstalledCache(installed: Boolean) {
+        if (installedCache != installed) {
+            installedCache = installed
+            scope.launch {
+                installedRevision++
+            }
+        }
+    }
+
     fun estimatedDownloadBytes(): Long {
         val abi = AarAbiRangeExtractor.selectSupportedAbi() ?: return 0L
         return targetsForAbi(abi).sumOf { it.compressedSizeBytes }
     }
 
     fun isInstalled(context: Context): Boolean {
-        val abi = AarAbiRangeExtractor.selectSupportedAbi() ?: return false
+        val abi = AarAbiRangeExtractor.selectSupportedAbi() ?: return false.also { updateInstalledCache(false) }
         val store = OnDemandEngineStore(context.applicationContext, dirName)
-        return store.resolveInstalledDir(version, abi, requiredLibraryFiles) != null
+        return (store.resolveInstalledDir(version, abi, requiredLibraryFiles) != null).also {
+            updateInstalledCache(it)
+        }
     }
+
+    /** Fast cached check for UI composition; initializes from disk once if not yet queried. */
+    fun isInstalledFast(context: Context): Boolean = installedCache ?: isInstalled(context)
 
     fun refreshState(context: Context) {
         val appCtx = context.applicationContext
         val abi = AarAbiRangeExtractor.selectSupportedAbi()
         if (abi == null) {
+            updateInstalledCache(false)
             _state.value = OnDemandEngineState.Unsupported(
                 abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown",
                 reason = "$engineTitle requires arm64-v8a, armeabi-v7a, or x86_64."
@@ -68,6 +92,7 @@ open class OnDemandEngineController(
         val store = OnDemandEngineStore(appCtx, dirName)
         val installedDir = store.resolveInstalledDir(version, abi, requiredLibraryFiles)
         if (installedDir != null) {
+            updateInstalledCache(true)
             DynamicNativeLoader.registerDirectory(installedDir)
             _state.value = OnDemandEngineState.Installed(
                 version = version,
@@ -77,6 +102,7 @@ open class OnDemandEngineController(
             return
         }
 
+        updateInstalledCache(false)
         ensureObservingWork(appCtx)
         val current = _state.value
         if (current !is OnDemandEngineState.Downloading && current !is OnDemandEngineState.Installing) {
@@ -138,6 +164,7 @@ open class OnDemandEngineController(
 
     fun uninstall(context: Context) {
         val appCtx = context.applicationContext
+        updateInstalledCache(false)
         WorkManager.getInstance(appCtx).cancelUniqueWork(uniqueWorkName)
         OnDemandEngineStore(appCtx, dirName).clearAll()
         refreshState(appCtx)

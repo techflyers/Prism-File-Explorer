@@ -90,6 +90,7 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SubtitlesOff
@@ -156,6 +157,7 @@ import com.techflyers.compose.file.explorer.screen.preferences.constant.VideoDec
 import com.techflyers.compose.file.explorer.screen.viewer.media.vlc.LibVlcDownloadDialog
 import com.techflyers.compose.file.explorer.screen.viewer.media.vlc.VlcEngine
 import com.techflyers.compose.file.explorer.screen.viewer.video.VideoPlayerActivity
+import com.techflyers.compose.file.explorer.screen.viewer.video.editor.VideoEditorActivity
 import com.techflyers.compose.file.explorer.screen.viewer.video.VideoPlayerInstance
 import com.techflyers.compose.file.explorer.screen.viewer.video.model.MediaTrackOption
 import com.techflyers.compose.file.explorer.screen.viewer.video.model.SubtitleItem
@@ -592,10 +594,6 @@ fun VideoPlayerScreen(
                         videoPlayerInstance.setPlaybackSpeed(speed)
                         interactionCount++
                     },
-                    onToggleDecoderMode = {
-                        videoPlayerInstance.toggleDecoderMode(context)
-                        interactionCount++
-                    },
                     onSelectDecoderMode = { mode ->
                         videoPlayerInstance.setDecoderMode(context, mode)
                         interactionCount++
@@ -647,6 +645,15 @@ fun VideoPlayerScreen(
                                 android.util.Log.e("VideoPlayerScreen", "Failed to enter PiP: ${e.message}")
                             }
                         }
+                    },
+                    onEditVideo = {
+                        val targetUri = playerState.playlist.getOrNull(playerState.currentPlaylistIndex) ?: videoUri
+                        val resolvedPath = VideoPlayerActivity.resolveFilePath(context, targetUri)
+                        videoPlayerInstance.playPause()
+                        context.startActivity(
+                            VideoEditorActivity.createIntent(context, targetUri, resolvedPath)
+                        )
+                        interactionCount++
                     },
                     onShare = {
                         val targetUri = playerState.playlist.getOrNull(playerState.currentPlaylistIndex) ?: videoUri
@@ -970,12 +977,6 @@ fun VideoPlayerScreen(
             if (playerState.showLibVlcDownloadDialog) {
                 LibVlcDownloadDialog(
                     hwErrorSummary = playerState.libVlcHwErrorReason,
-                    secondaryFallbackLabel = if (playerState.decoderMode == VideoDecoderMode.HARDWARE) {
-                        "Try Built-in FFmpeg"
-                    } else null,
-                    onSecondaryFallback = {
-                        videoPlayerInstance.tryBuiltInFfmpegFallback(context)
-                    },
                     onInstalledReady = {
                         videoPlayerInstance.switchToLibVlc(context)
                     },
@@ -1064,21 +1065,6 @@ fun VideoPlayerScreen(
                                 TextButton(onClick = onBackPressed) {
                                     Text(
                                         text = "Close",
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                                OutlinedButton(
-                                    onClick = { videoPlayerInstance.toggleDecoderMode(context) }
-                                ) {
-                                    Icon(
-                                        imageVector = if (playerState.preferSoftwareDecoder) Icons.Rounded.DeveloperBoard else Icons.Rounded.Memory,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = if (playerState.preferSoftwareDecoder) "Try HW Decoder" else "Try SW Decoder",
                                         maxLines = 1,
                                         softWrap = false
                                     )
@@ -1279,7 +1265,6 @@ fun VideoControls(
     onSeek: (Long) -> Unit,
     onBackPressed: () -> Unit,
     onSpeedChange: (Float) -> Unit,
-    onToggleDecoderMode: () -> Unit = {},
     onSelectDecoderMode: (VideoDecoderMode) -> Unit = {},
     onSelectLibVlc: () -> Unit = {},
     onRotateScreen: () -> Unit,
@@ -1289,6 +1274,7 @@ fun VideoControls(
     onPlayNext: () -> Unit,
     onPlayPrevious: () -> Unit,
     onOpenWith: (() -> Unit)? = null,
+    onEditVideo: () -> Unit = {},
     onShare: () -> Unit = {},
     onInfoClick: () -> Unit = {},
     onDelete: () -> Unit,
@@ -1352,7 +1338,6 @@ fun VideoControls(
                 onBackPressed = onBackPressed,
                 onToggleMute = onToggleMute,
                 onSpeedChange = onSpeedChange,
-                onToggleDecoderMode = onToggleDecoderMode,
                 onSelectDecoderMode = onSelectDecoderMode,
                 onSelectLibVlc = onSelectLibVlc,
                 onSpeedMenuExpandedChanged = onSpeedMenuExpandedChanged,
@@ -1361,6 +1346,7 @@ fun VideoControls(
                 onPlaylistClick = onPlaylistClick,
                 onSubtitleClick = onSubtitleClick,
                 onOpenWith = onOpenWith,
+                onEditVideo = onEditVideo,
                 onShare = onShare,
                 onInfoClick = onInfoClick,
                 onDelete = onDelete,
@@ -1453,7 +1439,6 @@ fun TopBar(
     onBackPressed: () -> Unit,
     onToggleMute: () -> Unit,
     onSpeedChange: (Float) -> Unit,
-    onToggleDecoderMode: () -> Unit = {},
     onSelectDecoderMode: (VideoDecoderMode) -> Unit = {},
     onSelectLibVlc: () -> Unit = {},
     onSpeedMenuExpandedChanged: (Boolean) -> Unit = {},
@@ -1462,6 +1447,7 @@ fun TopBar(
     onPlaylistClick: () -> Unit,
     onSubtitleClick: () -> Unit = {},
     onOpenWith: (() -> Unit)? = null,
+    onEditVideo: () -> Unit = {},
     onShare: () -> Unit = {},
     onInfoClick: () -> Unit = {},
     onDelete: () -> Unit,
@@ -1495,21 +1481,20 @@ fun TopBar(
     val lockDesc = stringResource(R.string.lock_controls)
     val metadataDesc = stringResource(R.string.extended_metadata)
 
+    val isVlcActive = playerState.isUsingLibVlc || playerState.decoderMode == VideoDecoderMode.LIBVLC
     val decoderBadge = when {
-        playerState.isUsingLibVlc -> "VLC"
-        playerState.decoderMode == VideoDecoderMode.AUTO -> if (playerState.preferSoftwareDecoder) "AUTO•SW" else "AUTO"
-        playerState.decoderMode == VideoDecoderMode.SOFTWARE -> "SW"
+        isVlcActive -> "VLC"
+        playerState.decoderMode == VideoDecoderMode.AUTO -> "AUTO"
         else -> "HW"
     }
     val decoderLabel = when {
-        playerState.isUsingLibVlc -> "Decoder: LibVLC (Software)"
-        playerState.decoderMode == VideoDecoderMode.AUTO -> "Decoder: Auto (${if (playerState.preferSoftwareDecoder) "SW Fallback" else "HW Priority"})"
-        playerState.decoderMode == VideoDecoderMode.SOFTWARE -> "Decoder: Software (FFmpeg)"
+        isVlcActive -> "Decoder: LibVLC (Software)"
+        playerState.decoderMode == VideoDecoderMode.AUTO -> "Decoder: Auto (HW → LibVLC)"
         else -> "Decoder: Hardware (MediaCodec)"
     }
     val decoderIcon = when (playerState.decoderMode) {
-        VideoDecoderMode.AUTO -> Icons.Rounded.AutoMode
-        VideoDecoderMode.SOFTWARE -> Icons.Rounded.Memory
+        VideoDecoderMode.AUTO -> if (playerState.isUsingLibVlc) Icons.Rounded.Memory else Icons.Rounded.AutoMode
+        VideoDecoderMode.LIBVLC -> Icons.Rounded.Memory
         VideoDecoderMode.HARDWARE -> Icons.Rounded.DeveloperBoard
     }
 
@@ -1547,7 +1532,7 @@ fun TopBar(
                 label = decoderLabel,
                 badgeText = decoderBadge,
                 icon = decoderIcon,
-                tint = if (playerState.preferSoftwareDecoder || playerState.decoderMode == VideoDecoderMode.SOFTWARE) colorScheme.primary else Color.White,
+                tint = if (isVlcActive) colorScheme.primary else Color.White,
                 onClick = {
                     decoderMenuExpanded = true
                     onSpeedMenuExpandedChanged(true)
@@ -1632,6 +1617,17 @@ fun TopBar(
                 icon = Icons.Rounded.Info,
                 onClick = {
                     onInfoClick()
+                    onUserInteraction()
+                }
+            )
+        )
+        add(
+            VideoTopBarAction(
+                id = "edit",
+                label = "Edit Video",
+                icon = Icons.Rounded.Edit,
+                onClick = {
+                    onEditVideo()
                     onUserInteraction()
                 }
             )
@@ -1776,7 +1772,7 @@ fun TopBar(
                         Surface(
                             onClick = action.onClick,
                             shape = RoundedCornerShape(8.dp),
-                            color = if (playerState.preferSoftwareDecoder) {
+                            color = if (playerState.isUsingLibVlc || playerState.decoderMode == VideoDecoderMode.LIBVLC) {
                                 colorScheme.primary.copy(alpha = 0.22f)
                             } else {
                                 Color.White.copy(alpha = 0.14f)
@@ -1943,8 +1939,7 @@ private fun DecoderModeDropdownMenu(
     val ctx = LocalContext.current
     val vlcInstalled = VlcEngine.isInstalled(ctx)
     val options = listOf(
-        Triple(VideoDecoderMode.AUTO, "Auto (HW first, SW fallback)", Icons.Rounded.AutoMode),
-        Triple(VideoDecoderMode.SOFTWARE, "Software (FFmpeg)", Icons.Rounded.Memory),
+        Triple(VideoDecoderMode.AUTO, "Auto (HW first, LibVLC fallback)", Icons.Rounded.AutoMode),
         Triple(VideoDecoderMode.HARDWARE, "Hardware (MediaCodec)", Icons.Rounded.DeveloperBoard)
     )
     DropdownMenu(
@@ -1983,23 +1978,24 @@ private fun DecoderModeDropdownMenu(
             )
         }
         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+        val isLibVlcSelected = isUsingLibVlc || currentMode == VideoDecoderMode.LIBVLC
         DropdownMenuItem(
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Rounded.Memory,
                     contentDescription = null,
-                    tint = if (isUsingLibVlc) colorScheme.primary else colorScheme.onSurfaceVariant,
+                    tint = if (isLibVlcSelected) colorScheme.primary else colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp)
                 )
             },
             text = {
                 Text(
                     text = if (vlcInstalled) "LibVLC (SW)" else "LibVLC (On-Demand…)",
-                    fontWeight = if (isUsingLibVlc) FontWeight.Bold else FontWeight.Normal,
-                    color = if (isUsingLibVlc) colorScheme.primary else colorScheme.onSurface
+                    fontWeight = if (isLibVlcSelected) FontWeight.Bold else FontWeight.Normal,
+                    color = if (isLibVlcSelected) colorScheme.primary else colorScheme.onSurface
                 )
             },
-            trailingIcon = if (isUsingLibVlc) {
+            trailingIcon = if (isLibVlcSelected) {
                 {
                     Icon(
                         imageVector = Icons.Default.Check,

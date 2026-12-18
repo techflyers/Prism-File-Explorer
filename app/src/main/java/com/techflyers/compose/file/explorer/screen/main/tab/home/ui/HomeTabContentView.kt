@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -91,16 +92,18 @@ import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Work
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
 import com.techflyers.compose.file.explorer.common.appJson
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.App.Companion.logger
 import com.techflyers.compose.file.explorer.R
+import com.techflyers.compose.file.explorer.common.ui.LocalAdaptiveLayout
 import com.techflyers.compose.file.explorer.common.ui.Space
 import com.techflyers.compose.file.explorer.common.ui.fastScrollbar
 import com.techflyers.compose.file.explorer.screen.main.MainActivityManager
 import com.techflyers.compose.file.explorer.screen.main.tab.files.FilesTab
+import com.techflyers.compose.file.explorer.screen.main.tab.files.coil.buildThumbnailImageRequest
 import com.techflyers.compose.file.explorer.screen.main.tab.files.coil.canUseCoil
+import com.techflyers.compose.file.explorer.screen.main.tab.files.coil.thumbnailGateVersion
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.SourceFolderResolver
 import com.techflyers.compose.file.explorer.screen.main.tab.files.ui.SourceFolderBadge
@@ -263,93 +266,139 @@ fun ColumnScope.HomeTabContentView(tab: HomeTab) {
     val homeScroll = tab.scrollState
     val overscrollConfig = if (preferencesManager.disableSpringEffect) null else OverscrollConfiguration()
 
+    val adaptive = LocalAdaptiveLayout.current
+    val renderHomeSection: @Composable (HomeSectionConfig) -> Unit = { section ->
+        when (section.type) {
+            HomeSectionType.SEARCH_BAR -> {
+                if (!preferencesManager.hideHomeSearchBar) {
+                    // Quick Search Internal Storage bar on Home tab
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .padding(top = 4.dp)
+                            .background(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow
+                            )
+                            .border(
+                                width = 0.5.dp,
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { tab.showSearchDialog = true }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = stringResource(R.string.search),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = if (preferencesManager.searchExternalStorageFromHome) {
+                                "Search Internal & External Storage"
+                            } else {
+                                "Search Internal Storage"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            HomeSectionType.RECENT_FILES -> {
+                if (!tab.isRecentDisabledOnHome()) {
+                    RecentFilesSection(tab = tab, mainActivityManager = mainActivityManager)
+                }
+            }
+
+            HomeSectionType.CATEGORIES -> {
+                CategoriesSection(tab = tab)
+            }
+
+            HomeSectionType.STORAGE -> {
+                StorageSection(
+                    mainActivityManager = mainActivityManager
+                )
+            }
+
+            HomeSectionType.BOOKMARKS -> {
+                BookmarksSection(mainActivityManager = mainActivityManager)
+            }
+
+            HomeSectionType.RECYCLE_BIN -> {
+                if (!preferencesManager.disableRecycleBin) {
+                    RecycleBinSection(mainActivityManager = mainActivityManager)
+                }
+            }
+
+            HomeSectionType.JUMP_TO_PATH -> {
+                JumpToPathSection(mainActivityManager = mainActivityManager)
+            }
+
+            HomeSectionType.PINNED_FILES -> {
+                PinnedFilesSection(tab = tab, mainActivityManager = mainActivityManager)
+            }
+        }
+    }
+
     val homeSectionsContent = @Composable {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(homeScroll)
-                .fastScrollbar(homeScroll)
-                // Space after the last section, whichever it is, so it clears the gesture bar; the
-                // navigation-bar inset can read 0 here while the bar is still drawn over the content.
-                .padding(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            enabledSections.forEach { section ->
-                when (section.type) {
-                    HomeSectionType.SEARCH_BAR -> {
-                        if (!preferencesManager.hideHomeSearchBar) {
-                            // Quick Search Internal Storage bar on Home tab
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp)
-                                    .padding(top = 4.dp)
-                                    .background(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerLow
-                                    )
-                                    .border(
-                                        width = 0.5.dp,
-                                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        shape = RoundedCornerShape(12.dp)
-                                    )
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { tab.showSearchDialog = true }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Search,
-                                    contentDescription = stringResource(R.string.search),
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = if (preferencesManager.searchExternalStorageFromHome) {
-                                        "Search Internal & External Storage"
-                                    } else {
-                                        "Search Internal Storage"
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f)
-                                )
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useBentoTwoColumn = adaptive.isLargeScreenLandscape && maxWidth >= 620.dp
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(homeScroll)
+                    .fastScrollbar(homeScroll)
+                    // Space after the last section, whichever it is, so it clears the gesture bar; the
+                    // navigation-bar inset can read 0 here while the bar is still drawn over the content.
+                    .padding(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (useBentoTwoColumn) {
+                    val fullWidthTypes = setOf(HomeSectionType.SEARCH_BAR, HomeSectionType.RECENT_FILES)
+                    val leftColumnTypes = setOf(HomeSectionType.CATEGORIES, HomeSectionType.PINNED_FILES)
+
+                    val topSections = enabledSections.filter { it.type in fullWidthTypes }
+                    val leftSections = enabledSections.filter { it.type in leftColumnTypes }
+                    val rightSections = enabledSections.filter { it.type !in fullWidthTypes && it.type !in leftColumnTypes }
+
+                    topSections.forEach { renderHomeSection(it) }
+
+                    if (leftSections.isNotEmpty() || rightSections.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            if (leftSections.isNotEmpty()) {
+                                Column(
+                                    modifier = Modifier.weight(1.15f),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    leftSections.forEach { renderHomeSection(it) }
+                                }
+                            }
+                            if (rightSections.isNotEmpty()) {
+                                Column(
+                                    modifier = Modifier.weight(0.85f),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rightSections.forEach { renderHomeSection(it) }
+                                }
                             }
                         }
                     }
-
-                    HomeSectionType.RECENT_FILES -> {
-                        if (!tab.isRecentDisabledOnHome()) {
-                            RecentFilesSection(tab = tab, mainActivityManager = mainActivityManager)
-                        }
-                    }
-
-                    HomeSectionType.CATEGORIES -> {
-                        CategoriesSection(tab = tab)
-                    }
-
-                    HomeSectionType.STORAGE -> {
-                        StorageSection(
-                            mainActivityManager = mainActivityManager
-                        )
-                    }
-
-                    HomeSectionType.BOOKMARKS -> {
-                        BookmarksSection(mainActivityManager = mainActivityManager)
-                    }
-
-                    HomeSectionType.RECYCLE_BIN -> {
-                        if (!preferencesManager.disableRecycleBin) {
-                            RecycleBinSection(mainActivityManager = mainActivityManager)
-                        }
-                    }
-
-                    HomeSectionType.JUMP_TO_PATH -> {
-                        JumpToPathSection(mainActivityManager = mainActivityManager)
-                    }
-
-                    HomeSectionType.PINNED_FILES -> {
-                        PinnedFilesSection(tab = tab, mainActivityManager = mainActivityManager)
+                } else {
+                    enabledSections.forEach { section ->
+                        renderHomeSection(section)
                     }
                 }
             }
@@ -464,46 +513,54 @@ fun PinnedFilesSection(
         }
 
         val prefs = globalClass.preferencesManager
+        val adaptive = LocalAdaptiveLayout.current
         val names = prefs.pinnedFileNames
         val icons = prefs.pinnedFileIcons
         val colors = prefs.pinnedFileColors
-        Column(Modifier.animateContentSize().fillMaxWidth().padding(horizontal = 12.dp)) {
-            pinnedFiles.chunked(3).forEach { rowItems ->
-                Row(Modifier.fillMaxWidth()) {
-                    rowItems.forEach { item ->
-                        val accent = colors[item.uniquePath]?.toIntOrNull()?.let { Color(it) }
-                        val customIcon = icons[item.uniquePath]?.let { key -> TileIcons.firstOrNull { it.first == key }?.third }
-                        HomeTile(
-                            name = names[item.uniquePath] ?: item.displayName,
-                            modifier = Modifier.weight(1f),
-                            accent = accent,
-                            onLongClickLabel = stringResource(R.string.customize_pinned_item),
-                            onLongClick = { editTarget = item },
-                            onClick = {
-                                if (item.isFile()) {
-                                    item.open(
-                                        context = context,
-                                        anonymous = false,
-                                        skipSupportedExtensions = !prefs.useBuiltInViewer,
-                                        customMimeType = null
+        BoxWithConstraints(Modifier.animateContentSize().fillMaxWidth().padding(horizontal = 12.dp)) {
+            val cols = if (adaptive.isLargeScreenLandscape) {
+                (maxWidth.value / 115f).toInt().coerceIn(3, 5)
+            } else {
+                3
+            }
+            Column(Modifier.fillMaxWidth()) {
+                pinnedFiles.chunked(cols).forEach { rowItems ->
+                    Row(Modifier.fillMaxWidth()) {
+                        rowItems.forEach { item ->
+                            val accent = colors[item.uniquePath]?.toIntOrNull()?.let { Color(it) }
+                            val customIcon = icons[item.uniquePath]?.let { key -> TileIcons.firstOrNull { it.first == key }?.third }
+                            HomeTile(
+                                name = names[item.uniquePath] ?: item.displayName,
+                                modifier = Modifier.weight(1f),
+                                accent = accent,
+                                onLongClickLabel = stringResource(R.string.customize_pinned_item),
+                                onLongClick = { editTarget = item },
+                                onClick = {
+                                    if (item.isFile()) {
+                                        item.open(
+                                            context = context,
+                                            anonymous = false,
+                                            skipSupportedExtensions = !prefs.useBuiltInViewer,
+                                            customMimeType = null
+                                        )
+                                    } else {
+                                        mainActivityManager.replaceCurrentTabWith(FilesTab(item), keepCurrentTabAsParent = true)
+                                    }
+                                }
+                            ) {
+                                if (customIcon != null || accent != null) {
+                                    Icon(
+                                        imageVector = customIcon ?: if (item.isFile()) Icons.Rounded.Description else Icons.Rounded.Folder,
+                                        contentDescription = null,
+                                        tint = accent ?: LocalContentColor.current
                                     )
                                 } else {
-                                    mainActivityManager.replaceCurrentTabWith(FilesTab(item), keepCurrentTabAsParent = true)
+                                    FileContentIcon(item)
                                 }
                             }
-                        ) {
-                            if (customIcon != null || accent != null) {
-                                Icon(
-                                    imageVector = customIcon ?: if (item.isFile()) Icons.Rounded.Description else Icons.Rounded.Folder,
-                                    contentDescription = null,
-                                    tint = accent ?: LocalContentColor.current
-                                )
-                            } else {
-                                FileContentIcon(item)
-                            }
                         }
+                        repeat(cols - rowItems.size) { Spacer(Modifier.weight(1f)) }
                     }
-                    repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
@@ -683,7 +740,8 @@ private fun RecentFilesSection(
                             }
                         )
                 ) {
-                    var useCoil by remember(it.file.uniquePath) {
+                    val thumbGate = thumbnailGateVersion()
+                    var useCoil by remember(it.file.uniquePath, it.file.size, it.file.lastModified, thumbGate) {
                         mutableStateOf(canUseCoil(it.file))
                     }
 
@@ -691,10 +749,7 @@ private fun RecentFilesSection(
                         if (useCoil) {
                             AsyncImage(
                                 modifier = Modifier.fillMaxSize(),
-                                model = ImageRequest
-                                    .Builder(globalClass)
-                                    .data(it.file)
-                                    .build(),
+                                model = buildThumbnailImageRequest(globalClass, it.file, 320),
                                 filterQuality = FilterQuality.Low,
                                 contentScale = ContentScale.Crop,
                                 contentDescription = null,
@@ -811,28 +866,36 @@ private fun CategoriesSection(
     ) {
         tab.getMainCategories()
     }
-    Column(
+    val adaptive = LocalAdaptiveLayout.current
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
     ) {
-        val remainder = categories.size % 3
-        val mainChunk = if (remainder == 1) categories.dropLast(1) else categories
-        mainChunk.chunked(3).forEach { rowItems ->
-            Row(Modifier.fillMaxWidth()) {
-                rowItems.forEach { category ->
-                    HomeCategoryTile(category, Modifier.weight(1f))
-                }
-                if (rowItems.size < 3 && remainder != 2) {
-                    repeat(3 - rowItems.size) {
-                        Spacer(Modifier.weight(1f))
+        val cols = if (adaptive.isLargeScreenLandscape) {
+            (maxWidth.value / 115f).toInt().coerceIn(3, 5)
+        } else {
+            3
+        }
+        Column(modifier = Modifier.fillMaxWidth()) {
+            val remainder = categories.size % cols
+            val mainChunk = if (remainder == 1) categories.dropLast(1) else categories
+            mainChunk.chunked(cols).forEach { rowItems ->
+                Row(Modifier.fillMaxWidth()) {
+                    rowItems.forEach { category ->
+                        HomeCategoryTile(category, Modifier.weight(1f))
+                    }
+                    if (rowItems.size < cols && (cols != 3 || remainder != 2)) {
+                        repeat(cols - rowItems.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
                     }
                 }
             }
-        }
-        if (remainder == 1) {
-            categories.lastOrNull()?.let { category ->
-                HomeCategoryTile(category, Modifier.fillMaxWidth(), fullWidth = true)
+            if (remainder == 1) {
+                categories.lastOrNull()?.let { category ->
+                    HomeCategoryTile(category, Modifier.fillMaxWidth(), fullWidth = true)
+                }
             }
         }
     }

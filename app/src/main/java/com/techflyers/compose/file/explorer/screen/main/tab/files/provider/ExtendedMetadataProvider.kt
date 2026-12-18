@@ -26,6 +26,7 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.Shizuk
 import com.techflyers.compose.file.explorer.screen.main.tab.files.ui.extractAndroidAppPackageName
 import com.techflyers.compose.file.explorer.screen.main.tab.files.zip.ArchiveManager
 import com.artifex.mupdf.fitz.Document
+import com.techflyers.compose.file.explorer.screen.viewer.image.magick.MagickEngine
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.core.MuPdfEngine
 import kotlinx.coroutines.runBlocking
 import java.io.File
@@ -460,6 +461,29 @@ object ExtendedMetadataProvider {
             }
             opts.outConfig?.let { fields += MetadataField("Pixel Config", it.name) }
             opts.outColorSpace?.let { fields += MetadataField("Color Space (ICC)", it.name) }
+        }
+
+        // 1b. ImageMagick SW metadata fallback when BitmapFactory cannot inspect format (PSD, TIFF, TGA, XCF, ...)
+        if (fields.none { it.label == "Dimensions" } && MagickEngine.isInstalled(globalClass)) {
+            MagickEngine.pingFileBlocking(globalClass, file)?.let { meta ->
+                val w = meta.width
+                val h = meta.height
+                val mp = (w.toLong() * h.toLong()) / 1_000_000.0
+                val divisor = gcd(w, h).coerceAtLeast(1)
+                fields += MetadataField("Dimensions", "$w × $h px")
+                fields += MetadataField("Megapixels", String.format(Locale.US, "%.2f MP", mp))
+                fields += MetadataField("Aspect Ratio", "${w / divisor}:${h / divisor} (${String.format(Locale.US, "%.2f", w.toDouble() / h)}:1)")
+                if (meta.format.isNotBlank()) {
+                    fields += MetadataField("Magick Format", meta.format)
+                }
+                fields += MetadataField("Bit Depth", "${meta.depth}-bit")
+                if (meta.colorspace.isNotBlank() && meta.colorspace != "Unknown") {
+                    fields += MetadataField("Color Space", meta.colorspace)
+                }
+                if (meta.frameCount > 1) {
+                    fields += MetadataField("Frames / Layers", meta.frameCount.toString())
+                }
+            }
         }
 
         // 2. SVG viewBox inspection

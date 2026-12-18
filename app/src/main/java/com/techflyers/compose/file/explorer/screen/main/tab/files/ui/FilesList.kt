@@ -33,6 +33,7 @@ import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -138,15 +139,18 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.R
 import com.techflyers.compose.file.explorer.common.emptyString
 import com.techflyers.compose.file.explorer.common.showMsg
 import com.techflyers.compose.file.explorer.common.ui.Isolate
+import com.techflyers.compose.file.explorer.common.ui.LocalAdaptiveLayout
 import com.techflyers.compose.file.explorer.common.ui.Space
 import com.techflyers.compose.file.explorer.screen.main.tab.files.FilesTab
+import com.techflyers.compose.file.explorer.screen.main.tab.files.coil.buildThumbnailImageRequest
 import com.techflyers.compose.file.explorer.screen.main.tab.files.coil.canUseCoil
+import com.techflyers.compose.file.explorer.screen.main.tab.files.coil.thumbnailGateVersion
+import kotlin.math.roundToInt
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType.imageFileType
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType.videoFileType
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.ViewConfigs
@@ -1589,9 +1593,21 @@ fun FilesListGrid(
         }
     }
 
+    val adaptive = LocalAdaptiveLayout.current
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val effectiveGridColumns = if (adaptive.isLargeScreenLandscape) {
+            adaptive.adaptiveGridColumns(
+                paneWidthDp = maxWidth,
+                baseColumns = tab.viewConfig.columnCount,
+                itemSizeOrdinal = tab.viewConfig.itemSize
+            )
+        } else {
+            tab.viewConfig.columnCount
+        }
+
     LazyVerticalGrid(
         state = tab.activeListState,
-        columns = GridCells.Fixed(tab.viewConfig.columnCount),
+        columns = GridCells.Fixed(effectiveGridColumns),
         contentPadding = PaddingValues(bottom = bottomContentPadding),
         modifier = Modifier
             .fillMaxSize()
@@ -1635,6 +1651,7 @@ fun FilesListGrid(
                 maxSiblingSize = maxSiblingSize
             )
         }
+    }
     }
 }
 
@@ -2076,17 +2093,21 @@ private fun FileIcon(
                 .graphicsLayer { alpha = if (item.isHidden()) 0.4f else 1f },
         ) {
             val remoteThumbs = (item as? com.techflyers.compose.file.explorer.screen.main.tab.files.holder.RemoteFileHolder)?.connection?.effectiveShowThumbnails
-            var useCoil by remember(item.uniquePath, item.size, item.lastModified, remoteThumbs) {
+            val thumbGate = thumbnailGateVersion()
+            var useCoil by remember(item.uniquePath, item.size, item.lastModified, remoteThumbs, thumbGate) {
                 mutableStateOf(canUseCoil(item))
             }
 
             if (useCoil) {
+                val isGallery = viewConfigs.viewType == ViewType.GRID && viewConfigs.galleryMode
+                val thumbPx = if (isGallery) {
+                    512
+                } else {
+                    with(LocalDensity.current) { size.toPx().roundToInt() }.coerceIn(128, 512)
+                }
                 AsyncImage(
                     modifier = sizeModifier,
-                    model = ImageRequest
-                        .Builder(globalClass)
-                        .data(item)
-                        .build(),
+                    model = buildThumbnailImageRequest(globalClass, item, thumbPx),
                     filterQuality = FilterQuality.Low,
                     contentScale = if (viewConfigs.cropThumbnails) ContentScale.Crop else ContentScale.Fit,
                     contentDescription = null,

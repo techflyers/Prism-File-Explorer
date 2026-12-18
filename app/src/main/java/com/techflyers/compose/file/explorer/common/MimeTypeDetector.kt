@@ -29,11 +29,37 @@ object MimeTypeDetector {
                     bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
         }),
         MagicSignature(byteArrayOf(0x42, 0x4D), "image/bmp"),
+        MagicSignature(byteArrayOf(0x49, 0x49, 0x2A, 0x00), "image/tiff"),
+        MagicSignature(byteArrayOf(0x4D, 0x4D, 0x00, 0x2A), "image/tiff"),
+        MagicSignature(byteArrayOf(0x38, 0x42, 0x50, 0x53), "image/vnd.adobe.photoshop"), // 8BPS (PSD/PSB)
+        MagicSignature("gimp xcf ".toByteArray(Charsets.US_ASCII), "image/x-xcf"),
+        MagicSignature("DDS ".toByteArray(Charsets.US_ASCII), "image/x-dds"),
+        MagicSignature("qoif".toByteArray(Charsets.US_ASCII), "image/qoi"),
+        MagicSignature("#?RADIANCE".toByteArray(Charsets.US_ASCII), "image/vnd.radiance"),
+        MagicSignature(byteArrayOf(0x00, 0x00, 0x00, 0x0C, 0x6A, 0x50, 0x20, 0x20), "image/jp2"),
+        MagicSignature(byteArrayOf(0xFF.toByte(), 0x4F, 0xFF.toByte(), 0x51), "image/jp2"),
+        MagicSignature(byteArrayOf(0x00, 0x00, 0x01, 0x00), "image/x-icon"),
+        MagicSignature(byteArrayOf(0x00, 0x00, 0x02, 0x00), "image/x-icon"),
         MagicSignature(byteArrayOf(0xFF.toByte(), 0x0A), "image/jxl"),
         MagicSignature(
             byteArrayOf(0x00, 0x00, 0x00, 0x0C, 0x4A, 0x58, 0x4C, 0x20, 0x0D, 0x0A, 0x87.toByte(), 0x0A),
             "image/jxl"
         ),
+        MagicSignature("P1\n".toByteArray(Charsets.US_ASCII), "image/x-portable-anymap"),
+        MagicSignature("P2\n".toByteArray(Charsets.US_ASCII), "image/x-portable-anymap"),
+        MagicSignature("P3\n".toByteArray(Charsets.US_ASCII), "image/x-portable-anymap"),
+        MagicSignature("P4\n".toByteArray(Charsets.US_ASCII), "image/x-portable-anymap"),
+        MagicSignature("P5\n".toByteArray(Charsets.US_ASCII), "image/x-portable-anymap"),
+        MagicSignature("P6\n".toByteArray(Charsets.US_ASCII), "image/x-portable-anymap"),
+        MagicSignature("P7\n".toByteArray(Charsets.US_ASCII), "image/x-portable-anymap"),
+        MagicSignature(byteArrayOf(0x01, 0xDA.toByte(), 0x00), "image/x-sgi"),
+        MagicSignature(byteArrayOf(0x01, 0xDA.toByte(), 0x01), "image/x-sgi"),
+        MagicSignature(byteArrayOf(0x59, 0xA6.toByte(), 0x6A, 0x95.toByte()), "image/x-sun-raster"),
+        MagicSignature("SDPX".toByteArray(Charsets.US_ASCII), "image/x-dpx"),
+        MagicSignature("XPDS".toByteArray(Charsets.US_ASCII), "image/x-dpx"),
+        MagicSignature("SIMPLE  =".toByteArray(Charsets.US_ASCII), "image/fits"),
+        MagicSignature(byteArrayOf(0xC5.toByte(), 0xD0.toByte(), 0xD3.toByte(), 0xC6.toByte()), "application/postscript"),
+        MagicSignature("%!PS".toByteArray(Charsets.US_ASCII), "application/postscript"),
 
         // Documents
         MagicSignature(byteArrayOf(0x25, 0x50, 0x44, 0x46), "application/pdf"),
@@ -302,6 +328,8 @@ object MimeTypeDetector {
         val trimmed = content.trimStart()
 
         return when {
+            trimmed.startsWith("<svg", ignoreCase = true) ||
+                (trimmed.startsWith("<?xml", ignoreCase = true) && trimmed.contains("<svg", ignoreCase = true)) -> "image/svg+xml"
             trimmed.startsWith("<?xml") || trimmed.startsWith("<") && trimmed.contains("xmlns") -> "text/xml"
             trimmed.startsWith("<!DOCTYPE html") || trimmed.startsWith("<html") -> "text/html"
             trimmed.startsWith("{") || trimmed.startsWith("[") -> "application/json"

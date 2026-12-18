@@ -20,7 +20,10 @@ object DynamicNativeLoader {
         "vlcjni",
         "filament-jni",
         "gltfio-jni",
-        "filament-utils-jni"
+        "filament-utils-jni",
+        "omp",
+        "magickcore-7",
+        "magickwand-7"
     )
 
     init {
@@ -28,6 +31,8 @@ object DynamicNativeLoader {
         dependencies["vlcjni"] = listOf("c++_shared", "vlc")
         dependencies["gltfio-jni"] = listOf("filament-jni")
         dependencies["filament-utils-jni"] = listOf("filament-jni", "gltfio-jni")
+        dependencies["magickcore-7"] = listOf("c++_shared", "omp")
+        dependencies["magickwand-7"] = listOf("c++_shared", "omp", "magickcore-7")
     }
 
     @Synchronized
@@ -63,6 +68,9 @@ object DynamicNativeLoader {
             val soFile = File(registeredPath)
             if (!soFile.isFile) {
                 throw UnsatisfiedLinkError("On-demand native library missing at $registeredPath")
+            }
+            if (soFile.canWrite()) {
+                soFile.setWritable(false, false)
             }
             System.load(soFile.absolutePath)
             loadedLibs.add(libName)

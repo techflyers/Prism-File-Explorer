@@ -9,6 +9,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Animation
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Description
@@ -41,10 +42,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.techflyers.compose.file.explorer.engine.OnDemandEngineController
 import com.techflyers.compose.file.explorer.engine.OnDemandEngineState
+import com.techflyers.compose.file.explorer.screen.viewer.image.magick.MagickDownloadDialog
+import com.techflyers.compose.file.explorer.screen.viewer.image.magick.MagickEngine
 import com.techflyers.compose.file.explorer.screen.viewer.media.vlc.LibVlcDownloadDialog
 import com.techflyers.compose.file.explorer.screen.viewer.media.vlc.VlcEngine
 import com.techflyers.compose.file.explorer.screen.viewer.model3d.engine.FilamentDownloadDialog
 import com.techflyers.compose.file.explorer.screen.viewer.model3d.engine.FilamentEngine
+import com.techflyers.compose.file.explorer.screen.preferences.constant.ImageDecoderMode
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -485,9 +489,9 @@ fun BehaviorContainer() {
         PreferenceDivider()
 
         val decoderChoices = listOf(
-            "Auto (Hardware first, fallback to Software on error)",
-            "Software (FFmpeg / CPU priority)",
-            "Hardware (MediaCodec / GPU priority)"
+            "Auto (Hardware first, fallback to LibVLC on error)",
+            "LibVLC (Software / broad codec priority)",
+            "Hardware (MediaCodec / GPU only)"
         )
         val currentDecoderIdx = prefs.videoDecoderMode.coerceIn(0, decoderChoices.lastIndex)
 
@@ -498,7 +502,7 @@ fun BehaviorContainer() {
             onClick = {
                 prefs.singleChoiceDialog.show(
                     title = "Media Decoder Mode",
-                    description = "Auto starts with Hardware (MediaCodec) for high performance and power efficiency, and automatically falls back to the bundled FFmpeg software decoder when a codec or profile is unsupported.",
+                    description = "Auto starts with Hardware (MediaCodec) for high performance and power efficiency, and falls back to LibVLC when a codec or container is unsupported.",
                     choices = decoderChoices,
                     selectedChoice = currentDecoderIdx,
                     onSelect = { idx ->
@@ -514,10 +518,10 @@ fun BehaviorContainer() {
             controller = VlcEngine,
             label = "LibVLC Engine (On-Demand)",
             notInstalledDescription = { estMb ->
-                "Optional software decoder (~${String.format("%.1f MB", estMb)}) for unsupported HW codecs • Tap to download"
+                "Software decoder (~${String.format("%.1f MB", estMb)}) for unsupported HW codecs • Tap to download"
             },
             removeDialogTitle = "Remove LibVLC Engine?",
-            removeDialogMessage = "Removes downloaded LibVLC native libraries from app storage. Media3 and FFmpeg remain untouched.",
+            removeDialogMessage = "Removes downloaded LibVLC native libraries from app storage. Hardware Media3 playback remains intact.",
             icon = Icons.Rounded.VideoSettings,
             installDialogContent = { onClose ->
                 LibVlcDownloadDialog(onInstalledReady = onClose, onDismiss = onClose)
@@ -561,6 +565,88 @@ fun BehaviorContainer() {
             installDialogContent = { onClose ->
                 FilamentDownloadDialog(onInstalledReady = onClose, onDismiss = onClose)
             }
+        )
+
+        PreferenceDivider()
+
+        val imageEngineChoices = listOf(
+            "Auto (Built-in first, fallback to ImageMagick SW on error)",
+            "ImageMagick (Software / broad format priority)",
+            "Built-in (Android Bitmap / Coil only)"
+        )
+        val currentImageModeIdx = prefs.imageDecoderMode.coerceIn(0, imageEngineChoices.lastIndex)
+
+        PreferenceItem(
+            label = "Image Viewer & Editor Engine",
+            supportingText = imageEngineChoices[currentImageModeIdx],
+            icon = Icons.Rounded.AutoFixHigh,
+            onClick = {
+                prefs.singleChoiceDialog.show(
+                    title = "Image Viewer & Editor Engine",
+                    description = "Auto uses Android's hardware/built-in decoders for speed and falls back to ImageMagick (libMagickWand) for unsupported formats like PSD, XCF, TIFF, TGA, DDS, JP2, QOI, PCX, and HDR.",
+                    choices = imageEngineChoices,
+                    selectedChoice = currentImageModeIdx,
+                    onSelect = { idx ->
+                        prefs.imageDecoderMode = ImageDecoderMode.fromOrdinal(idx).ordinal
+                    }
+                )
+            }
+        )
+
+        PreferenceDivider()
+
+        OnDemandEnginePreferenceItem(
+            controller = MagickEngine,
+            label = "ImageMagick Engine (On-Demand)",
+            notInstalledDescription = { estMb ->
+                "Software image decoder & editor (~${String.format("%.1f MB", estMb)}) for PSD, XCF, TIFF, TGA, DDS, JP2, QOI, PCX • Tap to download"
+            },
+            removeDialogTitle = "Remove ImageMagick Engine?",
+            removeDialogMessage = "Removes downloaded ImageMagick (libMagickWand) native libraries from app storage. Built-in Android image viewing and editing remain intact.",
+            icon = Icons.Rounded.AutoFixHigh,
+            installDialogContent = { onClose ->
+                MagickDownloadDialog(onInstalledReady = onClose, onDismiss = onClose)
+            }
+        )
+
+        PreferenceDivider()
+
+        val magickPolicyChoices = listOf(
+            "Ask to download / switch when built-in fails",
+            "Auto-switch to ImageMagick when installed",
+            "Manual only"
+        )
+        val currentMagickPolicy = prefs.magickFallbackPolicy.coerceIn(0, magickPolicyChoices.lastIndex)
+        PreferenceItem(
+            label = "ImageMagick on Decode/Save Error",
+            supportingText = magickPolicyChoices[currentMagickPolicy],
+            icon = Icons.Rounded.AutoFixHigh,
+            onClick = {
+                prefs.singleChoiceDialog.show(
+                    title = "ImageMagick on Decode/Save Error",
+                    description = "Choose what Prism does when built-in Bitmap/Coil decoding or saving fails on an image.",
+                    choices = magickPolicyChoices,
+                    selectedChoice = currentMagickPolicy,
+                    onSelect = { idx -> prefs.magickFallbackPolicy = idx }
+                )
+            }
+        )
+
+        PreferenceDivider()
+
+        PreferenceItem(
+            label = "ImageMagick folder thumbnails",
+            supportingText = when {
+                prefs.imageDecoderMode == ImageDecoderMode.BUILTIN.ordinal ->
+                    "Inactive while Image Engine is set to Built-in only"
+                prefs.imageDecoderMode != ImageDecoderMode.MAGICK.ordinal && prefs.magickFallbackPolicy == 2 ->
+                    "Inactive while fallback policy is set to Manual only"
+                else ->
+                    "Preview verified specialty formats (PSD, TIFF, XCF, TGA, DDS, HDR, QOI, PNM, ICO) in file lists when ImageMagick is installed"
+            },
+            icon = Icons.Rounded.AutoFixHigh,
+            switchState = prefs.magickThumbnailPreviews,
+            onSwitchChange = { prefs.magickThumbnailPreviews = it }
         )
 
         PreferenceDivider()

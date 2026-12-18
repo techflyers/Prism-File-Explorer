@@ -23,8 +23,8 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
 import com.techflyers.compose.file.explorer.coil.remote.RemoteFileFetcher
+import com.techflyers.compose.file.explorer.screen.main.tab.files.coil.buildThumbnailImageRequest
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.RemoteFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.service.remote.*
@@ -274,7 +274,7 @@ fun RemoteExplorerScreen(tab: RemoteExplorerTab) {
                             }
                             if (useCoil) {
                                 AsyncImage(
-                                    model = ImageRequest.Builder(context).data(remoteHolder).build(),
+                                    model = buildThumbnailImageRequest(context, remoteHolder, 192),
                                     contentDescription = null,
                                     filterQuality = FilterQuality.Low,
                                     contentScale = ContentScale.Crop,
