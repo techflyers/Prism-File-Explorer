@@ -90,7 +90,12 @@ import java.io.File
 
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.material.icons.rounded.VerticalSplit
+import androidx.compose.material3.VerticalDivider
 import com.techflyers.compose.file.explorer.common.resolveUriToPath
+import com.techflyers.compose.file.explorer.common.ui.LocalAdaptiveLayout
+import com.techflyers.compose.file.explorer.common.ui.ProvideAdaptiveLayout
 
 class MarkdownViewerActivity : ViewerActivity() {
     override fun onCreateNewInstance(uri: Uri, uid: String): ViewerInstance {
@@ -108,11 +113,13 @@ class MarkdownViewerActivity : ViewerActivity() {
 
         setContent {
             FileExplorerTheme {
-                SafeSurface(false) {
-                    MarkdownViewerScreen(
-                        instance = instance,
-                        onBackPress = { onBackPressedDispatcher.onBackPressed() }
-                    )
+                ProvideAdaptiveLayout {
+                    SafeSurface(false) {
+                        MarkdownViewerScreen(
+                            instance = instance,
+                            onBackPress = { onBackPressedDispatcher.onBackPressed() }
+                        )
+                    }
                 }
             }
         }
@@ -135,8 +142,11 @@ private fun MarkdownViewerScreen(
 ) {
     val context = LocalContext.current
     val density = androidx.compose.ui.platform.LocalDensity.current
+    val adaptive = LocalAdaptiveLayout.current
+    val isLargeLandscape = adaptive.isLargeScreenLandscape
     var sourceContent by remember { mutableStateOf("") }
     var showSource by remember { mutableStateOf(false) }
+    var isSplitView by remember { mutableStateOf(false) }
     var showMetadataSheet by remember { mutableStateOf(false) }
     var isPrintLayout by remember { mutableStateOf(false) }
     var searchVisible by remember { mutableStateOf(false) }
@@ -288,9 +298,27 @@ private fun MarkdownViewerScreen(
                             contentDescription = "Search"
                         )
                     }
+                    if (isLargeLandscape) {
+                        IconButton(onClick = {
+                            isSplitView = !isSplitView
+                            if (isSplitView) {
+                                isPrintLayout = false
+                                showSource = false
+                            }
+                        }) {
+                            Icon(
+                                imageVector = Icons.Rounded.VerticalSplit,
+                                contentDescription = if (isSplitView) "Single Pane View" else "Split Source & Preview",
+                                tint = if (isSplitView) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
                     IconButton(onClick = {
                         isPrintLayout = !isPrintLayout
-                        if (isPrintLayout) showSource = false
+                        if (isPrintLayout) {
+                            showSource = false
+                            isSplitView = false
+                        }
                     }) {
                         Icon(
                             imageVector = if (isPrintLayout) Icons.Rounded.Smartphone else Icons.Rounded.Description,
@@ -439,7 +467,87 @@ private fun MarkdownViewerScreen(
             }
 
             Box(modifier = Modifier.weight(1f)) {
-                if (showSource) {
+                if (isLargeLandscape && isSplitView) {
+                    val baseDir = remember(filePath) {
+                        try {
+                            val f = File(filePath)
+                            if (f.exists() && f.parentFile != null) "file://${f.parentFile!!.absolutePath}/" else null
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    val splitHtml = remember(sourceContent, textColor, linkColor, surfaceColor) {
+                        generateMobileHtml(sourceContent, textColor, linkColor, surfaceColor)
+                    }
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                        ) {
+                            Text(
+                                text = "MARKDOWN SOURCE",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            androidx.compose.foundation.text.selection.SelectionContainer {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(16.dp)
+                                        .verticalScroll(sourceScrollState)
+                                ) {
+                                    Text(
+                                        text = annotatedSource,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            }
+                        }
+                        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            Text(
+                                text = "RENDERED PREVIEW",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            AndroidView(
+                                factory = { ctx ->
+                                    WebView(ctx).apply {
+                                        webViewClient = ExternalLinkWebViewClient()
+                                        setBackgroundColor(surfaceColor)
+                                        setFindListener { activeMatchOrdinal, numberOfMatches, _ ->
+                                            activeMatchIndex = activeMatchOrdinal
+                                            totalMatchesCount = numberOfMatches
+                                        }
+                                        settings.apply {
+                                            javaScriptEnabled = true
+                                            allowFileAccess = true
+                                            textZoom = 100
+                                        }
+                                        webViewRef = this
+                                    }
+                                },
+                                update = { webView ->
+                                    if (webView.tag != splitHtml) {
+                                        webView.tag = splitHtml
+                                        webView.loadDataWithBaseURL(baseDir, splitHtml, "text/html", "UTF-8", null)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                } else if (showSource) {
                     androidx.compose.foundation.text.selection.SelectionContainer {
                         Column(
                             modifier = Modifier

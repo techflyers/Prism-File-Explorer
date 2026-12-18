@@ -42,20 +42,22 @@ class AudioPlayerActivity : ViewerActivity() {
     override fun onReady(instance: ViewerInstance) {
         setContent {
             FileExplorerTheme {
-                MusicPlayerScreen(
-                    audioPlayerInstance = instance as AudioPlayerInstance,
-                    onClosed = { onBackPressedDispatcher.onBackPressed() },
-                    onDelete = { uri ->
-                        val path = resolveFilePath(this, uri, intent.getStringExtra("extra_file_path"))
-                        val deleted = if (path != null) {
-                            File(path).delete()
-                        } else {
-                            runCatching { contentResolver.delete(uri, null, null) }.getOrDefault(0) > 0
+                com.techflyers.compose.file.explorer.common.ui.ProvideAdaptiveLayout {
+                    MusicPlayerScreen(
+                        audioPlayerInstance = instance as AudioPlayerInstance,
+                        onClosed = { onBackPressedDispatcher.onBackPressed() },
+                        onDelete = { uri ->
+                            val path = resolveFilePath(this, uri, intent.getStringExtra("extra_file_path"))
+                            val deleted = if (path != null) {
+                                File(path).delete()
+                            } else {
+                                runCatching { contentResolver.delete(uri, null, null) }.getOrDefault(0) > 0
+                            }
+                            if (deleted) onFileDeleted(path)
+                            deleted
                         }
-                        if (deleted) onFileDeleted(path)
-                        deleted
-                    }
-                )
+                    )
+                }
             }
         }
     }

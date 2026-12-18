@@ -15,10 +15,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -33,10 +35,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.VerticalDivider
+import coil3.compose.AsyncImage
+import com.techflyers.compose.file.explorer.common.ui.LocalAdaptiveLayout
 import java.io.File
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.KeyboardActions
@@ -205,8 +215,11 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
     var secondaryColor by remember { mutableStateOf(defaultColor) }
     val imageBackgroundColors = listOf(Color.Transparent, Color.White, Color.Gray, Color.Black)
     var currentImageBackgroundColorIndex by remember { mutableIntStateOf(0) }
+    val adaptive = LocalAdaptiveLayout.current
+    val isLargeLandscape = adaptive.isLargeScreenLandscape
     var showControls by remember { mutableStateOf(true) }
     var showInfo by remember { mutableStateOf(false) }
+    var showFullExifSheet by remember { mutableStateOf(false) }
     var showDeleteConfirmation by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showConvertFormatDialog by remember { mutableStateOf(false) }
@@ -345,9 +358,11 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
     val currentPageZoomedState by rememberUpdatedState(isCurrentPageZoomed)
     val pagerScrollingState by rememberUpdatedState(pagerState.isScrollInProgress)
 
+    Row(modifier = Modifier.fillMaxSize()) {
     Box(
         modifier = Modifier
-            .fillMaxSize()
+            .weight(1f)
+            .fillMaxHeight()
             .onGloballyPositioned { coords ->
                 viewerHeight = coords.size.height
             }
@@ -855,7 +870,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
     }
 
         // Brightness Gesture HUD Overlay
-        AnimatedVisibility(
+        androidx.compose.animation.AnimatedVisibility(
             visible = showBrightnessHud,
             enter = fadeIn(),
             exit = fadeOut(),
@@ -889,7 +904,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
             }
         }
 
-        AnimatedVisibility(
+        androidx.compose.animation.AnimatedVisibility(
             visible = showControls,
             enter = fadeIn(spring(stiffness = Spring.StiffnessMedium)),
             exit = fadeOut(spring(stiffness = Spring.StiffnessMedium))
@@ -913,7 +928,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
             )
         }
 
-        AnimatedVisibility(
+        androidx.compose.animation.AnimatedVisibility(
             modifier = Modifier.align(Alignment.BottomCenter),
             visible = showControls,
             enter = fadeIn(spring(stiffness = Spring.StiffnessMedium)),
@@ -938,7 +953,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
             )
         }
 
-        AnimatedVisibility(
+        androidx.compose.animation.AnimatedVisibility(
             visible = showControls,
             enter = slideInVertically { -it } + fadeIn(),
             exit = slideOutVertically { -it } + fadeOut()
@@ -1148,7 +1163,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
             )
         }
 
-        AnimatedVisibility(
+        androidx.compose.animation.AnimatedVisibility(
             modifier = Modifier.align(Alignment.BottomCenter),
             visible = showControls,
             enter = slideInVertically { it } + fadeIn(),
@@ -1178,15 +1193,125 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
             )
         }
 
+        // Large-screen landscape: subtle left/right navigation chevrons
+        if (isLargeLandscape && imageList.size > 1) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showControls && safeIndex > 0,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 16.dp)
+            ) {
+                Surface(
+                    onClick = { scope.launch { pagerState.animateScrollToPage((safeIndex - 1).coerceAtLeast(0)) } },
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.45f),
+                    contentColor = Color.White,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                            contentDescription = "Previous Image",
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showControls && safeIndex < imageList.lastIndex,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 16.dp)
+            ) {
+                Surface(
+                    onClick = { scope.launch { pagerState.animateScrollToPage((safeIndex + 1).coerceAtMost(imageList.lastIndex)) } },
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.45f),
+                    contentColor = Color.White,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "Next Image",
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Large-screen landscape: interactive bottom thumbnail filmstrip
+        if (isLargeLandscape && imageList.size > 1) {
+            val stripState = rememberLazyListState()
+            LaunchedEffect(safeIndex) {
+                if (safeIndex in imageList.indices) {
+                    stripState.animateScrollToItem((safeIndex - 2).coerceAtLeast(0))
+                }
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showControls,
+                enter = slideInVertically { it / 2 } + fadeIn(),
+                exit = slideOutVertically { it / 2 } + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 92.dp, start = 24.dp, end = 24.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                    tonalElevation = 6.dp,
+                    shadowElevation = 6.dp
+                ) {
+                    LazyRow(
+                        state = stripState,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        itemsIndexed(imageList, key = { idx, uri -> idx.toString() + uri.toString() }) { idx, uri ->
+                            val isSelected = idx == safeIndex
+                            val thumbData: Any = imagePaths.getOrNull(idx)?.let(::File)?.takeIf { it.isFile } ?: uri
+                            Box(
+                                modifier = Modifier
+                                    .size(width = if (isSelected) 64.dp else 52.dp, height = if (isSelected) 48.dp else 40.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(
+                                        width = if (isSelected) 2.5.dp else 1.dp,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable { scope.launch { pagerState.animateScrollToPage(idx) } }
+                            ) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(context)
+                                        .data(thumbData)
+                                        .size(160)
+                                        .build(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         val currentUriKey = currentUri.toString()
         val activeFrameCount = frameCountByUri[currentUriKey] ?: 1
         val activeFrameIndex = (frameIndexByUri[currentUriKey] ?: 0).coerceIn(0, (activeFrameCount - 1).coerceAtLeast(0))
-        if ((imageList.size > 1 || (usingMagickByUri[currentUriKey] == true && activeFrameCount > 1)) && showControls) {
-            AnimatedVisibility(
+        if (((!isLargeLandscape && imageList.size > 1) || (usingMagickByUri[currentUriKey] == true && activeFrameCount > 1)) && showControls) {
+            androidx.compose.animation.AnimatedVisibility(
                 visible = showControls,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 100.dp),
+                    .padding(bottom = if (isLargeLandscape && imageList.size > 1) 162.dp else 100.dp),
                 enter = fadeIn(),
                 exit = fadeOut()
             ) {
@@ -1195,7 +1320,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    if (imageList.size > 1) {
+                    if (!isLargeLandscape && imageList.size > 1) {
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)
@@ -1316,12 +1441,15 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
             }
         }
 
-        if (showInfo) {
+        if ((!isLargeLandscape && showInfo) || showFullExifSheet) {
             ExtendedMetadataSheet(
                 uri = currentUri,
                 extraFilePath = currentResolvedPath,
                 displayNameHint = imageInfo?.name,
-                onDismiss = { showInfo = false }
+                onDismiss = {
+                    if (showFullExifSheet) showFullExifSheet = false
+                    else showInfo = false
+                }
             )
         }
 
@@ -1567,6 +1695,81 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if (isLargeLandscape && showInfo) {
+        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        ImageInspectorPanel(
+            width = adaptive.inspectorWidth,
+            imageInfo = imageInfo,
+            currentIndex = safeIndex,
+            totalCount = imageList.size,
+            onOpenFullExif = { showFullExifSheet = true },
+            onClose = { showInfo = false }
+        )
+    }
+    }
+}
+
+@Composable
+private fun ImageInspectorPanel(
+    width: androidx.compose.ui.unit.Dp,
+    imageInfo: ImageInfo?,
+    currentIndex: Int,
+    totalCount: Int,
+    onOpenFullExif: () -> Unit,
+    onClose: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.width(width).fillMaxHeight(),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 2.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Image Inspector",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", modifier = Modifier.size(18.dp))
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            if (totalCount > 1) {
+                InfoRow("Position", "${currentIndex + 1} of $totalCount")
+            }
+            if (imageInfo != null) {
+                InfoRow(stringResource(R.string.name), imageInfo.name)
+                InfoRow(stringResource(R.string.dimensions), imageInfo.dimensions)
+                InfoRow(stringResource(R.string.size), imageInfo.size)
+                InfoRow(stringResource(R.string.format), imageInfo.format)
+                InfoRow(stringResource(R.string.last_modified), imageInfo.lastModified)
+                InfoRow(stringResource(R.string.path), imageInfo.path)
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onOpenFullExif,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.extended_metadata))
             }
         }
     }

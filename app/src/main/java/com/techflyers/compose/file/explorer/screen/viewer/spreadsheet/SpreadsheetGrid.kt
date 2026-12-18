@@ -1,6 +1,7 @@
 package com.techflyers.compose.file.explorer.screen.viewer.spreadsheet
 
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -76,7 +77,8 @@ class GridColors(
  *
  * Every row is a single draw call into [XlsxPainter] inside a LazyColumn.
  * Horizontal scrolling is handled by draw-time offset.
- * Column letters and row numbers are sticky.
+ * Column letters and row numbers are sticky, with direct-manipulation resize handles
+ * for both individual columns and individual rows (usable in both view & edit modes).
  */
 @Composable
 internal fun SpreadsheetGrid(
@@ -97,14 +99,15 @@ internal fun SpreadsheetGrid(
     onTapSelected: (Int, Int) -> Unit,
     onDropdown: (r: Int, c: Int, anchorInRoot: Rect) -> Unit,
     onZoom: (Float) -> Unit,
-    onColumnResize: (Int, Float) -> Unit,
+    onColumnResize: (Int, Float?) -> Unit,
+    onRowResize: (Int, Float?) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
     customScrollRows: IntArray? = null
 ) {
     val density = LocalDensity.current
     val scale = density.density * zoom
-    val headerH = with(density) { 28.dp.toPx() }
-    val gutterW = with(density) { ((layout.nRows.toString().length * 7 + 22).dp).toPx() }
+    val headerH = with(density) { 30.dp.toPx() }
+    val gutterW = with(density) { ((layout.nRows.toString().length * 7 + 26).dp).toPx() }
     val frozenW = layout.frozenWidth * scale
     val frozenH = layout.frozenHeight * scale
     val fc = sheet.frozenCols.coerceAtMost(layout.nCols)
@@ -117,12 +120,14 @@ internal fun SpreadsheetGrid(
     val currentOnDropdown by rememberUpdatedState(onDropdown)
     val currentOnZoom by rememberUpdatedState(onZoom)
     val currentOnResize by rememberUpdatedState(onColumnResize)
+    val currentOnRowResize by rememberUpdatedState(onRowResize)
     val currentEdit by rememberUpdatedState(editMode)
     val effectiveScrollRows = customScrollRows ?: layout.scrollRows
     val geo = rememberUpdatedState(Geo(layout, scale, frozenW, frozenH, fc, gutterW, headerH, effectiveScrollRows))
 
     var gridOrigin by remember { mutableStateOf(Offset.Zero) }
-    var resize by remember { mutableStateOf<Pair<Int, Float>?>(null) }
+    var colResize by remember { mutableStateOf<Pair<Int, Float>?>(null) }
+    var rowResize by remember { mutableStateOf<Pair<Int, Float>?>(null) }
 
     val headerPaint = remember(density.density) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -131,7 +136,15 @@ internal fun SpreadsheetGrid(
             textSize = with(density) { 12.dp.toPx() }
         }
     }
-    val bandPaint = remember { Paint() }
+    val badgeTextPaint = remember(density.density) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+            textSize = with(density) { 11.dp.toPx() }
+            color = android.graphics.Color.WHITE
+        }
+    }
+    val bandPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
 
     var viewportW by remember { mutableStateOf(0f) }
     val maxScroll = ((layout.totalWidth - layout.frozenWidth) * scale - (viewportW - gutterW - frozenW)).coerceAtLeast(0f)
@@ -184,6 +197,30 @@ internal fun SpreadsheetGrid(
         return r to c
     }
 
+    fun hitRowResizeEdge(g: Geo, y: Float, slop: Float): Int {
+        // Check frozen rows first
+        for (r in 0 until sheet.frozenRows.coerceAtMost(g.layout.nRows)) {
+            val bottom = g.layout.rowY[r + 1] * g.scale
+            if (abs(y - bottom) < slop && g.layout.rowH(r) > 0f) return r
+        }
+        // Check visible scrolling rows
+        for (item in listState.layoutInfo.visibleItemsInfo) {
+            val r = g.scrollRows.getOrNull(item.index) ?: continue
+            val bottom = g.frozenH + item.offset + item.size
+            if (abs(y - bottom) < slop && g.layout.rowH(r) > 0f) return r
+        }
+        return -1
+    }
+
+    fun hitColResizeEdge(g: Geo, x: Float, viewWidth: Float, slop: Float): Int {
+        for (c in 0 until g.layout.nCols) {
+            val edge = g.gutterW + colLeft(g, c + 1)
+            if (edge > viewWidth + slop) break
+            if (abs(x - edge) < slop && g.layout.colW(c) > 0f) return c
+        }
+        return -1
+    }
+
     fun selectionRect(g: Geo, s: GridSelection): Rect? {
         val r2 = s.range.r2.coerceAtMost(g.layout.nRows - 1)
         val c2 = s.range.c2.coerceAtMost(g.layout.nCols - 1)
@@ -222,48 +259,62 @@ internal fun SpreadsheetGrid(
                 }
             }
     ) {
-        // ── Column Header ──────────────────────────────────────────────────────
+        // ── Column Header with Direct-Manipulation Resize Handles ──────────────
         Spacer(
             Modifier
                 .fillMaxWidth()
-                .height(28.dp)
+                .height(30.dp)
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        if (!currentEdit) return@awaitEachGesture
                         val g = geo.value
-                        val slop = 12.dp.toPx()
-                        var col = -1
-                        for (c in 0 until g.layout.nCols) {
-                            val edge = g.gutterW + colLeft(g, c + 1)
-                            if (edge > size.width + slop) break
-                            if (abs(down.position.x - edge) < slop && g.layout.colW(c) > 0f) { col = c; break }
-                        }
+                        val slop = 14.dp.toPx()
+                        val col = hitColResizeEdge(g, down.position.x, size.width.toFloat(), slop)
                         if (col < 0) return@awaitEachGesture
-                        down.consume()
                         var w = g.layout.colW(col)
-                        resize = col to w
+                        var dragged = false
+                        val touchSlop = viewConfiguration.touchSlop * 0.5f
+                        var accumDx = 0f
                         while (true) {
                             val ev = awaitPointerEvent(PointerEventPass.Initial)
                             val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                             if (!ch.pressed) break
-                            w = (w + ch.positionChange().x / g.scale).coerceIn(12f, 1200f)
-                            resize = col to w
-                            ch.consume()
+                            val dx = ch.positionChange().x
+                            accumDx += dx
+                            if (!dragged && abs(accumDx) > touchSlop) {
+                                dragged = true
+                                colResize = col to w
+                            }
+                            if (dragged) {
+                                w = (w + dx / g.scale).coerceIn(20f, 1200f)
+                                colResize = col to w
+                                ch.consume()
+                            }
                         }
-                        resize = null
-                        currentOnResize(col, SheetLayout.charsFromPx(w))
+                        if (dragged) {
+                            colResize = null
+                            currentOnResize(col, SheetLayout.charsFromPx(w))
+                        }
                     }
                 }
                 .pointerInput(Unit) {
-                    detectTapGestures { p ->
-                        val g = geo.value
-                        val cx = p.x - g.gutterW
-                        if (cx < 0f) return@detectTapGestures
-                        val c = if (cx < g.frozenW) g.layout.colAt(cx / g.scale)
-                        else g.layout.colAt(g.layout.colX[g.fc] + (cx - g.frozenW + scrollX.floatValue) / g.scale)
-                        currentOnSelect(GridSelection(0, c, CellRange(0, c, XlsxRefs.MaxRow, c)))
-                    }
+                    detectTapGestures(
+                        onDoubleTap = { p ->
+                            val g = geo.value
+                            val col = hitColResizeEdge(g, p.x, size.width.toFloat(), 16.dp.toPx())
+                            if (col >= 0) {
+                                currentOnResize(col, null)
+                            }
+                        },
+                        onTap = { p ->
+                            val g = geo.value
+                            val cx = p.x - g.gutterW
+                            if (cx < 0f) return@detectTapGestures
+                            val c = if (cx < g.frozenW) g.layout.colAt(cx / g.scale)
+                            else g.layout.colAt(g.layout.colX[g.fc] + (cx - g.frozenW + scrollX.floatValue) / g.scale)
+                            currentOnSelect(GridSelection(0, c, CellRange(0, c, XlsxRefs.MaxRow, c)))
+                        }
+                    )
                 }
                 .drawBehind {
                     val g = geo.value
@@ -279,16 +330,27 @@ internal fun SpreadsheetGrid(
                             val x = g.gutterW + colLeft(g, c)
                             if (x > size.width || x + w < g.gutterW) return
                             val inSel = sel != null && c in sel.range.c1..sel.range.c2
-                            if (inSel) {
-                                bandPaint.color = colors.accent.copy(alpha = if (sel!!.isWholeColumn) 0.30f else 0.14f).toArgb()
+                            val isResizing = colResize?.first == c
+                            if (inSel || isResizing) {
+                                bandPaint.color = colors.accent.copy(alpha = if (isResizing || sel?.isWholeColumn == true) 0.28f else 0.14f).toArgb()
                                 nc.drawRect(x, 0f, x + w, size.height, bandPaint)
                             }
-                            headerPaint.color = (if (inSel) colors.accent else colors.headerText).toArgb()
-                            headerPaint.isFakeBoldText = inSel
+                            headerPaint.color = (if (inSel || isResizing) colors.accent else colors.headerText).toArgb()
+                            headerPaint.isFakeBoldText = inSel || isResizing
                             val fm = headerPaint.fontMetrics
                             nc.drawText(XlsxRefs.colLetter(c), x + w / 2f, size.height / 2f - (fm.ascent + fm.descent) / 2f, headerPaint)
-                            bandPaint.color = colors.headerDivider.toArgb()
-                            nc.drawRect(x + w - 1f, size.height * 0.22f, x + w, size.height * 0.78f, bandPaint)
+
+                            // Visible resize handle pill on right edge of each column header
+                            val pillW = if (inSel || isResizing) 3.dp.toPx() else 2.dp.toPx()
+                            val pillH = if (inSel || isResizing) size.height * 0.56f else size.height * 0.40f
+                            val pillTop = (size.height - pillH) / 2f
+                            bandPaint.color = if (inSel || isResizing) {
+                                colors.accent.copy(alpha = 0.85f).toArgb()
+                            } else {
+                                colors.headerDivider.toArgb()
+                            }
+                            val rRect = RectF(x + w - pillW - 1.dp.toPx(), pillTop, x + w - 1.dp.toPx(), pillTop + pillH)
+                            nc.drawRoundRect(rRect, pillW / 2f, pillW / 2f, bandPaint)
                         }
                         val startC = g.layout.colAt(g.layout.colX[g.fc] + scrollX.floatValue / g.scale)
                         var c = maxOf(g.fc, startC)
@@ -302,19 +364,56 @@ internal fun SpreadsheetGrid(
                     drawLine(colors.headerDivider, Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f), 1f)
                     drawLine(colors.headerDivider, Offset(g.gutterW - 0.5f, 0f), Offset(g.gutterW - 0.5f, size.height), 1f)
                     if (g.frozenW > 0f) drawLine(colors.headerDivider, Offset(g.gutterW + g.frozenW, 0f), Offset(g.gutterW + g.frozenW, size.height), 2f)
-                    resize?.let { (rc, w) ->
+                    colResize?.let { (rc, w) ->
                         val x = g.gutterW + colLeft(g, rc) + w * g.scale
-                        drawLine(colors.accent, Offset(x, 0f), Offset(x, size.height), 2.dp.toPx())
+                        drawLine(colors.accent, Offset(x, 0f), Offset(x, size.height), 2.5.dp.toPx())
                     }
                 }
         )
 
-        // ── Body ───────────────────────────────────────────────────────────────
+        // ── Body with Row Gutter Resize Handles ────────────────────────────────
         Box(
             Modifier
                 .fillMaxWidth()
                 .weight(1f)
                 .clipToBounds()
+                // Row resize drag gesture in left gutter
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val g = geo.value
+                        if (down.position.x > g.gutterW + 6.dp.toPx()) return@awaitEachGesture
+                        val row = hitRowResizeEdge(g, down.position.y, 12.dp.toPx())
+                        if (row < 0) return@awaitEachGesture
+                        var hPx = g.layout.rowH(row)
+                        var dragged = false
+                        val touchSlop = viewConfiguration.touchSlop * 0.5f
+                        var accumDy = 0f
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!ch.pressed) break
+                            val dy = ch.positionChange().y
+                            accumDy += dy
+                            if (!dragged && abs(accumDy) > touchSlop) {
+                                dragged = true
+                                rowResize = row to hPx
+                            }
+                            if (dragged) {
+                                hPx = (hPx + dy / g.scale).coerceIn(14f, 600f)
+                                rowResize = row to hPx
+                                ch.consume()
+                            }
+                        }
+                        if (dragged) {
+                            rowResize = null
+                            // Excel row height is in points (96dpi px * 3 / 4 = pt)
+                            val pt = (hPx * 3f / 4f).coerceIn(10f, 450f)
+                            currentOnRowResize(row, pt)
+                        }
+                    }
+                }
+                // Selection corner handle drag
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -344,28 +443,40 @@ internal fun SpreadsheetGrid(
                     }
                 }
                 .pointerInput(Unit) {
-                    detectTapGestures { p ->
-                        val g = geo.value
-                        val sel = currentSelection
-                        if (sel != null) {
-                            chevronRect(g, sel)?.let { cr ->
-                                if (cr.inflate(8.dp.toPx()).contains(p)) {
-                                    val rect = selectionRect(g, sel) ?: cr
-                                    currentOnDropdown(sel.anchorR, sel.anchorC, rect.translate(gridOrigin + Offset(0f, g.headerH)))
+                    detectTapGestures(
+                        onDoubleTap = { p ->
+                            val g = geo.value
+                            if (p.x <= g.gutterW + 6.dp.toPx()) {
+                                val row = hitRowResizeEdge(g, p.y, 14.dp.toPx())
+                                if (row >= 0) {
+                                    currentOnRowResize(row, null)
                                     return@detectTapGestures
                                 }
                             }
+                        },
+                        onTap = { p ->
+                            val g = geo.value
+                            val sel = currentSelection
+                            if (sel != null) {
+                                chevronRect(g, sel)?.let { cr ->
+                                    if (cr.inflate(8.dp.toPx()).contains(p)) {
+                                        val rect = selectionRect(g, sel) ?: cr
+                                        currentOnDropdown(sel.anchorR, sel.anchorC, rect.translate(gridOrigin + Offset(0f, g.headerH)))
+                                        return@detectTapGestures
+                                    }
+                                }
+                            }
+                            val (r, c) = hit(g, p) ?: return@detectTapGestures
+                            if (c < 0) {
+                                currentOnSelect(GridSelection(r, 0, CellRange(r, 0, r, XlsxRefs.MaxCol)))
+                                return@detectTapGestures
+                            }
+                            val next = GridSelection.cell(r, c, sheet)
+                            if (sel != null && sel.range == next.range && sel.anchorR == next.anchorR && sel.anchorC == next.anchorC) {
+                                currentOnTapSelected(next.anchorR, next.anchorC)
+                            } else currentOnSelect(next)
                         }
-                        val (r, c) = hit(g, p) ?: return@detectTapGestures
-                        if (c < 0) {
-                            currentOnSelect(GridSelection(r, 0, CellRange(r, 0, r, XlsxRefs.MaxCol)))
-                            return@detectTapGestures
-                        }
-                        val next = GridSelection.cell(r, c, sheet)
-                        if (sel != null && sel.range == next.range && sel.anchorR == next.anchorR && sel.anchorC == next.anchorC) {
-                            currentOnTapSelected(next.anchorR, next.anchorC)
-                        } else currentOnSelect(next)
-                    }
+                    )
                 }
         ) {
             Column(Modifier.fillMaxSize()) {
@@ -374,7 +485,12 @@ internal fun SpreadsheetGrid(
                     if (h <= 0f) continue
                     Spacer(
                         Modifier.fillMaxWidth().height(with(density) { h.toDp() })
-                            .drawBehind { drawGridRow(r, painter, layout, geo.value, scrollX.floatValue, colors, headerPaint, bandPaint, currentSelection) { m -> m.r1 == r } }
+                            .drawBehind {
+                                drawGridRow(
+                                    r, painter, layout, geo.value, scrollX.floatValue, colors,
+                                    headerPaint, bandPaint, currentSelection, rowResize?.first == r
+                                ) { m -> m.r1 == r }
+                            }
                     )
                 }
                 LazyColumn(
@@ -389,7 +505,10 @@ internal fun SpreadsheetGrid(
                             Modifier.fillMaxWidth().height(with(density) { h.toDp() })
                                 .drawBehind {
                                     @Suppress("UNUSED_EXPRESSION") version
-                                    drawGridRow(r, painter, layout, geo.value, scrollX.floatValue, colors, headerPaint, bandPaint, currentSelection) { m ->
+                                    drawGridRow(
+                                        r, painter, layout, geo.value, scrollX.floatValue, colors,
+                                        headerPaint, bandPaint, currentSelection, rowResize?.first == r
+                                    ) { m ->
                                         val firstRow = effectiveScrollRows.getOrElse(listState.firstVisibleItemIndex) { 0 }
                                         r == maxOf(m.r1, firstRow, sheet.frozenRows)
                                     }
@@ -409,7 +528,7 @@ internal fun SpreadsheetGrid(
                 })
             }
 
-            // ── Overlay: search hits, selection, handles, dropdown chevron ───────
+            // ── Overlay: search hits, selection, handles, resize guides & live badges ──
             Spacer(
                 Modifier.fillMaxSize().drawBehind {
                     val g = geo.value
@@ -424,39 +543,81 @@ internal fun SpreadsheetGrid(
                                 drawRect(colors.accent.copy(alpha = if (cur) 0.45f else 0.18f), rect.topLeft, rect.size)
                             }
                         }
-                        val sel = currentSelection ?: return@clipRect
-                        val rect = selectionRect(g, sel) ?: return@clipRect
-                        if (!sel.range.isSingle && sheet.mergeAt(sel.anchorR, sel.anchorC) != sel.range) {
-                            drawRect(colors.accent.copy(alpha = 0.10f), rect.topLeft, rect.size)
-                        }
-                        drawRect(colors.accent, rect.topLeft, rect.size, style = Stroke(2.dp.toPx()))
-                        if (currentEdit || !sel.range.isSingle) {
-                            for (pt in listOf(rect.topLeft, rect.bottomRight)) {
-                                drawCircle(Color.White, handleR + 1.5.dp.toPx(), pt)
-                                drawCircle(colors.accent, handleR, pt)
+                        val sel = currentSelection
+                        if (sel != null) {
+                            val rect = selectionRect(g, sel)
+                            if (rect != null) {
+                                if (!sel.range.isSingle && sheet.mergeAt(sel.anchorR, sel.anchorC) != sel.range) {
+                                    drawRect(colors.accent.copy(alpha = 0.10f), rect.topLeft, rect.size)
+                                }
+                                drawRect(colors.accent, rect.topLeft, rect.size, style = Stroke(2.dp.toPx()))
+                                if (currentEdit || !sel.range.isSingle) {
+                                    for (pt in listOf(rect.topLeft, rect.bottomRight)) {
+                                        drawCircle(Color.White, handleR + 1.5.dp.toPx(), pt)
+                                        drawCircle(colors.accent, handleR, pt)
+                                    }
+                                }
+                                chevronRect(g, sel)?.let { cr ->
+                                    drawRoundRect(
+                                        colors.surface, cr.topLeft, cr.size,
+                                        androidx.compose.ui.geometry.CornerRadius(5.dp.toPx())
+                                    )
+                                    drawRoundRect(
+                                        colors.headerDivider, cr.topLeft, cr.size,
+                                        androidx.compose.ui.geometry.CornerRadius(5.dp.toPx()), style = Stroke(1f)
+                                    )
+                                    val cx = cr.center.x
+                                    val cy = cr.center.y
+                                    val s = 4.dp.toPx()
+                                    val path = androidx.compose.ui.graphics.Path().apply {
+                                        moveTo(cx - s, cy - s / 2); lineTo(cx, cy + s / 2); lineTo(cx + s, cy - s / 2)
+                                    }
+                                    drawPath(path, colors.accent, style = Stroke(1.8.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+                                }
                             }
-                        }
-                        chevronRect(g, sel)?.let { cr ->
-                            drawRoundRect(
-                                colors.surface, cr.topLeft, cr.size,
-                                androidx.compose.ui.geometry.CornerRadius(5.dp.toPx())
-                            )
-                            drawRoundRect(
-                                colors.headerDivider, cr.topLeft, cr.size,
-                                androidx.compose.ui.geometry.CornerRadius(5.dp.toPx()), style = Stroke(1f)
-                            )
-                            val cx = cr.center.x
-                            val cy = cr.center.y
-                            val s = 4.dp.toPx()
-                            val path = androidx.compose.ui.graphics.Path().apply {
-                                moveTo(cx - s, cy - s / 2); lineTo(cx, cy + s / 2); lineTo(cx + s, cy - s / 2)
-                            }
-                            drawPath(path, colors.accent, style = Stroke(1.8.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
                         }
                     }
-                    resize?.let { (rc, w) ->
-                        val x = g.gutterW + colLeft(g, rc) + w * g.scale
-                        drawLine(colors.accent, Offset(x, 0f), Offset(x, size.height), 1.5.dp.toPx())
+
+                    // Active Column Resize Guide + Live Dimension Pill
+                    colResize?.let { (rc, w) ->
+                        val x = (g.gutterW + colLeft(g, rc) + w * g.scale).coerceIn(g.gutterW, size.width - 2f)
+                        drawLine(colors.accent, Offset(x, 0f), Offset(x, size.height), 2.dp.toPx())
+                        val label = "${XlsxRefs.colLetter(rc)} · ${w.toInt()} px"
+                        drawIntoCanvas { cv ->
+                            val nc = cv.nativeCanvas
+                            val tw = badgeTextPaint.measureText(label)
+                            val padH = 10.dp.toPx()
+                            val badgeW = tw + padH * 2
+                            val badgeH = 24.dp.toPx()
+                            val bx = (x - badgeW / 2f).coerceIn(g.gutterW + 4.dp.toPx(), (size.width - badgeW - 4.dp.toPx()).coerceAtLeast(g.gutterW))
+                            val by = 10.dp.toPx()
+                            bandPaint.color = colors.accent.toArgb()
+                            nc.drawRoundRect(RectF(bx, by, bx + badgeW, by + badgeH), badgeH / 2f, badgeH / 2f, bandPaint)
+                            val fm = badgeTextPaint.fontMetrics
+                            nc.drawText(label, bx + badgeW / 2f, by + badgeH / 2f - (fm.ascent + fm.descent) / 2f, badgeTextPaint)
+                        }
+                    }
+
+                    // Active Row Resize Guide + Live Dimension Pill
+                    rowResize?.let { (rr, hPx) ->
+                        val top = rowRect(g, rr)?.first ?: return@let
+                        val y = (top + hPx * g.scale).coerceIn(2f, size.height - 2f)
+                        drawLine(colors.accent, Offset(0f, y), Offset(size.width, y), 2.dp.toPx())
+                        val pt = (hPx * 3f / 4f).toInt()
+                        val label = "Row ${rr + 1} · $pt pt"
+                        drawIntoCanvas { cv ->
+                            val nc = cv.nativeCanvas
+                            val tw = badgeTextPaint.measureText(label)
+                            val padH = 10.dp.toPx()
+                            val badgeW = tw + padH * 2
+                            val badgeH = 24.dp.toPx()
+                            val bx = g.gutterW + 10.dp.toPx()
+                            val by = (y - badgeH - 6.dp.toPx()).coerceIn(6.dp.toPx(), (size.height - badgeH - 6.dp.toPx()).coerceAtLeast(6.dp.toPx()))
+                            bandPaint.color = colors.accent.toArgb()
+                            nc.drawRoundRect(RectF(bx, by, bx + badgeW, by + badgeH), badgeH / 2f, badgeH / 2f, bandPaint)
+                            val fm = badgeTextPaint.fontMetrics
+                            nc.drawText(label, bx + badgeW / 2f, by + badgeH / 2f - (fm.ascent + fm.descent) / 2f, badgeTextPaint)
+                        }
                     }
                 }
             )
@@ -492,6 +653,7 @@ private fun DrawScope.drawGridRow(
     headerPaint: Paint,
     bandPaint: Paint,
     sel: GridSelection?,
+    isResizing: Boolean,
     drawsMerge: (CellRange) -> Boolean
 ) {
     val h = size.height
@@ -506,16 +668,27 @@ private fun DrawScope.drawGridRow(
         val inSel = sel != null && r in sel.range.r1..sel.range.r2
         bandPaint.color = colors.headerBand.toArgb()
         nc.drawRect(0f, 0f, g.gutterW, h, bandPaint)
-        if (inSel) {
-            bandPaint.color = colors.accent.copy(alpha = if (sel!!.isWholeRow) 0.30f else 0.14f).toArgb()
+        if (inSel || isResizing) {
+            bandPaint.color = colors.accent.copy(alpha = if (isResizing || sel?.isWholeRow == true) 0.28f else 0.14f).toArgb()
             nc.drawRect(0f, 0f, g.gutterW, h, bandPaint)
         }
-        headerPaint.color = (if (inSel) colors.accent else colors.headerText).toArgb()
-        headerPaint.isFakeBoldText = inSel
+        headerPaint.color = (if (inSel || isResizing) colors.accent else colors.headerText).toArgb()
+        headerPaint.isFakeBoldText = inSel || isResizing
         val fm = headerPaint.fontMetrics
         if (h > headerPaint.textSize * 0.8f) nc.drawText((r + 1).toString(), g.gutterW / 2f, h / 2f - (fm.ascent + fm.descent) / 2f, headerPaint)
         bandPaint.color = colors.headerDivider.toArgb()
         nc.drawRect(g.gutterW - 1f, 0f, g.gutterW, h, bandPaint)
-        nc.drawRect(g.gutterW * 0.25f, h - 1f, g.gutterW * 0.75f, h, bandPaint)
+
+        // Visible row resize handle pill along the bottom edge of the row gutter
+        val pillH = if (inSel || isResizing) 2.5.dp.toPx() else 1.5.dp.toPx()
+        val pillW = if (inSel || isResizing) g.gutterW * 0.56f else g.gutterW * 0.42f
+        val pillLeft = (g.gutterW - pillW) / 2f
+        bandPaint.color = if (inSel || isResizing) {
+            colors.accent.copy(alpha = 0.85f).toArgb()
+        } else {
+            colors.headerDivider.toArgb()
+        }
+        val hRect = RectF(pillLeft, (h - pillH - 1f).coerceAtLeast(0f), pillLeft + pillW, (h - 1f).coerceAtLeast(pillH))
+        nc.drawRoundRect(hRect, pillH / 2f, pillH / 2f, bandPaint)
     }
 }

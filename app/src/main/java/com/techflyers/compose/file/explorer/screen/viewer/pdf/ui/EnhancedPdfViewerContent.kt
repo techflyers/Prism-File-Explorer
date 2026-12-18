@@ -28,10 +28,12 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -48,21 +50,30 @@ import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.RotateRight
 import androidx.compose.material.icons.rounded.Undo
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import com.techflyers.compose.file.explorer.common.ui.LocalAdaptiveLayout
+import com.techflyers.compose.file.explorer.screen.viewer.pdf.DocumentHistoryEntry
+import com.techflyers.compose.file.explorer.screen.viewer.pdf.DocumentTabEntry
+import com.techflyers.compose.file.explorer.screen.viewer.pdf.PdfDocumentSessionManager
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -175,6 +186,22 @@ fun EnhancedPdfViewerContent(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val adaptive = LocalAdaptiveLayout.current
+    val isLargeLandscape = adaptive.isLargeScreenLandscape
+
+    // Multi-tab active document state (switches in-place for native PDFs; launches DocumentViewerActivity for Office docs)
+    var activeDocUri by remember(documentUri) { mutableStateOf(documentUri) }
+    var activeFileName by remember(fileName) { mutableStateOf(fileName) }
+    var activeIsOffice by remember(isOfficeConverted) { mutableStateOf(isOfficeConverted) }
+    var activeSourceUri by remember(originalSourceUri, documentUri) { mutableStateOf(originalSourceUri ?: documentUri) }
+
+    LaunchedEffect(Unit) {
+        PdfDocumentSessionManager.ensureLoaded(context)
+    }
+    val openTabs by PdfDocumentSessionManager.openTabs.collectAsState()
+    val closedHistory by PdfDocumentSessionManager.closedHistory.collectAsState()
+    var showHistorySheet by remember { mutableStateOf(false) }
+    var sidebarVisible by remember { mutableStateOf(true) }
 
     var showToolbars by remember { mutableStateOf(true) }
     var showInfoDialog by remember { mutableStateOf(false) }
@@ -183,7 +210,7 @@ fun EnhancedPdfViewerContent(
     var isSearchActive by remember { mutableStateOf(false) }
     // Bookmarked pages (0-based), remembered per document
     val bookmarkPrefs = remember { context.getSharedPreferences("pdf_bookmarks", android.content.Context.MODE_PRIVATE) }
-    val bookmarkKey = remember(originalSourceUri, documentUri) { (originalSourceUri ?: documentUri).toString() }
+    val bookmarkKey = remember(activeSourceUri, activeDocUri) { activeSourceUri.toString() }
     var bookmarkedPages by remember(bookmarkKey) {
         mutableStateOf(bookmarkPrefs.getStringSet(bookmarkKey, emptySet()).orEmpty().mapNotNull { it.toIntOrNull() }.toSet())
     }
@@ -218,9 +245,131 @@ fun EnhancedPdfViewerContent(
     var currentSelectionBounds by remember { mutableStateOf<List<androidx.pdf.PdfRect>>(emptyList()) }
 
     // Working file & editing state
-    var currentWorkingUri by remember { mutableStateOf(documentUri) }
-    var workingPdfFile by remember { mutableStateOf<File?>(null) }
-    var hasUnsavedChanges by remember { mutableStateOf(false) }
+    var currentWorkingUri by remember(activeDocUri) { mutableStateOf(activeDocUri) }
+    var workingPdfFile by remember(activeDocUri) { mutableStateOf<File?>(null) }
+    var hasUnsavedChanges by remember(activeDocUri) { mutableStateOf(false) }
+
+    // Register active document in Tabs manager and track page progress
+    LaunchedEffect(activeSourceUri, activeDocUri, activeFileName, activeIsOffice) {
+        PdfDocumentSessionManager.registerOrFocusTab(
+            context = context,
+            sourceUri = activeSourceUri,
+            renderedPdfUri = activeDocUri,
+            fileName = activeFileName,
+            isOfficeConverted = activeIsOffice
+        )
+    }
+
+    LaunchedEffect(currentPage, totalPages, activeSourceUri) {
+        if (totalPages > 0) {
+            PdfDocumentSessionManager.updatePageProgress(context, activeSourceUri, currentPage, totalPages)
+        }
+    }
+
+    fun switchToPdfInPlace(sourceUri: Uri, renderedPdfUri: Uri, name: String, isOffice: Boolean, targetPage: Int = 0) {
+        activeSourceUri = sourceUri
+        activeDocUri = renderedPdfUri
+        activeFileName = name
+        activeIsOffice = isOffice
+        currentWorkingUri = renderedPdfUri
+        workingPdfFile = null
+        hasUnsavedChanges = false
+        outline = null
+        outlineUri = null
+        annotationsList = null
+        currentPage = targetPage
+        pdfFragment?.clearAllMarkups()
+        pdfFragment?.documentUri = renderedPdfUri
+        if (targetPage > 0) {
+            scope.launch {
+                delay(250)
+                pdfFragment?.scrollToPage(targetPage)
+            }
+        }
+    }
+
+    fun switchToTab(tab: DocumentTabEntry) {
+        if (tab.isOfficeConverted && tab.renderedPdfUri == tab.sourceUri) {
+            PdfDocumentSessionManager.launchDocument(context, tab.sourceUri, tab.fileName, isOfficeConverted = true)
+            return
+        }
+        val renderedUri = runCatching { Uri.parse(tab.renderedPdfUri) }.getOrNull()
+        val srcUri = runCatching { Uri.parse(tab.sourceUri) }.getOrNull()
+        if (renderedUri != null && srcUri != null) {
+            // Check if cached converted PDF still exists; if not, re-open via DocumentViewerActivity
+            val missingCache = tab.isOfficeConverted && renderedUri.scheme == "file" &&
+                renderedUri.path?.let { !File(it).exists() } == true
+            if (missingCache) {
+                PdfDocumentSessionManager.launchDocument(context, tab.sourceUri, tab.fileName, isOfficeConverted = true)
+            } else {
+                switchToPdfInPlace(srcUri, renderedUri, tab.fileName, tab.isOfficeConverted, tab.lastPage)
+            }
+        } else {
+            PdfDocumentSessionManager.launchDocument(context, tab.sourceUri, tab.fileName, tab.isOfficeConverted)
+        }
+    }
+
+    fun closeTabEntry(tab: DocumentTabEntry) {
+        val next = PdfDocumentSessionManager.closeTab(context, tab.sourceUri)
+        if (tab.sourceUri == activeSourceUri.toString()) {
+            if (next != null) {
+                switchToTab(next)
+            } else {
+                onBackPress()
+            }
+        }
+    }
+
+    fun restoreHistoryEntry(entry: DocumentHistoryEntry) {
+        if (entry.isOfficeConverted || PdfDocumentSessionManager.isOfficeFileName(entry.fileName)) {
+            PdfDocumentSessionManager.launchDocument(context, entry.sourceUri, entry.fileName, isOfficeConverted = true)
+        } else {
+            val uri = runCatching { Uri.parse(entry.sourceUri) }.getOrNull()
+            if (uri != null) {
+                switchToPdfInPlace(uri, uri, entry.fileName, isOffice = false, targetPage = entry.lastPage)
+            } else {
+                PdfDocumentSessionManager.launchDocument(context, entry.sourceUri, entry.fileName, isOfficeConverted = false)
+            }
+        }
+    }
+
+    val openNewDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val displayName = runCatching {
+                context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                    val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (idx != -1 && cursor.moveToFirst()) cursor.getString(idx) else null
+                }
+            }.getOrNull() ?: uri.lastPathSegment ?: "Document.pdf"
+
+            if (PdfDocumentSessionManager.isOfficeFileName(displayName)) {
+                PdfDocumentSessionManager.launchDocument(context, uri.toString(), displayName, isOfficeConverted = true)
+            } else {
+                switchToPdfInPlace(uri, uri, displayName, isOffice = false, targetPage = 0)
+            }
+        }
+    }
+
+    fun launchOpenNewDocument() {
+        openNewDocLauncher.launch(
+            arrayOf(
+                "application/pdf",
+                "application/msword",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/vnd.ms-powerpoint",
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                "application/vnd.oasis.opendocument.text",
+                "application/vnd.oasis.opendocument.presentation",
+                "application/rtf",
+                "text/rtf"
+            )
+        )
+    }
 
     // Dialog states
     var showSaveDialog by remember { mutableStateOf(false) }
@@ -426,7 +575,10 @@ fun EnhancedPdfViewerContent(
                 isExitAfterSave = true
                 showSaveDialog = true
             }
-            else -> onBackPress()
+            else -> {
+                PdfDocumentSessionManager.closeTab(context, activeSourceUri.toString())
+                onBackPress()
+            }
         }
     }
 
@@ -757,8 +909,8 @@ fun EnhancedPdfViewerContent(
         )
     }
 
-    // Load the outline and annotations before showing the sheet so it doesn't jump while growing.
-    fun openContents() {
+    // Load the outline and annotations for either the docked sidebar or the modal sheet.
+    fun refreshSidebarContents(openModalAfter: Boolean = false) {
         scope.launch {
             val password = pdfFragment?.currentDocumentPassword
             if (outlineUri != currentWorkingUri) {
@@ -773,7 +925,22 @@ fun EnhancedPdfViewerContent(
             val validPages = if (totalPages > 0) 0 until totalPages else null
             val stamps = if (validPages != null) placedStamps.filter { it.pageIndex in validPages } else placedStamps.toList()
             annotationsList = (fileAnnots + stamps).sortedBy { it.pageIndex }
-            showContentsSheet = true
+            if (openModalAfter) showContentsSheet = true
+        }
+    }
+
+    fun openContents() {
+        if (isLargeLandscape) {
+            sidebarVisible = true
+            refreshSidebarContents(openModalAfter = false)
+        } else {
+            refreshSidebarContents(openModalAfter = true)
+        }
+    }
+
+    LaunchedEffect(isLargeLandscape, sidebarVisible, currentWorkingUri, totalPages) {
+        if (isLargeLandscape && sidebarVisible) {
+            refreshSidebarContents(openModalAfter = false)
         }
     }
 
@@ -870,7 +1037,161 @@ fun EnhancedPdfViewerContent(
         )
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    if (showHistorySheet) {
+        PdfHistoryAndTabsSheet(
+            openTabs = openTabs,
+            activeSourceUri = activeSourceUri.toString(),
+            history = closedHistory,
+            showTabsSection = !isLargeLandscape || openTabs.size > 1,
+            onSelectTab = { tab -> switchToTab(tab) },
+            onCloseTab = { tab -> closeTabEntry(tab) },
+            onOpenNewDocument = { launchOpenNewDocument() },
+            onRestoreHistory = { entry -> restoreHistoryEntry(entry) },
+            onRemoveHistory = { entry -> PdfDocumentSessionManager.removeHistoryEntry(context, entry.sourceUri) },
+            onClearHistory = { PdfDocumentSessionManager.clearHistory(context) },
+            onDismiss = { showHistorySheet = false }
+        )
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        if (isLargeLandscape && !isAnnotating) {
+            PdfDocumentTabBar(
+                tabs = openTabs,
+                activeSourceUri = activeSourceUri.toString(),
+                historyCount = closedHistory.size,
+                onSelectTab = { tab -> switchToTab(tab) },
+                onCloseTab = { tab -> closeTabEntry(tab) },
+                onOpenNewDocument = { launchOpenNewDocument() },
+                onOpenHistory = { showHistorySheet = true }
+            )
+            PdfDesktopToolbar(
+                title = activeFileName,
+                currentPage = currentPage,
+                totalPages = totalPages,
+                isOfficeConverted = activeIsOffice,
+                isBookmarked = currentPage in bookmarkedPages,
+                hasUnsavedChanges = hasUnsavedChanges,
+                sidebarVisible = sidebarVisible,
+                isHorizontalScrollLocked = isHorizontalScrollLocked,
+                isVerticalScrollLocked = isVerticalScrollLocked,
+                isZoomLocked = isZoomLocked,
+                onToggleSidebar = { sidebarVisible = !sidebarVisible },
+                onBack = { handleBack() },
+                onGoToPage = { if (totalPages > 0) showGoToPageDialog = true },
+                onSearchClick = { isSearchActive = !isSearchActive; interactionCount++ },
+                onBookmarkToggle = {
+                    saveBookmarks(if (currentPage in bookmarkedPages) bookmarkedPages - currentPage else bookmarkedPages + currentPage)
+                },
+                onAnnotateClick = { isAnnotating = true; interactionCount++ },
+                onSignClick = { showSignatureDialog = true; interactionCount++ },
+                onAddImageClick = { imagePickerLauncher.launch("image/*"); interactionCount++ },
+                onAskAiClick = { showAiSheet = true; interactionCount++ },
+                onSaveClick = { isExitAfterSave = false; showSaveDialog = true },
+                onToggleHorizontalScrollLock = {
+                    isHorizontalScrollLocked = !isHorizontalScrollLocked
+                    Toast.makeText(context, if (isHorizontalScrollLocked) "Horizontal scrolling locked" else "Horizontal scrolling unlocked", Toast.LENGTH_SHORT).show()
+                },
+                onToggleVerticalScrollLock = {
+                    isVerticalScrollLocked = !isVerticalScrollLocked
+                    Toast.makeText(context, if (isVerticalScrollLocked) "Vertical scrolling locked" else "Vertical scrolling unlocked", Toast.LENGTH_SHORT).show()
+                },
+                onToggleZoomLock = {
+                    isZoomLocked = !isZoomLocked
+                    Toast.makeText(context, if (isZoomLocked) "Zoom locked" else "Zoom unlocked", Toast.LENGTH_SHORT).show()
+                },
+                onCompressClick = { scope.launch { getOrCreateWorkingFile(); showCompressDialog = true } },
+                onOrganizePagesClick = { scope.launch { getOrCreateWorkingFile(); showOrganizeDialog = true } },
+                onWatermarkClick = { scope.launch { getOrCreateWorkingFile(); showWatermarkDialog = true } },
+                onPageNumbersClick = { scope.launch { getOrCreateWorkingFile(); showPageNumbersDialog = true } },
+                onSplitClick = { scope.launch { getOrCreateWorkingFile(); showSplitDialog = true } },
+                onProtectClick = { scope.launch { getOrCreateWorkingFile(); showProtectDialog = true } },
+                onConvertToImagesClick = { scope.launch { getOrCreateWorkingFile(); showConvertToImagesDialog = true } },
+                onExportMarkdownClick = { showMarkdownDialog = true },
+                onInfoClick = { showInfoDialog = true },
+                onPrintClick = {
+                    runCatching {
+                        val printManager = context.getSystemService(Context.PRINT_SERVICE) as? android.print.PrintManager
+                        val pfd = context.contentResolver.openFileDescriptor(currentWorkingUri, "r")
+                        if (printManager != null && pfd != null) {
+                            printManager.print(
+                                activeFileName,
+                                object : android.print.PrintDocumentAdapter() {
+                                    override fun onLayout(
+                                        oldAttributes: android.print.PrintAttributes?,
+                                        newAttributes: android.print.PrintAttributes?,
+                                        cancellationSignal: android.os.CancellationSignal?,
+                                        callback: LayoutResultCallback?,
+                                        extras: android.os.Bundle?
+                                    ) {
+                                        val info = android.print.PrintDocumentInfo.Builder(activeFileName)
+                                            .setContentType(android.print.PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+                                            .setPageCount(totalPages)
+                                            .build()
+                                        callback?.onLayoutFinished(info, true)
+                                    }
+
+                                    override fun onWrite(
+                                        pages: Array<out android.print.PageRange>?,
+                                        destination: android.os.ParcelFileDescriptor?,
+                                        cancellationSignal: android.os.CancellationSignal?,
+                                        callback: WriteResultCallback?
+                                    ) {
+                                        if (destination != null) {
+                                            java.io.FileInputStream(pfd.fileDescriptor).use { input ->
+                                                java.io.FileOutputStream(destination.fileDescriptor).use { output ->
+                                                    input.copyTo(output)
+                                                }
+                                            }
+                                            callback?.onWriteFinished(arrayOf(android.print.PageRange.ALL_PAGES))
+                                        }
+                                    }
+                                },
+                                null
+                            )
+                        }
+                    }
+                },
+                onShareClick = {
+                    DocumentShareHelper.shareDocument(
+                        context = context,
+                        uri = if (workingPdfFile?.exists() == true) Uri.fromFile(workingPdfFile) else currentWorkingUri,
+                        title = globalClass.getString(R.string.share),
+                        desiredFileName = authenticPdfName
+                    )
+                },
+                onOpenWithClick = {
+                    DocumentShareHelper.openWith(
+                        context = context,
+                        uri = if (workingPdfFile?.exists() == true) Uri.fromFile(workingPdfFile) else currentWorkingUri,
+                        title = globalClass.getString(R.string.open_with)
+                    )
+                }
+            )
+        }
+
+        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (isLargeLandscape && sidebarVisible && !isAnnotating) {
+                PdfLargeScreenSidebar(
+                    width = adaptive.sidebarWidth,
+                    outline = outline,
+                    bookmarkedPages = bookmarkedPages.sorted(),
+                    annotations = annotationsList,
+                    currentPage = currentPage,
+                    totalPages = totalPages,
+                    onJumpToPage = { page ->
+                        pdfFragment?.scrollToPage(page)
+                        currentPage = page
+                    },
+                    onBookmarkCurrentPage = {
+                        saveBookmarks(if (currentPage in bookmarkedPages) bookmarkedPages - currentPage else bookmarkedPages + currentPage)
+                    },
+                    onRemoveBookmark = { page -> saveBookmarks(bookmarkedPages - page) },
+                    onRefreshContents = { refreshSidebarContents() }
+                )
+                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxSize()) {
         // Native C++ Hardware-Accelerated PDF Viewer Fragment
         AndroidFragment<CustomPdfViewerFragment>(
             modifier = Modifier.fillMaxSize(),
@@ -931,14 +1252,14 @@ fun EnhancedPdfViewerContent(
             }
         )
 
-        // ClearPDF / Prism M3 Enhanced TopBar
+        // ClearPDF / Prism M3 Enhanced TopBar (compact/portrait screens only)
         DocumentTopBar(
-            title = fileName,
+            title = activeFileName,
             pageCount = totalPages,
             currentPage = currentPage,
-            renderedByLibreOffice = isOfficeConverted,
+            renderedByLibreOffice = activeIsOffice,
             isBookmarked = currentPage in bookmarkedPages,
-            visible = showToolbars && !isAnnotating,
+            visible = !isLargeLandscape && showToolbars && !isAnnotating,
             hasUnsavedChanges = hasUnsavedChanges,
             isHorizontalScrollLocked = isHorizontalScrollLocked,
             isVerticalScrollLocked = isVerticalScrollLocked,
@@ -1202,10 +1523,10 @@ fun EnhancedPdfViewerContent(
             modifier = Modifier.zIndex(3f)
         )
 
-        // ── Floating Page Number Pill Bar ─────────────────────
+        // ── Floating Page Number Pill Bar (compact/portrait screens only) ─────────────────────
         // zIndex(2f) ensures it draws on top of native AndroidFragment
-        AnimatedVisibility(
-            visible = (showIndicator || showToolbars) && totalPages > 0 && !isAnnotating,
+        androidx.compose.animation.AnimatedVisibility(
+            visible = !isLargeLandscape && (showIndicator || showToolbars) && totalPages > 0 && !isAnnotating,
             enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
             exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(),
             modifier = Modifier
@@ -1244,6 +1565,30 @@ fun EnhancedPdfViewerContent(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(10.dp).size(20.dp)
                     )
+                }
+                Surface(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { showHistorySheet = true },
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shadowElevation = 8.dp,
+                    tonalElevation = 6.dp
+                ) {
+                    BadgedBox(
+                        badge = {
+                            if (closedHistory.isNotEmpty()) {
+                                Badge(containerColor = MaterialTheme.colorScheme.primary)
+                            }
+                        },
+                        modifier = Modifier.padding(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = "Tabs & History",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1542,6 +1887,8 @@ fun EnhancedPdfViewerContent(
                     Toast.makeText(context, "${if (currentStamp.isSignature) "Signature" else "Image"} placed on page ${targetPage + 1}", Toast.LENGTH_SHORT).show()
                 }
             )
+        }
+        }
         }
     }
 

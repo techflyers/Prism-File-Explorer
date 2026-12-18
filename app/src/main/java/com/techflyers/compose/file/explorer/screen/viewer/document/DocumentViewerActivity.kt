@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
+import com.techflyers.compose.file.explorer.common.ui.ProvideAdaptiveLayout
 import com.techflyers.compose.file.explorer.common.ui.SafeSurface
 import com.techflyers.compose.file.explorer.office.OfficeEngine
 import com.techflyers.compose.file.explorer.screen.viewer.ViewerActivity
@@ -57,7 +58,8 @@ class DocumentViewerActivity : ViewerActivity() {
 
         setContent {
             FileExplorerTheme {
-                SafeSurface(false) {
+                ProvideAdaptiveLayout {
+                    SafeSurface(false) {
                     val state by viewModel.uiState.collectAsState()
                     val context = LocalContext.current
                     val installer = remember(context) { OfficeEngine.installer(context) }
@@ -149,6 +151,7 @@ class DocumentViewerActivity : ViewerActivity() {
                             viewModel.onDismissDownloadPromptAndUseFallback()
                         }
                     )
+                }
                 }
             }
         }

@@ -39,11 +39,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.VerticalDivider
+import com.techflyers.compose.file.explorer.common.ui.LocalAdaptiveLayout
 import com.techflyers.compose.file.explorer.screen.main.tab.files.ui.dialog.ExtendedMetadataSheet
 import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.PictureAsPdf
@@ -129,6 +136,8 @@ fun SpreadsheetViewerScreen(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
 
+    val adaptive = LocalAdaptiveLayout.current
+    val isLargeLandscape = adaptive.isLargeScreenLandscape
     val uiState by viewModel.state.collectAsState()
 
     LaunchedEffect(instance.uri, instance.extraFilePath) {
@@ -544,6 +553,51 @@ fun SpreadsheetViewerScreen(
                     }
                 },
                 actions = {
+                    // Zoom controls pill (- | 100% | +)
+                    if (currentSheet != null) {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.padding(end = 4.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
+                            ) {
+                                IconButton(
+                                    onClick = { zoom = (zoom - 0.15f).coerceIn(0.4f, 3.0f) },
+                                    enabled = zoom > 0.41f,
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Remove,
+                                        contentDescription = "Zoom out",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "${(zoom * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (kotlin.math.abs(zoom - 1f) > 0.02f) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier
+                                        .clickable { zoom = 1f }
+                                        .padding(horizontal = if (isLargeLandscape) 6.dp else 4.dp, vertical = 4.dp)
+                                )
+                                IconButton(
+                                    onClick = { zoom = (zoom + 0.15f).coerceIn(0.4f, 3.0f) },
+                                    enabled = zoom < 2.99f,
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Add,
+                                        contentDescription = "Zoom in",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // Filter & Sort toggle
                     IconButton(onClick = {
                         if (selection != null) {
@@ -811,7 +865,8 @@ fun SpreadsheetViewerScreen(
                 }
 
                 currentSheet != null && layout != null && painter != null -> {
-                    Box(Modifier.fillMaxSize()) {
+                    Row(Modifier.fillMaxSize()) {
+                    Box(Modifier.weight(1f).fillMaxSize()) {
                         SpreadsheetGrid(
                             sheet = currentSheet,
                             layout = layout,
@@ -843,11 +898,14 @@ fun SpreadsheetViewerScreen(
                                     }
                                 }
                             },
-                            onZoom = { newZoom ->
-                                zoom = newZoom.coerceIn(0.5f, 2.5f)
+                            onZoom = { factor ->
+                                zoom = (zoom * factor).coerceIn(0.4f, 3.0f)
                             },
                             onColumnResize = { col, widthChars ->
                                 viewModel.setColWidth(sheetIndex, col, widthChars)
+                            },
+                            onRowResize = { row, heightPt ->
+                                viewModel.setRowHeight(sheetIndex, row, heightPt)
                             },
                             customScrollRows = filteredScrollRows,
                             modifier = Modifier.fillMaxSize()
@@ -920,7 +978,7 @@ fun SpreadsheetViewerScreen(
                         )
 
                         // Search bar banner (anchored top)
-                        AnimatedVisibility(
+                        androidx.compose.animation.AnimatedVisibility(
                             visible = searchVisible,
                             enter = slideInVertically { -it } + fadeIn(),
                             exit = slideOutVertically { -it } + fadeOut(),
@@ -1046,11 +1104,125 @@ fun SpreadsheetViewerScreen(
                             )
                         }
                     }
+
+                    // Docked right-side formatting inspector on large-screen landscape
+                    if (isLargeLandscape && activePanel != SpreadsheetPanel.NONE) {
+                        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier
+                                .width(adaptive.inspectorWidth)
+                                .fillMaxSize()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(bottom = 16.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = when (activePanel) {
+                                            SpreadsheetPanel.FILL_COLOR -> "Fill Color"
+                                            SpreadsheetPanel.FONT_COLOR -> "Text Color"
+                                            SpreadsheetPanel.ALIGN -> "Alignment"
+                                            SpreadsheetPanel.BORDERS -> "Borders"
+                                            SpreadsheetPanel.NUMBER -> "Number Format"
+                                            SpreadsheetPanel.ROWS_COLS -> "Rows & Columns"
+                                            SpreadsheetPanel.NONE -> ""
+                                        },
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                    IconButton(
+                                        onClick = { activePanel = SpreadsheetPanel.NONE },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Close inspector", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                when (activePanel) {
+                                    SpreadsheetPanel.FILL_COLOR -> {
+                                        val currentBg = anchorStyle?.fillArgb?.let { Color(it) } ?: Color.White
+                                        ExcelColorPicker(
+                                            color = currentBg,
+                                            onColorChange = { color ->
+                                                styleSel(StylePatch(fill = ColorSpec.ofArgb(color.toArgb())))
+                                            },
+                                            onClear = { styleSel(StylePatch(clearFill = true)) },
+                                            clearLabel = stringResource(R.string.sheet_no_fill),
+                                            themeColors = OfficeThemeColors,
+                                            standardColors = OfficeStandardColors
+                                        )
+                                    }
+                                    SpreadsheetPanel.FONT_COLOR -> {
+                                        val currentFg = anchorStyle?.fontArgb?.let { Color(it) } ?: MaterialTheme.colorScheme.onSurface
+                                        ExcelColorPicker(
+                                            color = currentFg,
+                                            onColorChange = { color ->
+                                                styleSel(StylePatch(fontColor = ColorSpec.ofArgb(color.toArgb())))
+                                            },
+                                            onClear = { styleSel(StylePatch(fontColor = ColorSpec(auto = true))) },
+                                            clearLabel = stringResource(R.string.sheet_automatic),
+                                            themeColors = OfficeThemeColors,
+                                            standardColors = OfficeStandardColors
+                                        )
+                                    }
+                                    SpreadsheetPanel.ALIGN -> {
+                                        AlignPanel(
+                                            h = anchorStyle?.hAlign ?: "general",
+                                            v = anchorStyle?.vAlign ?: "bottom",
+                                            wrap = anchorStyle?.wrap == true,
+                                            onH = { h -> styleSel(StylePatch(hAlign = h)) },
+                                            onV = { v -> styleSel(StylePatch(vAlign = v)) },
+                                            onWrap = { w -> styleSel(StylePatch(wrap = w)) }
+                                        )
+                                    }
+                                    SpreadsheetPanel.BORDERS -> {
+                                        BordersPanel { preset ->
+                                            val sel = selection ?: return@BordersPanel
+                                            viewModel.applyBorders(sheetIndex, sel.range, preset)
+                                        }
+                                    }
+                                    SpreadsheetPanel.NUMBER -> {
+                                        NumberPanel(
+                                            current = anchorStyle?.numFmtCode ?: "General",
+                                            onPick = { code -> styleSel(StylePatch(numFmtCode = code)) }
+                                        )
+                                    }
+                                    SpreadsheetPanel.ROWS_COLS -> {
+                                        RowsColsPanel(
+                                            enabled = selection != null,
+                                            onAction = { actionIdx ->
+                                                val sel = selection ?: return@RowsColsPanel
+                                                when (actionIdx) {
+                                                    0 -> viewModel.insertLines(sheetIndex, Axis.ROW, sel.range.r1, sel.range.r2 - sel.range.r1 + 1)
+                                                    1 -> viewModel.insertLines(sheetIndex, Axis.ROW, sel.range.r2 + 1, sel.range.r2 - sel.range.r1 + 1)
+                                                    2 -> viewModel.deleteLines(sheetIndex, Axis.ROW, sel.range.r1, sel.range.r2 - sel.range.r1 + 1)
+                                                    3 -> viewModel.insertLines(sheetIndex, Axis.COL, sel.range.c1, sel.range.c2 - sel.range.c1 + 1)
+                                                    4 -> viewModel.insertLines(sheetIndex, Axis.COL, sel.range.c2 + 1, sel.range.c2 - sel.range.c1 + 1)
+                                                    5 -> viewModel.deleteLines(sheetIndex, Axis.COL, sel.range.c1, sel.range.c2 - sel.range.c1 + 1)
+                                                }
+                                            }
+                                        )
+                                    }
+                                    SpreadsheetPanel.NONE -> {}
+                                }
+                            }
+                        }
+                    }
+                    }
                 }
             }
 
-            // Bottom sheet modal for formatting panels
-            if (activePanel != SpreadsheetPanel.NONE) {
+            // Bottom sheet modal for formatting panels (small screens / portrait only)
+            if (!isLargeLandscape && activePanel != SpreadsheetPanel.NONE) {
                 ModalBottomSheet(
                     onDismissRequest = { activePanel = SpreadsheetPanel.NONE },
                     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),

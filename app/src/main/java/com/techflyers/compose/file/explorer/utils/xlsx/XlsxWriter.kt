@@ -65,6 +65,7 @@ object XlsxWriter {
             when (op) {
                 is EditOp.SetCells -> for (ch in op.changes) sx.setCell(ch)
                 is EditOp.ColWidth -> sx.setColWidth(op.col, op.after)
+                is EditOp.RowHeight -> sx.setRowHeight(op.row, op.afterPt, op.afterCustom)
                 is EditOp.Lines -> {
                     sx.shiftLines(sheet.name, op.axis, op.at, op.count)
                     // Other sheets' formulas that name this one move too.
@@ -559,6 +560,19 @@ internal class SheetXml(text: String) {
         if (target.attrs["width"] != null || target.attrs.map.size > 2) cols.add(target)
         val newCols = writeCols(p, cols)
         headText = if (existing != null) headText.replaceRange(existing.first!!, newCols) else headText + newCols
+    }
+
+    fun setRowHeight(rowIdx: Int, heightPt: Float?, customHeight: Boolean) {
+        dirty = true
+        if (heightPt == null && rows[rowIdx] == null) return
+        val row = rows.getOrPut(rowIdx) { RowX(Attrs().also { it["r"] = (rowIdx + 1).toString() }, java.util.TreeMap(), "") }
+        if (heightPt == null) {
+            row.attrs.remove("ht")
+            row.attrs.remove("customHeight")
+        } else {
+            row.attrs["ht"] = String.format(java.util.Locale.US, "%.2f", heightPt)
+            if (customHeight) row.attrs["customHeight"] = "1" else row.attrs.remove("customHeight")
+        }
     }
 
     // ── output ─────────────────────────────────────────────────────────────────

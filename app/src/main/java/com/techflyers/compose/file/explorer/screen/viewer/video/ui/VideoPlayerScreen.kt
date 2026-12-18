@@ -117,7 +117,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
+import com.techflyers.compose.file.explorer.common.ui.LocalAdaptiveLayout
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -181,6 +183,8 @@ fun VideoPlayerScreen(
     onDelete: (Uri) -> Boolean
 ) {
     val context = LocalContext.current
+    val adaptive = LocalAdaptiveLayout.current
+    val isLargeLandscape = adaptive.isLargeScreenLandscape
     val playerState by videoPlayerInstance.playerState.collectAsState()
 
     // Screen Dimensions for gestures
@@ -419,9 +423,11 @@ fun VideoPlayerScreen(
         modifier = Modifier.fillMaxSize(),
         color = Color.Black
     ) {
+        Row(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .weight(1f)
+                .fillMaxHeight()
                 .onGloballyPositioned { coordinates ->
                     playerWidth = coordinates.size.width
                     playerHeight = coordinates.size.height
@@ -754,11 +760,21 @@ fun VideoPlayerScreen(
                         interactionCount++
                     },
                     onPlaylistClick = {
-                        showPlaylist = true
+                        if (isLargeLandscape) {
+                            showPlaylist = !showPlaylist
+                            if (showPlaylist) showSubtitleSheet = false
+                        } else {
+                            showPlaylist = true
+                        }
                         interactionCount++
                     },
                     onSubtitleClick = {
-                        showSubtitleSheet = true
+                        if (isLargeLandscape) {
+                            showSubtitleSheet = !showSubtitleSheet
+                            if (showSubtitleSheet) showPlaylist = false
+                        } else {
+                            showSubtitleSheet = true
+                        }
                         interactionCount++
                     },
                     onPlayNext = {
@@ -815,7 +831,7 @@ fun VideoPlayerScreen(
             }
 
             // Floating Unlock Button when screen is locked
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = isLocked && showUnlockButton,
                 enter = fadeIn(animationSpec = tween(200)),
                 exit = fadeOut(animationSpec = tween(200)),
@@ -849,7 +865,7 @@ fun VideoPlayerScreen(
             }
 
             // Gesture HUD Overlay
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = activeGestureType != null && !playerState.isInPictureInPicture,
                 enter = fadeIn(),
                 exit = fadeOut(),
@@ -949,8 +965,8 @@ fun VideoPlayerScreen(
                 }
             }
 
-            // Playlist bottom sheet
-            if (showPlaylist && !playerState.isInPictureInPicture) {
+            // Playlist bottom sheet (compact/portrait screens)
+            if (showPlaylist && !isLargeLandscape && !playerState.isInPictureInPicture) {
                 VideoPlaylistSheet(
                     playlist = playerState.playlist,
                     currentIndex = playerState.currentPlaylistIndex,
@@ -962,8 +978,8 @@ fun VideoPlayerScreen(
                 )
             }
 
-            // Subtitle selector & settings bottom sheet
-            if (showSubtitleSheet && !playerState.isInPictureInPicture) {
+            // Subtitle selector & settings bottom sheet (compact/portrait screens)
+            if (showSubtitleSheet && !isLargeLandscape && !playerState.isInPictureInPicture) {
                 VideoSubtitleSheet(
                     state = playerState,
                     onToggleSubtitles = { enabled ->
@@ -1280,6 +1296,49 @@ fun VideoPlayerScreen(
                     )
                 }
             }
+        }
+
+        // Large-screen landscape: docked theater side panel for Playlist or Audio & Subtitles
+        if (isLargeLandscape && !playerState.isInPictureInPicture && (showPlaylist || showSubtitleSheet)) {
+            VerticalDivider(color = colorScheme.outlineVariant.copy(alpha = 0.45f))
+            Surface(
+                modifier = Modifier
+                    .width(if (adaptive.isExtraLargeLandscape) 370.dp else 330.dp)
+                    .fillMaxHeight(),
+                color = colorScheme.surfaceContainerLow,
+                tonalElevation = 2.dp
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(
+                            WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                                .only(WindowInsetsSides.Top + WindowInsetsSides.Bottom + WindowInsetsSides.End)
+                        )
+                ) {
+                    if (showPlaylist) {
+                        VideoPlaylistContent(
+                            playlist = playerState.playlist,
+                            currentIndex = playerState.currentPlaylistIndex,
+                            onItemClick = { index -> videoPlayerInstance.playPlaylistItem(index) },
+                            onDismiss = { showPlaylist = false }
+                        )
+                    } else if (showSubtitleSheet) {
+                        VideoSubtitleContent(
+                            state = playerState,
+                            onToggleSubtitles = { enabled -> videoPlayerInstance.toggleSubtitles(enabled) },
+                            onSelectSubtitle = { item -> videoPlayerInstance.selectSubtitle(context, item) },
+                            onBrowseExternalSubtitle = { showSubtitleFilePicker = true },
+                            onChangeTextSize = { sizeSp -> videoPlayerInstance.setSubtitleTextSize(sizeSp) },
+                            onSelectAudioTrack = { track -> videoPlayerInstance.selectAudioTrack(track) },
+                            onSelectEmbeddedSubtitle = { track -> videoPlayerInstance.selectEmbeddedSubtitle(track) },
+                            onChangeSubtitleDelay = { ms -> videoPlayerInstance.setSubtitleDelay(context, ms) },
+                            onDismiss = { showSubtitleSheet = false }
+                        )
+                    }
+                }
+            }
+        }
         }
     }
 }
@@ -2450,6 +2509,26 @@ fun VideoPlaylistSheet(
     onItemClick: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        VideoPlaylistContent(
+            playlist = playlist,
+            currentIndex = currentIndex,
+            onItemClick = onItemClick,
+            onDismiss = onDismiss
+        )
+    }
+}
+
+@Composable
+private fun VideoPlaylistContent(
+    playlist: List<Uri>,
+    currentIndex: Int,
+    onItemClick: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
     val listState = rememberLazyListState()
 
     LaunchedEffect(currentIndex) {
@@ -2457,11 +2536,7 @@ fun VideoPlaylistSheet(
             listState.animateScrollToItem(currentIndex.coerceIn(0, playlist.lastIndex))
         }
     }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ) {
+    run {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2582,6 +2657,36 @@ fun VideoSubtitleSheet(
     onChangeSubtitleDelay: (Long) -> Unit,
     onDismiss: () -> Unit
 ) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        VideoSubtitleContent(
+            state = state,
+            onToggleSubtitles = onToggleSubtitles,
+            onSelectSubtitle = onSelectSubtitle,
+            onBrowseExternalSubtitle = onBrowseExternalSubtitle,
+            onChangeTextSize = onChangeTextSize,
+            onSelectAudioTrack = onSelectAudioTrack,
+            onSelectEmbeddedSubtitle = onSelectEmbeddedSubtitle,
+            onChangeSubtitleDelay = onChangeSubtitleDelay,
+            onDismiss = onDismiss
+        )
+    }
+}
+
+@Composable
+private fun VideoSubtitleContent(
+    state: VideoPlayerState,
+    onToggleSubtitles: (Boolean) -> Unit,
+    onSelectSubtitle: (SubtitleItem?) -> Unit,
+    onBrowseExternalSubtitle: () -> Unit,
+    onChangeTextSize: (Float) -> Unit,
+    onSelectAudioTrack: (MediaTrackOption) -> Unit,
+    onSelectEmbeddedSubtitle: (MediaTrackOption) -> Unit,
+    onChangeSubtitleDelay: (Long) -> Unit,
+    onDismiss: () -> Unit
+) {
     val embeddedSelected = state.subtitlesEnabled && state.selectedSubtitleUri == null &&
         state.embeddedSubtitleTracks.any { it.isSelected }
     val textSizes = listOf(
@@ -2590,11 +2695,7 @@ fun VideoSubtitleSheet(
         "Large" to 24f,
         "Extra Large" to 30f
     )
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ) {
+    run {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

@@ -244,9 +244,36 @@ class SpreadsheetViewModel : ViewModel() {
         if (count > 0) push(EditOp.Lines(sheet, axis, at, -count))
     }
 
-    fun setColWidth(sheet: Int, col: Int, widthChars: Float) {
-        val s = _state.value.workbook?.sheets?.getOrNull(sheet) ?: return
-        push(EditOp.ColWidth(sheet, col, s.cols[col]?.widthChars, widthChars))
+    fun setColWidth(sheet: Int, col: Int, widthChars: Float?) {
+        val wb = _state.value.workbook ?: return
+        val s = wb.sheets.getOrNull(sheet) ?: return
+        val op = EditOp.ColWidth(sheet, col, s.cols[col]?.widthChars, widthChars)
+        if (wb.editable) {
+            push(op)
+        } else {
+            XlsxEdits.apply(wb, op)
+            _state.value = _state.value.copy(version = _state.value.version + 1)
+        }
+    }
+
+    fun setRowHeight(sheet: Int, row: Int, heightPt: Float?) {
+        val wb = _state.value.workbook ?: return
+        val s = wb.sheets.getOrNull(sheet) ?: return
+        val old = s.rows[row]
+        val op = EditOp.RowHeight(
+            sheet = sheet,
+            row = row,
+            beforePt = old?.heightPt,
+            beforeCustom = old?.customHeight ?: false,
+            afterPt = heightPt,
+            afterCustom = heightPt != null
+        )
+        if (wb.editable) {
+            push(op)
+        } else {
+            XlsxEdits.apply(wb, op)
+            _state.value = _state.value.copy(version = _state.value.version + 1)
+        }
     }
 
     // ── Saving ─────────────────────────────────────────────────────────────────

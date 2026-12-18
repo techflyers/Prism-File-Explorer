@@ -25,6 +25,16 @@ sealed class EditOp {
 
     /** Column width in characters (Excel units); null restores the default. */
     data class ColWidth(override val sheet: Int, val col: Int, val before: Float?, val after: Float?) : EditOp()
+
+    /** Row height in points (Excel units); null restores auto/default height. */
+    data class RowHeight(
+        override val sheet: Int,
+        val row: Int,
+        val beforePt: Float?,
+        val beforeCustom: Boolean,
+        val afterPt: Float?,
+        val afterCustom: Boolean
+    ) : EditOp()
 }
 
 /** Structural state of a sheet captured before an insert/delete, for an exact undo. */
@@ -46,6 +56,7 @@ object XlsxEdits {
                 shiftLines(sheet, op.axis, op.at, op.count)
             }
             is EditOp.ColWidth -> setWidth(sheet, op.col, op.after)
+            is EditOp.RowHeight -> setRowHeight(sheet, op.row, op.afterPt, op.afterCustom)
         }
     }
 
@@ -55,12 +66,21 @@ object XlsxEdits {
             is EditOp.SetCells -> for (ch in op.changes.asReversed()) put(sheet, ch.r, ch.c, ch.before)
             is EditOp.Lines -> op.snapshot?.let { restore(sheet, it) }
             is EditOp.ColWidth -> setWidth(sheet, op.col, op.before)
+            is EditOp.RowHeight -> setRowHeight(sheet, op.row, op.beforePt, op.beforeCustom)
         }
     }
 
     private fun setWidth(sheet: XlsxSheet, col: Int, w: Float?) {
         val old = sheet.cols[col]
         sheet.cols[col] = ColumnInfo(w, old?.hidden ?: false, old?.style ?: -1)
+    }
+
+    private fun setRowHeight(sheet: XlsxSheet, row: Int, heightPt: Float?, customHeight: Boolean) {
+        val old = sheet.rows[row]
+        if (old == null && heightPt == null) return
+        val next = RowData(heightPt, old?.hidden ?: false, old?.style ?: -1, customHeight)
+        if (old != null) next.cells.putAll(old.cells)
+        sheet.rows[row] = next
     }
 
     private fun put(sheet: XlsxSheet, r: Int, c: Int, d: CellData?) {

@@ -3,6 +3,7 @@ package com.techflyers.compose.file.explorer.screen.viewer.spreadsheet
 import android.net.Uri
 import androidx.activity.compose.setContent
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
+import com.techflyers.compose.file.explorer.common.ui.ProvideAdaptiveLayout
 import com.techflyers.compose.file.explorer.common.ui.SafeSurface
 import com.techflyers.compose.file.explorer.screen.viewer.ViewerActivity
 import com.techflyers.compose.file.explorer.screen.viewer.ViewerInstance
@@ -28,12 +29,14 @@ class SpreadsheetViewerActivity : ViewerActivity() {
 
         setContent {
             FileExplorerTheme {
-                SafeSurface(false) {
-                    SpreadsheetViewerScreen(
-                        instance = instance,
-                        onBackPress = { finish() },
-                        viewModel = viewModel
-                    )
+                ProvideAdaptiveLayout {
+                    SafeSurface(false) {
+                        SpreadsheetViewerScreen(
+                            instance = instance,
+                            onBackPress = { finish() },
+                            viewModel = viewModel
+                        )
+                    }
                 }
             }
         }

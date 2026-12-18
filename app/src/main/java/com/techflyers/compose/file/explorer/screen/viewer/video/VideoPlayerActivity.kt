@@ -116,21 +116,23 @@ class VideoPlayerActivity : ViewerActivity() {
 
         setContent {
             FileExplorerTheme {
-                VideoPlayerScreen(
-                    videoUri = videoPlayerInstance.uri,
-                    videoPlayerInstance = videoPlayerInstance,
-                    onBackPressed = { finish() },
-                    onDelete = { uri ->
-                        val path = resolveFilePath(uri)
-                        val deleted = if (path != null) {
-                            File(path).delete()
-                        } else {
-                            runCatching { contentResolver.delete(uri, null, null) }.getOrDefault(0) > 0
+                com.techflyers.compose.file.explorer.common.ui.ProvideAdaptiveLayout {
+                    VideoPlayerScreen(
+                        videoUri = videoPlayerInstance.uri,
+                        videoPlayerInstance = videoPlayerInstance,
+                        onBackPressed = { finish() },
+                        onDelete = { uri ->
+                            val path = resolveFilePath(uri)
+                            val deleted = if (path != null) {
+                                File(path).delete()
+                            } else {
+                                runCatching { contentResolver.delete(uri, null, null) }.getOrDefault(0) > 0
+                            }
+                            if (deleted) onFileDeleted(path)
+                            deleted
                         }
-                        if (deleted) onFileDeleted(path)
-                        deleted
-                    }
-                )
+                    )
+                }
             }
         }
     }

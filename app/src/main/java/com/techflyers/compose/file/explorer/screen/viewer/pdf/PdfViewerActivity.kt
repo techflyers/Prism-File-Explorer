@@ -5,6 +5,7 @@ import androidx.activity.compose.setContent
 import androidx.pdf.ExperimentalPdfApi
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.R
+import com.techflyers.compose.file.explorer.common.ui.ProvideAdaptiveLayout
 import com.techflyers.compose.file.explorer.common.ui.SafeSurface
 import com.techflyers.compose.file.explorer.screen.viewer.ViewerActivity
 import com.techflyers.compose.file.explorer.screen.viewer.ViewerInstance
@@ -22,15 +23,17 @@ class PdfViewerActivity : ViewerActivity() {
         if (instance is PdfViewerInstance) {
             setContent {
                 FileExplorerTheme {
-                    SafeSurface(false) {
-                        EnhancedPdfViewerContent(
-                            documentUri = instance.uri,
-                            fileName = instance.metadata.name,
-                            infoProperties = instance.getInfo(),
-                            isOfficeConverted = false,
-                            originalSourceUri = instance.uri,
-                            onBackPress = { finish() }
-                        )
+                    ProvideAdaptiveLayout {
+                        SafeSurface(false) {
+                            EnhancedPdfViewerContent(
+                                documentUri = instance.uri,
+                                fileName = instance.metadata.name,
+                                infoProperties = instance.getInfo(),
+                                isOfficeConverted = false,
+                                originalSourceUri = instance.uri,
+                                onBackPress = { finish() }
+                            )
+                        }
                     }
                 }
             }

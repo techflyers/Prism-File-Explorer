@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.setContent
 import androidx.core.content.FileProvider
+import com.techflyers.compose.file.explorer.common.ui.ProvideAdaptiveLayout
 import com.techflyers.compose.file.explorer.common.ui.SafeSurface
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType
 import com.techflyers.compose.file.explorer.screen.viewer.ViewerActivity
@@ -119,8 +120,10 @@ class ImageViewerActivity : ViewerActivity() {
     override fun onReady(instance: ViewerInstance) {
         setContent {
             FileExplorerTheme {
-                SafeSurface(enableStatusBarsPadding = false) {
-                    ImageViewerScreen(instance as ImageViewerInstance)
+                ProvideAdaptiveLayout {
+                    SafeSurface(enableStatusBarsPadding = false) {
+                        ImageViewerScreen(instance as ImageViewerInstance)
+                    }
                 }
             }
         }
