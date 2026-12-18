@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -82,6 +83,8 @@ import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.DeveloperBoard
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
@@ -128,6 +131,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -279,9 +283,15 @@ fun VideoPlayerScreen(
     }
 
     // Gesture State HUD
-    var activeGestureType by remember { mutableStateOf<String?>(null) } // "brightness" or "volume"
+    var activeGestureType by remember { mutableStateOf<String?>(null) } // "brightness", "volume", or "seek"
     var gestureValue by remember { mutableFloatStateOf(0f) }
     var gestureHudCount by remember { mutableIntStateOf(0) }
+
+    // Horizontal seek gesture state
+    var seekStartPositionMs by remember { mutableLongStateOf(0L) }
+    var seekTargetPositionMs by remember { mutableLongStateOf(0L) }
+    var seekDeltaMs by remember { mutableLongStateOf(0L) }
+    var seekAccumulatedDragX by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(activeGestureType, gestureHudCount, isInteractingWithGestures) {
         if (activeGestureType != null && !isInteractingWithGestures) {
@@ -345,9 +355,54 @@ fun VideoPlayerScreen(
         activeGestureType = "volume"
         gestureValue = gestureAccumulatedVolume
 
-        if (targetVolume > 0 && playerState.isMuted) {
+        if (targetVolume > 0 && videoPlayerInstance.playerState.value.isMuted) {
             videoPlayerInstance.toggleMute()
         }
+    }
+
+    fun startHorizontalSeek() {
+        val liveState = videoPlayerInstance.playerState.value
+        val dur = liveState.duration
+        if (dur <= 0L) return
+        isInteractingWithGestures = true
+        val startPos = liveState.currentPosition.coerceIn(0L, dur)
+        seekStartPositionMs = startPos
+        seekTargetPositionMs = startPos
+        seekDeltaMs = 0L
+        seekAccumulatedDragX = 0f
+        activeGestureType = "seek"
+    }
+
+    fun updateHorizontalSeek(dragDeltaX: Float) {
+        val dur = videoPlayerInstance.playerState.value.duration
+        if (dur <= 0L || playerWidth <= 0) return
+        seekAccumulatedDragX += dragDeltaX
+        val fullWidthSeekMs = when {
+            dur <= 90_000L -> dur
+            dur <= 600_000L -> 90_000L
+            else -> 120_000L
+        }
+        val rawDeltaMs = ((seekAccumulatedDragX / playerWidth.toFloat()) * fullWidthSeekMs).toLong()
+        val nextTarget = (seekStartPositionMs + rawDeltaMs).coerceIn(0L, dur)
+        seekTargetPositionMs = nextTarget
+        seekDeltaMs = nextTarget - seekStartPositionMs
+        activeGestureType = "seek"
+    }
+
+    fun commitHorizontalSeek() {
+        if (activeGestureType == "seek" && videoPlayerInstance.playerState.value.duration > 0L) {
+            videoPlayerInstance.seekTo(seekTargetPositionMs)
+        }
+        isInteractingWithGestures = false
+        interactionCount++
+        gestureHudCount++
+    }
+
+    fun cancelHorizontalSeek() {
+        if (activeGestureType == "seek") {
+            activeGestureType = null
+        }
+        isInteractingWithGestures = false
     }
 
     LaunchedEffect(videoUri) {
@@ -540,6 +595,18 @@ fun VideoPlayerScreen(
                                     interactionCount++
                                     gestureHudCount++
                                 }
+                            },
+                            onHorizontalDragStart = {
+                                if (!isLocked) startHorizontalSeek()
+                            },
+                            onHorizontalDrag = { dragDeltaX ->
+                                if (!isLocked) updateHorizontalSeek(dragDeltaX)
+                            },
+                            onHorizontalDragEnd = {
+                                if (!isLocked) commitHorizontalSeek()
+                            },
+                            onHorizontalDragCancel = {
+                                if (!isLocked) cancelHorizontalSeek()
                             }
                         )
                 )
@@ -550,6 +617,7 @@ fun VideoPlayerScreen(
                 VideoControls(
                     state = playerState,
                     visible = playerState.showControls && !playerState.isLoading,
+                    isZoomed = { videoZoomScale > 1.01f },
                     onBackgroundTap = {
                         videoPlayerInstance.setControlsVisible(false)
                     },
@@ -562,6 +630,10 @@ fun VideoPlayerScreen(
                         applyVideoZoomTransform(zoomChange, panChange, centroid)
                         interactionCount++
                     },
+                    onBackgroundHorizontalDragStart = { startHorizontalSeek() },
+                    onBackgroundHorizontalDrag = { dragDeltaX -> updateHorizontalSeek(dragDeltaX) },
+                    onBackgroundHorizontalDragEnd = { commitHorizontalSeek() },
+                    onBackgroundHorizontalDragCancel = { cancelHorizontalSeek() },
                     onSpeedMenuExpandedChanged = { expanded ->
                         isSpeedMenuExpanded = expanded
                         interactionCount++
@@ -782,38 +854,98 @@ fun VideoPlayerScreen(
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.align(
-                    if (activeGestureType == "brightness") Alignment.CenterStart else Alignment.CenterEnd
+                    when (activeGestureType) {
+                        "brightness" -> Alignment.CenterStart
+                        "volume" -> Alignment.CenterEnd
+                        else -> Alignment.Center
+                    }
                 )
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier
-                        .padding(horizontal = 32.dp)
-                        .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 20.dp, vertical = 16.dp)
-                ) {
-                    Icon(
-                        imageVector = if (activeGestureType == "brightness") {
-                            Icons.Default.Brightness5
-                        } else {
-                            if (gestureValue == 0f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp
-                        },
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(32.dp)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = if (activeGestureType == "brightness" && gestureBrightnessIsAutomatic) {
-                            stringResource(R.string.auto_brightness)
-                        } else {
-                            "${(gestureValue * 100).toInt()}%"
-                        },
-                        color = Color.White,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+                if (activeGestureType == "seek") {
+                    val deltaPrefix = if (seekDeltaMs >= 0L) "+" else "-"
+                    val absDeltaFormatted = abs(seekDeltaMs).toFormattedTime()
+                    val seekProgress = if (playerState.duration > 0L) {
+                        (seekTargetPositionMs.toFloat() / playerState.duration.toFloat()).coerceIn(0f, 1f)
+                    } else 0f
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .padding(horizontal = 32.dp)
+                            .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 22.dp, vertical = 14.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (seekDeltaMs >= 0L) Icons.Rounded.FastForward else Icons.Rounded.FastRewind,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp)
+                            )
+                            Text(
+                                text = "$deltaPrefix$absDeltaFormatted",
+                                color = colorScheme.primary,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "${seekTargetPositionMs.toFormattedTime()} / ${playerState.duration.toFormattedTime()}",
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(140.dp)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.25f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(seekProgress)
+                                    .fillMaxHeight()
+                                    .background(colorScheme.primary, CircleShape)
+                            )
+                        }
+                    }
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .padding(horizontal = 32.dp)
+                            .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 20.dp, vertical = 16.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (activeGestureType == "brightness") {
+                                Icons.Default.Brightness5
+                            } else {
+                                if (gestureValue == 0f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp
+                            },
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = if (activeGestureType == "brightness" && gestureBrightnessIsAutomatic) {
+                                stringResource(R.string.auto_brightness)
+                            } else {
+                                "${(gestureValue * 100).toInt()}%"
+                            },
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
 
@@ -1162,7 +1294,11 @@ fun Modifier.videoPlayerGestureDetector(
     onDoubleTap: (positionX: Float) -> Unit,
     onDragStart: (positionX: Float) -> Unit,
     onVerticalDrag: (positionX: Float, dragAmount: Float) -> Unit,
-    onDragEnd: () -> Unit
+    onDragEnd: () -> Unit,
+    onHorizontalDragStart: () -> Unit = {},
+    onHorizontalDrag: (dragAmount: Float) -> Unit = {},
+    onHorizontalDragEnd: () -> Unit = {},
+    onHorizontalDragCancel: () -> Unit = {}
 ): Modifier {
     if (!enabled || playerWidth <= 0 || playerHeight <= 0) return this
 
@@ -1178,6 +1314,7 @@ fun Modifier.videoPlayerGestureDetector(
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val pointerId = down.id
                 var isDragging = false
+                var isHorizontalSeeking = false
                 var isPanningZoom = false
                 var wasMultiTouch = false
                 val touchSlop = viewConfiguration.touchSlop
@@ -1189,6 +1326,7 @@ fun Modifier.videoPlayerGestureDetector(
                     val pressedCount = event.changes.count { it.pressed }
                     if (pressedCount == 0) {
                         if (isDragging) onDragEnd()
+                        if (isHorizontalSeeking) onHorizontalDragEnd()
                         break
                     }
 
@@ -1196,6 +1334,10 @@ fun Modifier.videoPlayerGestureDetector(
                         if (isDragging) {
                             isDragging = false
                             onDragEnd()
+                        }
+                        if (isHorizontalSeeking) {
+                            isHorizontalSeeking = false
+                            onHorizontalDragCancel()
                         }
                         wasMultiTouch = true
                         val zoomChange = event.calculateZoom()
@@ -1219,24 +1361,37 @@ fun Modifier.videoPlayerGestureDetector(
                     val change = event.changes.firstOrNull { it.id == pointerId }
                     if (change == null || change.changedToUp()) {
                         if (isDragging) onDragEnd()
+                        if (isHorizontalSeeking) onHorizontalDragEnd()
                         break
                     }
 
-                    if (!isDragging && !isPanningZoom) {
+                    if (!isDragging && !isPanningZoom && !isHorizontalSeeking) {
                         val dragY = change.position.y - startY
                         val dragX = change.position.x - startX
                         if (abs(dragY) > touchSlop && abs(dragY) > abs(dragX)) {
                             isDragging = true
                             onDragStart(startX)
                             change.consume()
-                        } else if (isZoomed() && abs(dragX) > touchSlop && abs(dragX) >= abs(dragY)) {
-                            isPanningZoom = true
-                            onTransform(1f, change.positionChange(), change.position)
+                        } else if (abs(dragX) > touchSlop && abs(dragX) >= abs(dragY)) {
+                            if (isZoomed()) {
+                                isPanningZoom = true
+                                onTransform(1f, change.positionChange(), change.position)
+                            } else {
+                                isHorizontalSeeking = true
+                                onHorizontalDragStart()
+                                onHorizontalDrag(dragX)
+                            }
                             change.consume()
                         }
                     } else if (isDragging) {
                         val deltaY = change.positionChange().y
                         onVerticalDrag(startX, deltaY)
+                        change.consume()
+                    } else if (isHorizontalSeeking) {
+                        val deltaX = change.positionChange().x
+                        if (deltaX != 0f) {
+                            onHorizontalDrag(deltaX)
+                        }
                         change.consume()
                     } else if (isPanningZoom) {
                         val pan = change.positionChange()
@@ -1254,9 +1409,14 @@ fun Modifier.videoPlayerGestureDetector(
 fun VideoControls(
     state: VideoPlayerState,
     visible: Boolean,
+    isZoomed: () -> Boolean = { false },
     onBackgroundTap: () -> Unit,
     onBackgroundDoubleTap: (positionX: Float) -> Unit = {},
     onBackgroundTransform: (zoomChange: Float, panChange: Offset, centroid: Offset) -> Unit = { _, _, _ -> },
+    onBackgroundHorizontalDragStart: () -> Unit = {},
+    onBackgroundHorizontalDrag: (dragAmount: Float) -> Unit = {},
+    onBackgroundHorizontalDragEnd: () -> Unit = {},
+    onBackgroundHorizontalDragCancel: () -> Unit = {},
     onSpeedMenuExpandedChanged: (Boolean) -> Unit = {},
     onToggleMute: () -> Unit,
     onPlayPause: () -> Unit,
@@ -1296,12 +1456,27 @@ fun VideoControls(
                     }
                     .pointerInput(Unit) {
                         awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val pointerId = down.id
+                            var isHorizontalSeeking = false
+                            var wasMultiTouch = false
+                            val touchSlop = viewConfiguration.touchSlop
+                            val startX = down.position.x
+                            val startY = down.position.y
+
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val pressedCount = event.changes.count { it.pressed }
-                                if (pressedCount == 0) break
+                                if (pressedCount == 0) {
+                                    if (isHorizontalSeeking) onBackgroundHorizontalDragEnd()
+                                    break
+                                }
                                 if (pressedCount > 1 || event.changes.size > 1) {
+                                    if (isHorizontalSeeking) {
+                                        isHorizontalSeeking = false
+                                        onBackgroundHorizontalDragCancel()
+                                    }
+                                    wasMultiTouch = true
                                     val zoomChange = event.calculateZoom()
                                     val panChange = event.calculatePan()
                                     val centroid = event.calculateCentroid(useCurrent = false)
@@ -1313,6 +1488,31 @@ fun VideoControls(
                                             change.consume()
                                         }
                                     }
+                                    continue
+                                }
+                                if (wasMultiTouch) continue
+
+                                val change = event.changes.firstOrNull { it.id == pointerId }
+                                if (change == null || change.changedToUp()) {
+                                    if (isHorizontalSeeking) onBackgroundHorizontalDragEnd()
+                                    break
+                                }
+
+                                if (!isHorizontalSeeking) {
+                                    val dragX = change.position.x - startX
+                                    val dragY = change.position.y - startY
+                                    if (!isZoomed() && abs(dragX) > touchSlop && abs(dragX) > abs(dragY)) {
+                                        isHorizontalSeeking = true
+                                        onBackgroundHorizontalDragStart()
+                                        onBackgroundHorizontalDrag(dragX)
+                                        change.consume()
+                                    }
+                                } else {
+                                    val deltaX = change.positionChange().x
+                                    if (deltaX != 0f) {
+                                        onBackgroundHorizontalDrag(deltaX)
+                                    }
+                                    change.consume()
                                 }
                             }
                         }

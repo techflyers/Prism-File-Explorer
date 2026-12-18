@@ -1,5 +1,6 @@
 package com.techflyers.compose.file.explorer.screen.viewer.image.ui
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
 import android.graphics.Bitmap
@@ -22,6 +23,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -80,6 +84,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.rounded.Transform
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.BorderOuter
+import androidx.compose.material.icons.filled.Brightness5
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Crop
@@ -118,6 +123,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -128,7 +134,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -156,9 +167,11 @@ import com.techflyers.compose.file.explorer.screen.viewer.image.misc.ImageInfo
 import com.techflyers.compose.file.explorer.screen.viewer.image.misc.ImageInfo.Companion.extractImageInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import me.saket.telephoto.zoomable.DoubleClickToZoomListener
 import me.saket.telephoto.zoomable.OverzoomEffect
 import me.saket.telephoto.zoomable.ZoomSpec
@@ -276,9 +289,153 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
         }
     }
 
+    // Vertical brightness swipe gesture state
+    var viewerHeight by remember { mutableIntStateOf(0) }
+    var isCurrentPageZoomed by remember { mutableStateOf(false) }
+    var showBrightnessHud by remember { mutableStateOf(false) }
+    var isAdjustingBrightness by remember { mutableStateOf(false) }
+    var brightnessHudCount by remember { mutableIntStateOf(0) }
+    var brightnessHudValue by remember { mutableFloatStateOf(0.5f) }
+    var brightnessAccumulated by remember { mutableFloatStateOf(0.5f) }
+    var brightnessSystem by remember { mutableFloatStateOf(0.5f) }
+    var brightnessIsAutomatic by remember { mutableStateOf(false) }
+    var brightnessReachedAutoDuringGesture by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showBrightnessHud, brightnessHudCount, isAdjustingBrightness) {
+        if (showBrightnessHud && !isAdjustingBrightness) {
+            delay(1000)
+            showBrightnessHud = false
+        }
+    }
+
+    LaunchedEffect(pagerState.currentPage) {
+        isCurrentPageZoomed = false
+    }
+
+    fun adjustBrightness(delta: Float) {
+        val act = context as? Activity ?: return
+        val lp = act.window.attributes
+
+        if (brightnessIsAutomatic && brightnessReachedAutoDuringGesture && delta >= 0f) {
+            lp.screenBrightness = -1f
+            act.window.attributes = lp
+            showBrightnessHud = true
+            brightnessHudValue = brightnessSystem
+            return
+        }
+
+        val baseBrightness = if (brightnessIsAutomatic) brightnessSystem else brightnessAccumulated
+        val nextBrightness = (baseBrightness - delta).coerceIn(0f, 1f)
+        val useAutomaticBrightness = nextBrightness <= 0f
+        lp.screenBrightness = if (useAutomaticBrightness) -1f else nextBrightness
+        act.window.attributes = lp
+
+        brightnessIsAutomatic = useAutomaticBrightness
+        brightnessReachedAutoDuringGesture = useAutomaticBrightness
+        brightnessAccumulated = if (useAutomaticBrightness) 0f else nextBrightness
+
+        showBrightnessHud = true
+        brightnessHudValue = if (useAutomaticBrightness) brightnessSystem else nextBrightness
+    }
+
+    val canUseBrightnessGesture by rememberUpdatedState(
+        !showInfo && !showDeleteConfirmation && !showRenameDialog &&
+            !showConvertFormatDialog && !showMagickDownloadDialog
+    )
+    val currentPageZoomedState by rememberUpdatedState(isCurrentPageZoomed)
+    val pagerScrollingState by rememberUpdatedState(pagerState.isScrollInProgress)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                viewerHeight = coords.size.height
+            }
+            .pointerInput(viewerHeight) {
+                if (viewerHeight <= 0) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val pointerId = down.id
+                    val touchSlop = viewConfiguration.touchSlop
+                    val startX = down.position.x
+                    val startY = down.position.y
+                    var isBrightnessDragging = false
+                    var gestureRejected = false
+
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val pressedCount = event.changes.count { it.pressed }
+                        if (pressedCount == 0) {
+                            if (isBrightnessDragging) {
+                                isAdjustingBrightness = false
+                                brightnessHudCount++
+                            }
+                            break
+                        }
+                        if (pressedCount > 1 || event.changes.size > 1) {
+                            if (isBrightnessDragging) {
+                                isBrightnessDragging = false
+                                isAdjustingBrightness = false
+                                brightnessHudCount++
+                            }
+                            gestureRejected = true
+                            continue
+                        }
+                        if (gestureRejected) continue
+
+                        val change = event.changes.firstOrNull { it.id == pointerId }
+                        if (change == null || change.changedToUp()) {
+                            if (isBrightnessDragging) {
+                                isAdjustingBrightness = false
+                                brightnessHudCount++
+                            }
+                            break
+                        }
+
+                        if (!isBrightnessDragging) {
+                            if (!canUseBrightnessGesture || currentPageZoomedState || pagerScrollingState) {
+                                gestureRejected = true
+                                continue
+                            }
+                            val dragX = change.position.x - startX
+                            val dragY = change.position.y - startY
+                            if (abs(dragX) > touchSlop && abs(dragX) >= abs(dragY)) {
+                                gestureRejected = true
+                            } else if (abs(dragY) > touchSlop && abs(dragY) > abs(dragX) * 1.5f) {
+                                isBrightnessDragging = true
+                                isAdjustingBrightness = true
+                                val act = context as? Activity
+                                val lp = act?.window?.attributes
+                                val currentBrightness = if (lp == null || lp.screenBrightness < 0f) {
+                                    try {
+                                        android.provider.Settings.System.getInt(
+                                            context.contentResolver,
+                                            android.provider.Settings.System.SCREEN_BRIGHTNESS
+                                        ) / 255f
+                                    } catch (_: Exception) {
+                                        0.5f
+                                    }
+                                } else {
+                                    lp.screenBrightness
+                                }
+                                val normalizedBrightness = currentBrightness.coerceIn(0f, 1f)
+                                brightnessSystem = normalizedBrightness
+                                brightnessAccumulated = normalizedBrightness
+                                brightnessIsAutomatic = lp == null || lp.screenBrightness < 0f
+                                brightnessReachedAutoDuringGesture = false
+                                adjustBrightness(dragY / viewerHeight.toFloat())
+                                change.consume()
+                            }
+                        } else {
+                            val deltaY = change.positionChange().y
+                            if (deltaY != 0f) {
+                                adjustBrightness(deltaY / viewerHeight.toFloat())
+                            }
+                            change.consume()
+                        }
+                    }
+                }
+            }
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
@@ -319,6 +476,13 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                         zoomableState.resetZoom()
                     } catch (_: Throwable) {
                     }
+                }
+            }
+
+            LaunchedEffect(pagerState.currentPage, zoomableState.contentTransformation) {
+                if (pagerState.currentPage == page) {
+                    val transform = zoomableState.contentTransformation
+                    isCurrentPageZoomed = transform.isSpecified && transform.scaleMetadata.userZoom > 1.02f
                 }
             }
 
@@ -689,6 +853,41 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                 }
         }
     }
+
+        // Brightness Gesture HUD Overlay
+        AnimatedVisibility(
+            visible = showBrightnessHud,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.CenterStart)
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .padding(horizontal = 32.dp)
+                    .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Brightness5,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(32.dp)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = if (brightnessIsAutomatic) {
+                        stringResource(R.string.auto_brightness)
+                    } else {
+                        "${(brightnessHudValue * 100).toInt()}%"
+                    },
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
 
         AnimatedVisibility(
             visible = showControls,

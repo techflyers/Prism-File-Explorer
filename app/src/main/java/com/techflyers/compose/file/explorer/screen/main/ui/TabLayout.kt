@@ -81,6 +81,7 @@ import com.techflyers.compose.file.explorer.screen.main.tab.Tab
 import com.techflyers.compose.file.explorer.screen.main.tab.apps.AppsTab
 import com.techflyers.compose.file.explorer.screen.main.tab.files.FilesTab
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
+import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.VirtualFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.home.HomeTab
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -522,8 +523,9 @@ fun OptionsMenu(
             }
 
             is FilesTab -> {
-                if (tab.activeFolder is LocalFileHolder) {
-                    val uniquePath = (tab.activeFolder as LocalFileHolder).uniquePath
+                val activeFolder = tab.activeFolder
+                if (activeFolder is LocalFileHolder) {
+                    val uniquePath = activeFolder.uniquePath
                     val filesTabsPaths = startupTabs
                         .filter { it.type == StartupTabType.FILES }
                         .map { it.extra }
@@ -533,6 +535,13 @@ fun OptionsMenu(
                         extra = uniquePath,
                         canAdd = true, // Files tabs can always be added
                         canRemove = filesTabsPaths.contains(uniquePath)
+                    )
+                } else if (activeFolder is VirtualFileHolder && activeFolder.type == VirtualFileHolder.RECENT) {
+                    val recentTabs = startupTabs.filter { it.type == StartupTabType.RECENT }
+                    addStartupTabMenuItems(
+                        tabType = StartupTabType.RECENT,
+                        canAdd = recentTabs.isEmpty(),
+                        canRemove = recentTabs.isNotEmpty()
                     )
                 }
             }

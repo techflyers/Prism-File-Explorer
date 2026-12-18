@@ -734,6 +734,11 @@ class MainActivityManager {
             PlusButtonOverride.HOME -> HomeTab()
             PlusButtonOverride.APPS -> AppsTab()
             PlusButtonOverride.FILES -> FilesTab(LocalFileHolder(File("/storage/emulated/0")))
+            PlusButtonOverride.RECENT -> FilesTab(
+                com.techflyers.compose.file.explorer.screen.main.tab.files.holder.VirtualFileHolder(
+                    com.techflyers.compose.file.explorer.screen.main.tab.files.holder.VirtualFileHolder.RECENT
+                )
+            )
             PlusButtonOverride.CUSTOM_FOLDER -> {
                 val path = if (!startupTabsObj.plusButtonCustomPath.isNullOrEmpty()) {
                     startupTabsObj.plusButtonCustomPath
@@ -744,11 +749,7 @@ class MainActivityManager {
             }
             PlusButtonOverride.DEFAULT -> {
                 val firstTab = startupTabsObj.tabs.firstOrNull()
-                when (firstTab?.type) {
-                    StartupTabType.FILES -> FilesTab(LocalFileHolder(File(firstTab.extra.ifEmpty { "/storage/emulated/0" })))
-                    StartupTabType.APPS -> AppsTab()
-                    else -> HomeTab()
-                }
+                instantiateStartupTab(firstTab)
             }
         }
 
@@ -1074,6 +1075,11 @@ class MainActivityManager {
                 }
             }
             StartupTabType.APPS -> AppsTab()
+            StartupTabType.RECENT -> FilesTab(
+                com.techflyers.compose.file.explorer.screen.main.tab.files.holder.VirtualFileHolder(
+                    com.techflyers.compose.file.explorer.screen.main.tab.files.holder.VirtualFileHolder.RECENT
+                )
+            )
             else -> HomeTab()
         }
         restored.isPinned = tab.isPinned

@@ -2,7 +2,9 @@
 
 package com.techflyers.compose.file.explorer.screen.viewer.audio.ui
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.media.AudioManager
 import android.net.Uri
 import com.techflyers.compose.file.explorer.common.copyToClipboard
 import com.techflyers.compose.file.explorer.common.showMsg
@@ -21,6 +23,8 @@ import android.content.res.Configuration
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -52,6 +56,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Equalizer
@@ -75,6 +80,8 @@ import androidx.compose.material.icons.filled.TimerOff
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DataObject
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Share
@@ -110,6 +117,7 @@ import com.techflyers.compose.file.explorer.screen.viewer.audio.EqualizerBand
 import kotlin.math.roundToInt
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -122,7 +130,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import kotlinx.coroutines.delay
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import android.content.Intent
@@ -179,6 +192,31 @@ fun MusicPlayerScreen(
     var showTrackInfoDialog by remember { mutableStateOf(false) }
     var showDeleteConfirmationDialog by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    // Gesture state (horizontal seek & vertical volume)
+    var playerWidth by remember { mutableIntStateOf(0) }
+    var playerHeight by remember { mutableIntStateOf(0) }
+    var activeGestureType by remember { mutableStateOf<String?>(null) } // "seek" or "volume"
+    var isInteractingWithGestures by remember { mutableStateOf(false) }
+    var gestureHudCount by remember { mutableIntStateOf(0) }
+    var gestureVolumeValue by remember { mutableFloatStateOf(0f) }
+    var gestureAccumulatedVolume by remember { mutableFloatStateOf(0f) }
+    var seekStartPositionMs by remember { mutableLongStateOf(0L) }
+    var seekTargetPositionMs by remember { mutableLongStateOf(0L) }
+    var seekDeltaMs by remember { mutableLongStateOf(0L) }
+    var seekAccumulatedDragX by remember { mutableFloatStateOf(0f) }
+    val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+
+    LaunchedEffect(activeGestureType, gestureHudCount, isInteractingWithGestures) {
+        if (activeGestureType != null && !isInteractingWithGestures) {
+            delay(1000)
+            activeGestureType = null
+        }
+    }
+
+    val gesturesEnabled = !isVolumeVisible && !isEqualizerVisible && !isSleepTimerVisible &&
+        !showPlaylist && !showMetadataSheet && !showTrackInfoDialog && !showDeleteConfirmationDialog &&
+        playerState.playbackErrorTitle == null && !playerState.showLibVlcDownloadDialog
 
     val currentTrackUri = audioPlayerInstance.playlist.getOrNull(playerState.currentTrackIndex)
         ?: audioPlayerInstance.uri
@@ -327,6 +365,10 @@ fun MusicPlayerScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    playerWidth = coords.size.width
+                    playerHeight = coords.size.height
+                }
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
@@ -336,6 +378,131 @@ fun MusicPlayerScreen(
                         )
                     )
                 )
+                .pointerInput(gesturesEnabled, playerWidth, playerHeight) {
+                    if (!gesturesEnabled || playerWidth <= 0 || playerHeight <= 0) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = true)
+                        val pointerId = down.id
+                        val touchSlop = viewConfiguration.touchSlop
+                        val startX = down.position.x
+                        val startY = down.position.y
+                        var mode: String? = null // "seek" or "volume"
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount == 0) {
+                                if (mode == "seek" && audioPlayerInstance.playerState.value.duration > 0L) {
+                                    audioPlayerInstance.seekTo(seekTargetPositionMs)
+                                }
+                                if (mode != null) {
+                                    isInteractingWithGestures = false
+                                    gestureHudCount++
+                                }
+                                break
+                            }
+                            if (pressedCount > 1) {
+                                if (mode == "seek") {
+                                    activeGestureType = null
+                                }
+                                if (mode != null) {
+                                    isInteractingWithGestures = false
+                                    gestureHudCount++
+                                }
+                                break
+                            }
+                            val change = event.changes.firstOrNull { it.id == pointerId }
+                            if (change == null || change.changedToUp()) {
+                                if (mode == "seek" && audioPlayerInstance.playerState.value.duration > 0L) {
+                                    audioPlayerInstance.seekTo(seekTargetPositionMs)
+                                }
+                                if (mode != null) {
+                                    isInteractingWithGestures = false
+                                    gestureHudCount++
+                                }
+                                break
+                            }
+                            if (change.isConsumed && mode == null) {
+                                break
+                            }
+
+                            if (mode == null) {
+                                val dragX = change.position.x - startX
+                                val dragY = change.position.y - startY
+                                if (abs(dragX) > touchSlop && abs(dragX) > abs(dragY) * 1.2f) {
+                                    val liveState = audioPlayerInstance.playerState.value
+                                    val dur = liveState.duration
+                                    if (dur > 0L) {
+                                        mode = "seek"
+                                        isInteractingWithGestures = true
+                                        val startPos = liveState.currentPosition.coerceIn(0L, dur)
+                                        seekStartPositionMs = startPos
+                                        seekAccumulatedDragX = dragX
+                                        val fullWidthSeekMs = when {
+                                            dur <= 90_000L -> dur
+                                            dur <= 600_000L -> 90_000L
+                                            else -> 120_000L
+                                        }
+                                        val rawDelta = ((seekAccumulatedDragX / playerWidth.toFloat()) * fullWidthSeekMs).toLong()
+                                        val target = (startPos + rawDelta).coerceIn(0L, dur)
+                                        seekTargetPositionMs = target
+                                        seekDeltaMs = target - startPos
+                                        activeGestureType = "seek"
+                                        change.consume()
+                                    }
+                                } else if (abs(dragY) > touchSlop && abs(dragY) > abs(dragX) * 1.2f) {
+                                    mode = "volume"
+                                    isInteractingWithGestures = true
+                                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                    val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                    gestureAccumulatedVolume = (curVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
+                                    val deltaFraction = dragY / playerHeight.toFloat()
+                                    gestureAccumulatedVolume = (gestureAccumulatedVolume - deltaFraction).coerceIn(0f, 1f)
+                                    val targetVol = (gestureAccumulatedVolume * maxVol).roundToInt().coerceIn(0, maxVol)
+                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                    if (targetVol > 0 && audioPlayerInstance.playerState.value.volume == 0f) {
+                                        audioPlayerInstance.setVolume(1f)
+                                    }
+                                    gestureVolumeValue = gestureAccumulatedVolume
+                                    activeGestureType = "volume"
+                                    change.consume()
+                                }
+                            } else if (mode == "seek") {
+                                val deltaX = change.positionChange().x
+                                val dur = audioPlayerInstance.playerState.value.duration
+                                if (deltaX != 0f && dur > 0L) {
+                                    seekAccumulatedDragX += deltaX
+                                    val fullWidthSeekMs = when {
+                                        dur <= 90_000L -> dur
+                                        dur <= 600_000L -> 90_000L
+                                        else -> 120_000L
+                                    }
+                                    val rawDelta = ((seekAccumulatedDragX / playerWidth.toFloat()) * fullWidthSeekMs).toLong()
+                                    val target = (seekStartPositionMs + rawDelta).coerceIn(0L, dur)
+                                    seekTargetPositionMs = target
+                                    seekDeltaMs = target - seekStartPositionMs
+                                    activeGestureType = "seek"
+                                }
+                                change.consume()
+                            } else if (mode == "volume") {
+                                val deltaY = change.positionChange().y
+                                if (deltaY != 0f) {
+                                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                    val deltaFraction = deltaY / playerHeight.toFloat()
+                                    gestureAccumulatedVolume = (gestureAccumulatedVolume - deltaFraction).coerceIn(0f, 1f)
+                                    val targetVol = (gestureAccumulatedVolume * maxVol).roundToInt().coerceIn(0, maxVol)
+                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                    if (targetVol > 0 && audioPlayerInstance.playerState.value.volume == 0f) {
+                                        audioPlayerInstance.setVolume(1f)
+                                    }
+                                    gestureVolumeValue = gestureAccumulatedVolume
+                                    activeGestureType = "volume"
+                                }
+                                change.consume()
+                            }
+                        }
+                    }
+                }
         ) {
             Column(
                 modifier = Modifier
@@ -537,6 +704,99 @@ fun MusicPlayerScreen(
                         onRepeatToggle = { audioPlayerInstance.toggleRepeatMode() },
                         colorScheme = customColorScheme
                     )
+                }
+            }
+
+            // Gesture HUD Overlay (Horizontal Seek & Vertical Volume)
+            AnimatedVisibility(
+                visible = activeGestureType != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(
+                    if (activeGestureType == "volume") Alignment.CenterEnd else Alignment.Center
+                )
+            ) {
+                if (activeGestureType == "seek") {
+                    val deltaPrefix = if (seekDeltaMs >= 0L) "+" else "-"
+                    val absDeltaFormatted = abs(seekDeltaMs).toFormattedTime()
+                    val seekProgress = if (playerState.duration > 0L) {
+                        (seekTargetPositionMs.toFloat() / playerState.duration.toFloat()).coerceIn(0f, 1f)
+                    } else 0f
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .padding(horizontal = 32.dp)
+                            .background(Color.Black.copy(alpha = 0.78f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 22.dp, vertical = 14.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (seekDeltaMs >= 0L) Icons.Rounded.FastForward else Icons.Rounded.FastRewind,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp)
+                            )
+                            Text(
+                                text = "$deltaPrefix$absDeltaFormatted",
+                                color = customColorScheme.primary,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "${seekTargetPositionMs.toFormattedTime()} / ${playerState.duration.toFormattedTime()}",
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(140.dp)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.25f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(seekProgress)
+                                    .fillMaxHeight()
+                                    .background(customColorScheme.primary, CircleShape)
+                            )
+                        }
+                    }
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .padding(horizontal = 32.dp)
+                            .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 20.dp, vertical = 16.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (gestureVolumeValue <= 0.001f) {
+                                Icons.AutoMirrored.Filled.VolumeOff
+                            } else {
+                                Icons.AutoMirrored.Filled.VolumeUp
+                            },
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "${(gestureVolumeValue * 100).roundToInt()}%",
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
 

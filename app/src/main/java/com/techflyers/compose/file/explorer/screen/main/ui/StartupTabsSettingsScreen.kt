@@ -21,8 +21,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -219,6 +221,7 @@ fun StartupTabsSettingsScreen(
                                                     PlusButtonOverride.HOME -> "Home"
                                                     PlusButtonOverride.APPS -> "Apps"
                                                     PlusButtonOverride.FILES -> "Files"
+                                                    PlusButtonOverride.RECENT -> "Recent"
                                                     PlusButtonOverride.CUSTOM_FOLDER -> "Custom Folder"
                                                 },
                                                 style = MaterialTheme.typography.labelSmall
@@ -348,6 +351,87 @@ fun StartupTabsSettingsScreen(
                             plusButtonCustomPath = selectedPath
                         }
                     )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Quick Add Startup Tab Bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val hasHome = tabs.any { it.type == StartupTabType.HOME }
+                        val hasRecent = tabs.any { it.type == StartupTabType.RECENT }
+                        val hasApps = tabs.any { it.type == StartupTabType.APPS }
+
+                        AssistChip(
+                            onClick = {
+                                if (!hasRecent) {
+                                    tabs.add(StartupTab(StartupTabType.RECENT))
+                                }
+                            },
+                            enabled = !hasRecent,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text(text = stringResource(R.string.recent_files)) }
+                        )
+
+                        AssistChip(
+                            onClick = {
+                                if (!hasHome) {
+                                    tabs.add(StartupTab(StartupTabType.HOME))
+                                }
+                            },
+                            enabled = !hasHome,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text(text = stringResource(R.string.home)) }
+                        )
+
+                        AssistChip(
+                            onClick = {
+                                if (!hasApps) {
+                                    tabs.add(StartupTab(StartupTabType.APPS))
+                                }
+                            },
+                            enabled = !hasApps,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text(text = stringResource(R.string.apps)) }
+                        )
+
+                        AssistChip(
+                            onClick = {
+                                tabs.add(StartupTab(StartupTabType.FILES, "/storage/emulated/0"))
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text(text = stringResource(R.string.files)) }
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(12.dp))
 
@@ -486,6 +570,7 @@ fun StartupTabType.getIcon(): ImageVector {
         StartupTabType.HOME -> Icons.Rounded.Home
         StartupTabType.APPS -> Icons.Rounded.Apps
         StartupTabType.FILES -> Icons.Rounded.Folder
+        StartupTabType.RECENT -> Icons.Rounded.History
     }
 }
 
@@ -494,6 +579,7 @@ fun StartupTabType.getTitle(): String {
         StartupTabType.HOME -> globalClass.getString(R.string.home)
         StartupTabType.APPS -> globalClass.getString(R.string.apps)
         StartupTabType.FILES -> globalClass.getString(R.string.files)
+        StartupTabType.RECENT -> globalClass.getString(R.string.recent_files)
     }
 }
 
@@ -502,5 +588,6 @@ fun StartupTabType.getDescription(): String {
         StartupTabType.HOME -> globalClass.getString(R.string.quick_access_to_common_folders_and_shortcuts)
         StartupTabType.APPS -> globalClass.getString(R.string.browse_and_manage_installed_applications)
         StartupTabType.FILES -> globalClass.getString(R.string.navigate_and_manage_your_files_and_folders)
+        StartupTabType.RECENT -> "Quick access to your recently modified files"
     }
 }

@@ -14,6 +14,7 @@ enum class PlusButtonOverride {
     HOME,
     APPS,
     FILES,
+    RECENT,
     CUSTOM_FOLDER
 }
 
@@ -42,7 +43,8 @@ data class StartupTab(
 enum class StartupTabType {
     HOME,
     APPS,
-    FILES
+    FILES,
+    RECENT
 }
 
 // Same plain-string form Gson used for UUID.
