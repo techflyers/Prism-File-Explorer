@@ -77,7 +77,8 @@ class OnDemandEngineStore(
 
     fun commitInstall(
         stagingDir: File,
-        manifest: InstalledEngineManifest
+        manifest: InstalledEngineManifest,
+        makeExecutable: Boolean = false
     ): File {
         require(areFilesComplete(stagingDir, manifest.libraries)) {
             "Staged libraries incomplete for ${manifest.engineId}"
@@ -91,7 +92,7 @@ class OnDemandEngineStore(
         backupTarget.deleteRecursively()
         pendingTarget.parentFile?.mkdirs()
 
-        // Ensure .so files are non-writable / executable cleanly and staged into pendingTarget
+        // Ensure downloaded binaries are non-writable (Android 14+ W^X), and executable when requested.
         pendingTarget.mkdirs()
         manifest.libraries.forEach { fileName ->
             val src = File(stagingDir, fileName)
@@ -101,6 +102,9 @@ class OnDemandEngineStore(
                 src.delete()
             }
             dst.setReadable(true, true)
+            if (makeExecutable) {
+                dst.setExecutable(true, true)
+            }
             dst.setWritable(false, false)
         }
 

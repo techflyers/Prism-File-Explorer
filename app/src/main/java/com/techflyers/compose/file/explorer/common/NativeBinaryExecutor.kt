@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 /**
  * Result of executing a native binary.
@@ -16,8 +17,8 @@ data class NativeBinaryResult(
 }
 
 /**
- * Executes bundled native binaries (lib7za.so, libtectonic.so) from
- * the app's nativeLibraryDir. Ported from NFile's MainActivity.kt runNativeBinary.
+ * Executes bundled native binaries (e.g., `lib7za.so`) from `nativeLibraryDir`,
+ * or on-demand downloaded binaries (e.g., `libtectonic.so`) via an optional launcher prefix.
  */
 object NativeBinaryExecutor {
 
@@ -25,9 +26,12 @@ object NativeBinaryExecutor {
      * Run a native binary with the given arguments.
      *
      * @param context Application context
-     * @param binaryName The binary filename (e.g., "lib7za.so", "libtectonic.so")
+     * @param binaryName The binary filename in `nativeLibraryDir` (e.g., "lib7za.so")
      * @param arguments Command-line arguments to pass
      * @param workingDir Optional working directory for the process
+     * @param binaryFile Optional explicit binary path (e.g., an on-demand binary in `noBackupFilesDir`)
+     * @param commandPrefix Optional launcher prefix prepended before [binaryFile] (e.g., PRoot invocation)
+     * @param extraEnv Optional additional environment variables
      * @return [NativeBinaryResult] with exit code and combined stdout+stderr output
      */
     suspend fun run(
@@ -37,24 +41,31 @@ object NativeBinaryExecutor {
         workingDir: String? = null,
         isAborted: (() -> Boolean)? = null,
         onProgressUpdate: ((progressPercent: Float, statusText: String) -> Unit)? = null,
-        onOutputLine: ((line: String) -> Unit)? = null
+        onOutputLine: ((line: String) -> Unit)? = null,
+        binaryFile: File? = null,
+        commandPrefix: List<String> = emptyList(),
+        extraEnv: Map<String, String> = emptyMap()
     ): NativeBinaryResult = withContext(Dispatchers.IO) {
         val nativeLibDir = context.applicationInfo.nativeLibraryDir
-        val binaryFile = File(nativeLibDir, binaryName)
+        val resolvedBinary = binaryFile ?: File(nativeLibDir, binaryName)
 
-        if (!binaryFile.exists()) {
+        if (!resolvedBinary.exists()) {
             return@withContext NativeBinaryResult(
                 exitCode = -1,
-                output = "Binary not found: ${binaryFile.absolutePath}"
+                output = "Binary not found: ${resolvedBinary.absolutePath}"
             )
         }
 
-        // Ensure binary is executable
-        if (!binaryFile.canExecute()) {
-            binaryFile.setExecutable(true, false)
+        // Ensure binary is executable (owner-only for explicit on-demand paths outside nativeLibraryDir)
+        if (!resolvedBinary.canExecute()) {
+            runCatching {
+                resolvedBinary.setExecutable(true, binaryFile != null)
+            }
         }
 
-        val cmd = mutableListOf(binaryFile.absolutePath)
+        val cmd = ArrayList<String>(commandPrefix.size + 1 + arguments.size)
+        cmd.addAll(commandPrefix)
+        cmd.add(resolvedBinary.absolutePath)
         cmd.addAll(arguments)
 
         val pb = ProcessBuilder(cmd)
@@ -73,6 +84,7 @@ object NativeBinaryExecutor {
         env["PATH"] = "/system/bin:/system/xbin"
         // Tectonic uses XDG_CACHE_HOME to locate its cached bundles
         env["XDG_CACHE_HOME"] = context.filesDir.absolutePath
+        extraEnv.forEach { (k, v) -> env[k] = v }
 
         val tag = "NativeBinaryExecutor"
         android.util.Log.d(tag, "Executing: ${cmd.joinToString(" ")}")
@@ -109,7 +121,9 @@ object NativeBinaryExecutor {
                 if (isAborted?.invoke() == true) {
                     try {
                         process.destroy()
-                        process.destroyForcibly()
+                        if (!process.waitFor(250L, TimeUnit.MILLISECONDS)) {
+                            process.destroyForcibly()
+                        }
                     } catch (_: Exception) {}
                     return@withContext NativeBinaryResult(
                         exitCode = -1,

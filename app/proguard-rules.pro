@@ -86,9 +86,10 @@
 -keep class com.artifex.mupdf.fitz.** { *; }
 
 
-# Dynamic on-demand native engines (LibVLC, Google Filament, ImageMagick MagickWand)
+# Dynamic on-demand native engines (LibVLC, Google Filament, ImageMagick MagickWand, Tectonic)
 -keep class com.techflyers.compose.file.explorer.engine.** { *; }
 -keep class com.techflyers.compose.file.explorer.screen.viewer.image.magick.** { *; }
+-keep class com.techflyers.compose.file.explorer.screen.viewer.latex.engine.** { *; }
 -keep class org.videolan.libvlc.** { *; }
 -dontwarn org.videolan.libvlc.**
 -keep class com.google.android.filament.** { *; }

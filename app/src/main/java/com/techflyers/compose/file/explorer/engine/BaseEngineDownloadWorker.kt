@@ -14,11 +14,12 @@ import androidx.work.WorkerParameters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
- * Shared WorkManager worker that downloads per-ABI `.so` binaries from Maven Central AARs,
- * verifies SHA-256 checksums, commits them atomically via [OnDemandEngineStore], and updates
- * a DataSync foreground progress notification.
+ * Shared WorkManager worker that downloads per-ABI native binaries, verifies SHA-256 checksums,
+ * commits them atomically via [OnDemandEngineStore], and updates a DataSync foreground
+ * progress notification.
  */
 abstract class BaseEngineDownloadWorker(
     appContext: Context,
@@ -30,8 +31,35 @@ abstract class BaseEngineDownloadWorker(
     protected abstract val engineVersion: String
     protected abstract val engineStoreDirName: String
     protected abstract val notificationId: Int
+    protected open val makeFilesExecutable: Boolean = false
 
     protected abstract fun targetsForAbi(abi: String): List<AarAbiRangeExtractor.ArchiveTarget>
+
+    /**
+     * Downloads and verifies the engine's native files for [abi] into [stagingDir].
+     * Defaults to HTTP Range extraction from ZIP/AAR archives via [AarAbiRangeExtractor].
+     */
+    protected open suspend fun downloadToStaging(
+        abi: String,
+        stagingDir: File,
+        onProgress: (downloadedBytes: Long, totalBytes: Long, statusLabel: String) -> Unit
+    ): InstalledEngineManifest? {
+        val targets = targetsForAbi(abi)
+        if (targets.isEmpty()) return null
+        AarAbiRangeExtractor.extractAll(
+            targets = targets,
+            stagingDir = stagingDir,
+            isCancelled = { isStopped },
+            onProgress = onProgress
+        )
+        return InstalledEngineManifest(
+            engineId = engineId,
+            version = engineVersion,
+            abi = abi,
+            totalBytes = targets.sumOf { it.uncompressedSizeBytes },
+            libraries = targets.map { it.outputFileName }
+        )
+    }
 
     override suspend fun getForegroundInfo(): ForegroundInfo {
         return createForegroundInfo(0, "Preparing $engineTitle…")
@@ -45,13 +73,6 @@ abstract class BaseEngineDownloadWorker(
             )
         }
 
-        val targets = targetsForAbi(abi)
-        if (targets.isEmpty()) {
-            return@withContext Result.failure(
-                workData(KEY_ERROR, "No native binary manifest for ABI $abi")
-            )
-        }
-
         runCatching { setForeground(createForegroundInfo(0, "Starting $engineTitle download…")) }
 
         val store = OnDemandEngineStore(applicationContext, engineStoreDirName)
@@ -59,26 +80,23 @@ abstract class BaseEngineDownloadWorker(
         var lastUiUpdateMs = 0L
 
         return@withContext try {
-            AarAbiRangeExtractor.extractAll(
-                targets = targets,
-                stagingDir = stagingDir,
-                isCancelled = { isStopped },
-                onProgress = { downloaded, total, status ->
-                    val now = System.currentTimeMillis()
-                    if (now - lastUiUpdateMs >= 250L || downloaded >= total) {
-                        lastUiUpdateMs = now
-                        val pct = ((downloaded * 100L) / total.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
-                        setProgressAsync(
-                            Data.Builder()
-                                .putLong(KEY_DOWNLOADED, downloaded)
-                                .putLong(KEY_TOTAL, total)
-                                .putString(KEY_STAGE, STAGE_DOWNLOADING)
-                                .putString(KEY_STATUS, status)
-                                .build()
-                        )
-                        setForegroundAsync(createForegroundInfo(pct, status))
-                    }
+            val manifest = downloadToStaging(abi, stagingDir) { downloaded, total, status ->
+                val now = System.currentTimeMillis()
+                if (now - lastUiUpdateMs >= 250L || downloaded >= total) {
+                    lastUiUpdateMs = now
+                    val pct = ((downloaded * 100L) / total.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
+                    setProgressAsync(
+                        Data.Builder()
+                            .putLong(KEY_DOWNLOADED, downloaded)
+                            .putLong(KEY_TOTAL, total)
+                            .putString(KEY_STAGE, STAGE_DOWNLOADING)
+                            .putString(KEY_STATUS, status)
+                            .build()
+                    )
+                    setForegroundAsync(createForegroundInfo(pct, status))
                 }
+            } ?: return@withContext Result.failure(
+                workData(KEY_ERROR, "No native binary manifest for ABI $abi")
             )
 
             setProgress(
@@ -89,16 +107,7 @@ abstract class BaseEngineDownloadWorker(
             )
             runCatching { setForeground(createForegroundInfo(100, "Finalizing $engineTitle…")) }
 
-            val libNames = targets.map { it.outputFileName }
-            val installedBytes = targets.sumOf { it.uncompressedSizeBytes }
-            val manifest = InstalledEngineManifest(
-                engineId = engineId,
-                version = engineVersion,
-                abi = abi,
-                totalBytes = installedBytes,
-                libraries = libNames
-            )
-            store.commitInstall(stagingDir, manifest)
+            store.commitInstall(stagingDir, manifest, makeExecutable = makeFilesExecutable)
             runCatching { onInstallCommitted(applicationContext) }
             Result.success()
         } catch (ce: CancellationException) {
@@ -140,7 +149,7 @@ abstract class BaseEngineDownloadWorker(
                 "On-Demand Engines",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Downloads optional native libraries such as LibVLC and Filament 3D"
+                description = "Downloads optional native engines such as LibVLC, Filament 3D, ImageMagick, and Tectonic"
             }
             manager.createNotificationChannel(channel)
         }

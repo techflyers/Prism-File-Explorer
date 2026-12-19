@@ -15,6 +15,7 @@ import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FindReplace
 import androidx.compose.material.icons.rounded.FlipToBack
+import androidx.compose.material.icons.rounded.Functions
 import androidx.compose.material.icons.rounded.Gesture
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LowPriority
@@ -44,6 +45,8 @@ import com.techflyers.compose.file.explorer.engine.OnDemandEngineController
 import com.techflyers.compose.file.explorer.engine.OnDemandEngineState
 import com.techflyers.compose.file.explorer.screen.viewer.image.magick.MagickDownloadDialog
 import com.techflyers.compose.file.explorer.screen.viewer.image.magick.MagickEngine
+import com.techflyers.compose.file.explorer.screen.viewer.latex.engine.TectonicDownloadDialog
+import com.techflyers.compose.file.explorer.screen.viewer.latex.engine.TectonicEngine
 import com.techflyers.compose.file.explorer.screen.viewer.media.vlc.LibVlcDownloadDialog
 import com.techflyers.compose.file.explorer.screen.viewer.media.vlc.VlcEngine
 import com.techflyers.compose.file.explorer.screen.viewer.model3d.engine.FilamentDownloadDialog
@@ -564,6 +567,22 @@ fun BehaviorContainer() {
             icon = Icons.Rounded.ViewInAr,
             installDialogContent = { onClose ->
                 FilamentDownloadDialog(onInstalledReady = onClose, onDismiss = onClose)
+            }
+        )
+
+        PreferenceDivider()
+
+        OnDemandEnginePreferenceItem(
+            controller = TectonicEngine,
+            label = "Tectonic LaTeX Engine (On-Demand)",
+            notInstalledDescription = { estMb ->
+                "Offline LaTeX to PDF compiler (~${String.format("%.1f MB", estMb)}) • Tap to download"
+            },
+            removeDialogTitle = "Remove Tectonic LaTeX Engine?",
+            removeDialogMessage = "Removes the downloaded Tectonic binary from app storage. Previously cached LaTeX packages remain available if you re-download Tectonic later.",
+            icon = Icons.Rounded.Functions,
+            installDialogContent = { onClose ->
+                TectonicDownloadDialog(onInstalledReady = onClose, onDismiss = onClose)
             }
         )
 

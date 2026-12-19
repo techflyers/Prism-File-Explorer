@@ -132,7 +132,7 @@ Tap a section to open it.
 | **3D models** | Interactive PBR viewport for GLB, glTF, OBJ, STL, PLY, 3MF and OFF with orbit, pan, zoom, auto-rotate, gyro tilt, studio lighting, shadows, animations, material variants and screenshots (on-demand Google Filament). |
 | **Markdown** | Clean WebView preview with KaTeX math, syntax-highlighted code blocks, tables, task lists, footnotes, front matter and printing. |
 | **HTML** | Preview a page, edit its code, or open a live preview. |
-| **LaTeX** | Write and compile LaTeX offline with the built-in Tectonic engine and on-demand package downloads. |
+| **LaTeX** | Write and compile LaTeX offline with the on-demand Tectonic engine and automatic package downloads. |
 | **Convert to PDF online** | *Optional.* Use your own Convertio key to convert hard-to-open files. |
 
 </details>
@@ -460,7 +460,7 @@ Without them, release builds use the debug key.
 | **7-Zip** · **zip4j** · **Commons Compress** | Native archive engine & compression | bundled · 2.11.6 · 1.28.0 |
 | **SSHJ** · **smbj** · **Commons Net** | SFTP/SSH · SMB · FTP | 0.41.2 · 0.15.0 · 3.13.0 |
 | **Shizuku** | Privileged access | 13.1.5 |
-| **Tectonic** | Offline LaTeX | bundled |
+| **Tectonic** | Offline LaTeX (on demand) | 0.16.9 |
 | **Coil 3** | Images and thumbnails | 3.6.3 |
 | **ImageMagick** | SW image decode, edit & convert fallback | 7.1.2-38 |
 | **libntfs-3g** · **FatFs** (`:usb-fs`) | Userspace USB OTG NTFS/exFAT/FAT32 | 2026.11.30 · R0.16 |
@@ -516,7 +516,8 @@ Prism + stands on the shoulders of great open-source work:
 - **[Google Filament](https://github.com/google/filament)** — on-demand 3D PBR rendering engine.
 - **[VideoLAN LibVLC](https://www.videolan.org/vlc/libvlc.html)** — optional on-demand fallback audio/video decoder.
 - **[ImageMagick](https://imagemagick.org/)** / **[Android-ImageMagick7](https://github.com/MolotovCherry/Android-ImageMagick7)** — optional on-demand software image viewer, editor, and converter fallback (`libMagickWand`).
-- **[Shizuku](https://github.com/RikkaApps/Shizuku)**, **[Sora Editor](https://github.com/Rosemoe/sora-editor)**, **[Tectonic](https://tectonic-typesetting.github.io/)**, **[Magika](https://github.com/google/magika)** and every library in the table above.
+- **[Tectonic](https://tectonic-typesetting.github.io/)** — optional on-demand offline LaTeX-to-PDF compiler.
+- **[Shizuku](https://github.com/RikkaApps/Shizuku)**, **[Sora Editor](https://github.com/Rosemoe/sora-editor)**, **[Magika](https://github.com/google/magika)** and every library in the table above.
 
 ---
 

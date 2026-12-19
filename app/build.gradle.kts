@@ -135,7 +135,7 @@ android {
             val abisProp = providers.gradleProperty("abis").orNull
             val buildAllAbis = abisProp == "all" || (abisProp == null && System.getenv("CI") == "true")
             val abis = when {
-                // No 32-bit x86: lib7za.so and libtectonic.so have no x86 build
+                // No 32-bit x86: lib7za.so (and on-demand libtectonic.so) have no x86 build
                 buildAllAbis -> listOf("armeabi-v7a", "arm64-v8a", "x86_64")
                 abisProp != null -> abisProp.split(",")
                 else -> listOf("arm64-v8a")

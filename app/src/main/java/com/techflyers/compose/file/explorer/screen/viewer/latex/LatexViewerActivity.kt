@@ -67,6 +67,9 @@ import com.techflyers.compose.file.explorer.common.ui.SafeSurface
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
 import com.techflyers.compose.file.explorer.screen.viewer.ViewerActivity
 import com.techflyers.compose.file.explorer.screen.viewer.ViewerInstance
+import com.techflyers.compose.file.explorer.screen.viewer.latex.engine.TectonicDownloadDialog
+import com.techflyers.compose.file.explorer.screen.viewer.latex.engine.TectonicEngine
+import com.techflyers.compose.file.explorer.screen.viewer.latex.engine.TectonicEngineManifest
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.PdfViewerActivity
 import com.techflyers.compose.file.explorer.theme.FileExplorerTheme
 import kotlinx.coroutines.CancellationException
@@ -137,6 +140,8 @@ private fun LatexViewerScreen(
 
     var searchVisible by remember { mutableStateOf(false) }
     var showMetadataSheet by remember { mutableStateOf(false) }
+    var showTectonicDownloadDialog by remember { mutableStateOf(false) }
+    var sourceFallbackChosen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var activeMatchIndex by remember { mutableStateOf(0) }
     var totalMatchesCount by remember { mutableStateOf(0) }
@@ -250,6 +255,14 @@ private fun LatexViewerScreen(
     // Compile function; a new compile (open, resume, retry) cancels the one still running
     var compileJob by remember { mutableStateOf<Job?>(null) }
     fun compile() {
+        val tectonicBinary = TectonicEngine.resolveBinary(context)
+        if (tectonicBinary == null) {
+            TectonicEngine.refreshState(context)
+            showTectonicDownloadDialog = true
+            viewState = LatexViewState.SOURCE
+            return
+        }
+
         val previous = compileJob
         compileJob = scope.launch {
             // Wait for the old run to stop, so its Tectonic process and relay port are released
@@ -300,23 +313,50 @@ private fun LatexViewerScreen(
                         add(localTexFile.absolutePath)
                     }
                     var downloads = 0
-                    NativeBinaryExecutor.run(
+                    val onLine: (String) -> Unit = { line ->
+                        when {
+                            line.startsWith("note: downloading ") -> {
+                                downloads++
+                                statusMessage = "Downloading LaTeX packages (first use)…\n" +
+                                    "$downloads files · ${line.removePrefix("note: downloading ")}"
+                            }
+                            line.startsWith("note: Running xdvipdfmx") -> statusMessage = "Writing PDF…"
+                        }
+                    }
+                    val execSpec = TectonicEngine.buildExecution(context, tectonicBinary)
+                    val firstRun = NativeBinaryExecutor.run(
                         context = context,
-                        binaryName = "libtectonic.so",
+                        binaryName = TectonicEngineManifest.BINARY_FILE_NAME,
                         arguments = arguments,
                         workingDir = workDir.absolutePath,
                         isAborted = { !compileContext.isActive },
-                        onOutputLine = { line ->
-                            when {
-                                line.startsWith("note: downloading ") -> {
-                                    downloads++
-                                    statusMessage = "Downloading LaTeX packages (first use)…\n" +
-                                        "$downloads files · ${line.removePrefix("note: downloading ")}"
-                                }
-                                line.startsWith("note: Running xdvipdfmx") -> statusMessage = "Writing PDF…"
-                            }
-                        }
+                        onOutputLine = onLine,
+                        binaryFile = execSpec.binaryFile,
+                        commandPrefix = execSpec.commandPrefix,
+                        extraEnv = execSpec.extraEnv
                     )
+                    if (!firstRun.success &&
+                        firstRun.output.contains("PROOT_NO_SECCOMP", ignoreCase = true)
+                    ) {
+                        val fallbackSpec = TectonicEngine.buildExecution(
+                            context = context,
+                            binaryFile = tectonicBinary,
+                            disableSeccomp = true
+                        )
+                        NativeBinaryExecutor.run(
+                            context = context,
+                            binaryName = TectonicEngineManifest.BINARY_FILE_NAME,
+                            arguments = arguments,
+                            workingDir = workDir.absolutePath,
+                            isAborted = { !compileContext.isActive },
+                            onOutputLine = onLine,
+                            binaryFile = fallbackSpec.binaryFile,
+                            commandPrefix = fallbackSpec.commandPrefix,
+                            extraEnv = fallbackSpec.extraEnv
+                        )
+                    } else {
+                        firstRun
+                    }
                 }
 
                 if (result.success) {
@@ -401,7 +441,11 @@ private fun LatexViewerScreen(
                             }
                         } catch (_: Exception) {}
                     }
-                    withContext(Dispatchers.Main) { compile() }
+                    withContext(Dispatchers.Main) {
+                        if (TectonicEngine.isInstalled(context)) {
+                            compile()
+                        }
+                    }
                 }
             } catch (_: Exception) {}
         }
@@ -668,6 +712,27 @@ private fun LatexViewerScreen(
             }
         }
     }
+    }
+
+    if (showTectonicDownloadDialog) {
+        TectonicDownloadDialog(
+            secondaryFallbackLabel = "View Source",
+            onSecondaryFallback = {
+                sourceFallbackChosen = true
+                showTectonicDownloadDialog = false
+                viewState = LatexViewState.SOURCE
+            },
+            onInstalledReady = {
+                showTectonicDownloadDialog = false
+                compile()
+            },
+            onDismiss = {
+                showTectonicDownloadDialog = false
+                if (!sourceFallbackChosen && pdfPath == null) {
+                    onBackPress()
+                }
+            }
+        )
     }
 
     // Convertio dialogs
