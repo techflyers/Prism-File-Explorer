@@ -8,6 +8,13 @@ import java.util.zip.ZipFile
 object DocumentPageCount {
     private val cache = android.util.LruCache<String, Pair<Int, String>>(500)
 
+    private val supportedExtensions = setOf(
+        "pdf", "pptx", "pptm", "ppsx", "xlsx", "xlsm", "docx", "docm"
+    )
+
+    fun supportsExtension(extension: String): Boolean =
+        extension.lowercase() in supportedExtensions
+
     data class Count(val value: Int, val unit: String)
 
     fun get(file: File, cachedLastModified: Long = -1L, cachedSize: Long = -1L): Count? {

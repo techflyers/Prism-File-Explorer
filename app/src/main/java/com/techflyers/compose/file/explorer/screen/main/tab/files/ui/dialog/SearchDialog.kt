@@ -850,7 +850,7 @@ private fun SearchResultsSection(
                 }
                 Space(6.dp)
                 Text(
-                    text = "${selectedSearchFiles.size} selected (📁 $foldersCount  📄 $filesCount)",
+                    text = "${selectedSearchFiles.size} selected ($foldersCount folders, $filesCount files)",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary

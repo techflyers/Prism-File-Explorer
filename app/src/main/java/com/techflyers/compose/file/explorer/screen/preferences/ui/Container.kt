@@ -31,19 +31,29 @@ import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.common.block
 
 @Composable
 fun Container(
     title: String,
     icon: ImageVector? = null,
+    sectionId: String = title,
     content: @Composable () -> Unit
 ) {
+    val prefs = globalClass.preferencesManager
     val searchQuery = LocalPreferenceSearchQuery.current.trim()
     val isSearching = searchQuery.isNotEmpty()
     val titleMatches = isSearching && title.contains(searchQuery, ignoreCase = true)
-    var expanded by remember { mutableStateOf(true) }
+    val expanded = sectionId in prefs.prefsExpandedSections
     val effectiveExpanded = if (isSearching) true else expanded
+    val toggleExpand = {
+        if (!isSearching) {
+            val current = prefs.prefsExpandedSections.toMutableSet()
+            if (expanded) current.remove(sectionId) else current.add(sectionId)
+            prefs.prefsExpandedSections = current
+        }
+    }
 
     if (isSearching && !titleMatches) {
         SubcomposeLayout { constraints ->
@@ -92,7 +102,7 @@ fun Container(
             title = title,
             icon = icon,
             expanded = effectiveExpanded,
-            onToggleExpand = { if (!isSearching) expanded = !expanded },
+            onToggleExpand = toggleExpand,
             content = content
         )
     }

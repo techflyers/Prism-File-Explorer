@@ -2,6 +2,7 @@ package com.techflyers.compose.file.explorer.screen.main.tab.files.ui
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FileCopy
@@ -30,6 +31,7 @@ enum class BottomBarSelectionAction(
     DELETE("delete", R.string.delete, Icons.Rounded.Delete),
     CUT("cut", R.string.cut, Icons.Rounded.ContentCut),
     COPY("copy", R.string.copy, Icons.Rounded.FileCopy),
+    COPY_CONTENT("copy_content", R.string.copy_contents, Icons.Rounded.ContentCopy),
     RENAME("rename", R.string.rename, Icons.Rounded.FormatColorText),
     SHARE("share", R.string.share, Icons.Rounded.Share),
     OPEN_WITH("open_with", R.string.open_with, Icons.AutoMirrored.Rounded.OpenInNew),
@@ -44,6 +46,7 @@ enum class BottomBarSelectionAction(
             BottomBarActionConfig(DELETE.id, true),
             BottomBarActionConfig(CUT.id, true),
             BottomBarActionConfig(COPY.id, true),
+            BottomBarActionConfig(COPY_CONTENT.id, true),
             BottomBarActionConfig(RENAME.id, true),
             BottomBarActionConfig(SHARE.id, true),
             BottomBarActionConfig(OPEN_WITH.id, true),

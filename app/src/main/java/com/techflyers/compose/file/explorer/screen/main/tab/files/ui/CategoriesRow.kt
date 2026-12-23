@@ -38,16 +38,25 @@ fun CategoriesRow(tab: FilesTab) {
     }
 
     var dragAccum by remember { mutableIntStateOf(0) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val gestureSensitivity = globalClass.preferencesManager.gestureSensitivityPercent
+    val categorySwipeThresholdPx = with(density) {
+        com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity
+            .scaledDistance(
+                com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity.BASE_CATEGORIES_SWIPE_DP,
+                gestureSensitivity
+            ).dp.toPx()
+    }
     PrimaryScrollableTabRow(
         selectedTabIndex = selectedIndex,
         edgePadding = 0.dp,
         divider = {},
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        modifier = Modifier.pointerInput(tab.categories.size, selectedIndex) {
+        modifier = Modifier.pointerInput(tab.categories.size, selectedIndex, categorySwipeThresholdPx) {
             if (globalClass.preferencesManager.disableNavigationGestures) return@pointerInput
             detectHorizontalDragGestures(
                 onDragEnd = {
-                    val threshold = 80
+                    val threshold = categorySwipeThresholdPx
                     when {
                         dragAccum < -threshold && selectedIndex < tab.categories.size -> {
                             val next = selectedIndex + 1

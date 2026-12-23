@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -303,5 +304,32 @@ class FileExplorerLogger(
 
             errorCount + warningCount + infoCount
         }
+    }
+
+    /**
+     * Collects stored error, warning, and info logs formatted for bug reports,
+     * returning `null` if no logs have been recorded.
+     */
+    suspend fun exportLogsForBugReport(): String? {
+        val errors = runCatching { getErrors().first() }.getOrDefault(emptyList())
+        val warnings = runCatching { getWarnings().first() }.getOrDefault(emptyList())
+        val infos = runCatching { getInfos().first() }.getOrDefault(emptyList())
+        if (errors.isEmpty() && warnings.isEmpty() && infos.isEmpty()) return null
+        return buildString {
+            if (errors.isNotEmpty()) {
+                appendLine("=== Errors (${errors.size}) ===")
+                errors.forEach { appendLine("[${it.timestamp}] ${it.message}") }
+                appendLine()
+            }
+            if (warnings.isNotEmpty()) {
+                appendLine("=== Warnings (${warnings.size}) ===")
+                warnings.forEach { appendLine("[${it.timestamp}] ${it.message}") }
+                appendLine()
+            }
+            if (infos.isNotEmpty()) {
+                appendLine("=== Info (${infos.size}) ===")
+                infos.forEach { appendLine("[${it.timestamp}] ${it.message}") }
+            }
+        }.trim()
     }
 }

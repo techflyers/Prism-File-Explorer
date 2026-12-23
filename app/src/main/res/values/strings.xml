@@ -214,6 +214,7 @@
     <string name="preparing">Preparing</string>
     <string name="deleting_source_files">Deleting source files…</string>
     <string name="copy">Copy</string>
+    <string name="copy_contents">Copy contents</string>
     <string name="deleting">Deleting</string>
     <string name="compressing">Compressing</string>
     <string name="title_activity_preferences">Preferences</string>
@@ -837,7 +838,7 @@
     <string name="others">Others</string>
 
     <!-- Explorer Feature Suite -->
-    <string name="apk_and_bundles">APK &amp; Bundles</string>
+    <string name="apk_and_bundles">APKs</string>
     <string name="create_task">Create Task</string>
     <string name="source_folder">Source folder</string>
     <string name="destination_folder">Destination folder</string>

@@ -193,6 +193,34 @@ class TaskManager {
         startNewBackgroundTask(globalClass, task.id)
     }
 
+    fun runAllCopyTasks(taskParameters: CopyTaskParameters) {
+        val queuedCopyTasks = synchronized(pendingTasks) {
+            pendingTasks.filterIsInstance<CopyTask>().toList()
+        }
+        if (queuedCopyTasks.isEmpty()) {
+            showMsg("No queued copy/move tasks")
+            return
+        }
+        taskScope.launch {
+            for (copyTask in queuedCopyTasks) {
+                if (copyTask.getCurrentStatus() != TaskStatus.PENDING) continue
+                withContext(Dispatchers.Main) {
+                    runTask(copyTask.id, taskParameters)
+                }
+                // If runTask refused to start the task, avoid polling forever.
+                if (copyTask.getCurrentStatus() == TaskStatus.PENDING) continue
+                // Wait for this task to leave RUNNING/CONFLICT state before starting the next queued task.
+                while (copyTask.getCurrentStatus() == TaskStatus.RUNNING ||
+                    copyTask.getCurrentStatus() == TaskStatus.CONFLICT
+                ) {
+                    delay(150)
+                    if (!allTasks.containsKey(copyTask.id)) break
+                }
+                if (copyTask.getCurrentStatus() == TaskStatus.PAUSED) break
+            }
+        }
+    }
+
     fun continueTask(taskId: String) {
         val task = allTasks[taskId]
         if (task == null) {

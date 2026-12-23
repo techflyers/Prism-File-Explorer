@@ -62,8 +62,9 @@ fun getInitialPreferencesSnapshot(): Preferences {
 
 fun reloadAllPrefMutableStates(preferences: Preferences) {
     cachedPreferencesSnapshot = preferences
-    synchronized(reloadablePrefs) {
-        reloadablePrefs.forEach { it.reload(preferences) }
+    val snapshot = synchronized(reloadablePrefs) { reloadablePrefs.toList() }
+    snapshot.forEach { reloadable ->
+        runCatching { reloadable.reload(preferences) }
     }
 }
 
@@ -73,13 +74,18 @@ inline fun <reified A> prefMutableState(
     getPreferencesKey: (keyName: String) -> Preferences.Key<A>,
 ): MutableState<A> {
     val key: Preferences.Key<A> = getPreferencesKey(keyName)
-    val snapshotMutableState: MutableState<A> = mutableStateOf(
-        getInitialPreferencesSnapshot()[key] ?: defaultValue
-    )
+    val initialValue: A = runCatching {
+        val raw: Any? = getInitialPreferencesSnapshot()[key]
+        if (raw is A) raw else defaultValue
+    }.getOrElse { defaultValue }
+    val snapshotMutableState: MutableState<A> = mutableStateOf(initialValue)
 
     val reloadable = object : ReloadablePref {
         override fun reload(preferences: Preferences) {
-            snapshotMutableState.value = preferences[key] ?: defaultValue
+            snapshotMutableState.value = runCatching {
+                val raw: Any? = preferences[key]
+                if (raw is A) raw else defaultValue
+            }.getOrElse { defaultValue }
         }
     }
     reloadablePrefs.add(reloadable)

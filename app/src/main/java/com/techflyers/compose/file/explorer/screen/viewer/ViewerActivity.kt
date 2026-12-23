@@ -72,8 +72,10 @@ abstract class ViewerActivity : BaseActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        currentInstance?.onClose()
-        globalClass.viewersManager.instances.remove(currentInstance)
+        if (!isChangingConfigurations || currentInstance?.retainAcrossConfigChanges != true) {
+            currentInstance?.onClose()
+            globalClass.viewersManager.instances.remove(currentInstance)
+        }
     }
 
     /**

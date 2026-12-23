@@ -11,6 +11,7 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.techflyers.compose.file.explorer.R
+import com.techflyers.compose.file.explorer.common.toFormattedSize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -78,11 +79,10 @@ class OfficeEngineDownloadWorker(context: Context, params: WorkerParameters) : C
         if (have > 0) part.inputStream().use { input -> hashInto(digest, input) }
 
         if (have < bundle.sizeBytes) {
-            val conn = URL(bundle.url).openConnection() as HttpURLConnection
-            conn.instanceFollowRedirects = true
-            conn.connectTimeout = 20_000
-            conn.readTimeout = 30_000
-            if (have > 0) conn.setRequestProperty("Range", "bytes=$have-")
+            if (!bundle.url.startsWith("https://", ignoreCase = true)) {
+                throw IOException("Refusing non-HTTPS Office engine URL")
+            }
+            val conn = openHttpsWithRedirects(bundle.url, have)
 
             val code = conn.responseCode
             val append = code == HttpURLConnection.HTTP_PARTIAL
@@ -104,6 +104,10 @@ class OfficeEngineDownloadWorker(context: Context, params: WorkerParameters) : C
                         while (coroutineContext.isActive) {
                             val n = input.read(buf)
                             if (n < 0) break
+                            if (have + n > total) {
+                                part.delete()
+                                throw IOException("Download exceeded expected size ($total bytes)")
+                            }
                             out.write(buf, 0, n)
                             digest.update(buf, 0, n)
                             have += n
@@ -150,6 +154,33 @@ class OfficeEngineDownloadWorker(context: Context, params: WorkerParameters) : C
         OfficeEngineStore.commit(applicationContext, staging, abi)
     }
 
+    private fun openHttpsWithRedirects(initialUrl: String, rangeStart: Long): HttpURLConnection {
+        var current = initialUrl
+        for (hop in 0..5) {
+            val parsed = URL(current)
+            val conn = (parsed.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 20_000
+                readTimeout = 30_000
+                if (rangeStart > 0) setRequestProperty("Range", "bytes=$rangeStart-")
+            }
+            val code = conn.responseCode
+            if (code in setOf(301, 302, 303, 307, 308)) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) throw IOException("HTTP $code redirect missing Location")
+                val next = URL(parsed, loc)
+                if (!next.protocol.equals("https", ignoreCase = true)) {
+                    throw IOException("Refusing insecure redirect to ${next.protocol}")
+                }
+                current = next.toString()
+                continue
+            }
+            return conn
+        }
+        throw IOException("Too many redirects for $initialUrl")
+    }
+
     private fun hashInto(digest: MessageDigest, input: java.io.InputStream) {
         val buf = ByteArray(BUFFER)
         while (true) {
@@ -166,7 +197,7 @@ class OfficeEngineDownloadWorker(context: Context, params: WorkerParameters) : C
         val text = if (installing) {
             "Setting up office document renderer"
         } else if (!indeterminate && total > 0) {
-            "$percent% (${done / (1024 * 1024)} MB / ${total / (1024 * 1024)} MB)"
+            "$percent% (${done.toFormattedSize()} / ${total.toFormattedSize()})"
         } else {
             "Connecting…"
         }

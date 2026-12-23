@@ -47,6 +47,12 @@
     <!-- Optional: Required to send commands to Termux via RUN_COMMAND Intent -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 
+    <!-- Optional: Allows Image Viewer and Video Player brightness swipes to update
+         system brightness directly (when enabled in Preferences). -->
+    <uses-permission
+        android:name="android.permission.WRITE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
     <queries>
         <intent>
             <action android:name="moe.shizuku.privileged.api.intent.action.REQUEST_PERMISSION" />

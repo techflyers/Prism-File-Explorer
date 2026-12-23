@@ -1,7 +1,7 @@
 package com.techflyers.compose.file.explorer.screen.viewer.pdf.ui.dialog
 
 import android.content.Context
-import android.text.format.Formatter
+import com.techflyers.compose.file.explorer.common.toFormattedSize
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -93,8 +93,11 @@ fun CompressPdfDialog(
         }
     }
 
-    val originalSizeStr = remember(currentFile) {
-        Formatter.formatFileSize(context, currentFile.length())
+    val originalSizeStr = remember(
+        currentFile,
+        com.techflyers.compose.file.explorer.App.globalClass.preferencesManager.useDecimalFileSizes
+    ) {
+        currentFile.length().toFormattedSize()
     }
 
     Dialog(
@@ -189,7 +192,7 @@ fun CompressPdfDialog(
                 if (resultFile != null) {
                     // Success View
                     val res = resultFile!!
-                    val newSizeStr = Formatter.formatFileSize(context, res.length())
+                    val newSizeStr = res.length().toFormattedSize()
                     val savedPct = if (currentFile.length() > 0) {
                         val pct = ((currentFile.length() - res.length()).toFloat() / currentFile.length() * 100).toInt()
                         maxOf(0, pct)

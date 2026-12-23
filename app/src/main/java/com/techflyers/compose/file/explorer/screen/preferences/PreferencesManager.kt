@@ -308,6 +308,12 @@ class PreferencesManager {
         getPreferencesKey = { booleanPreferencesKey(it) }
     )
 
+    var useDecimalFileSizes by prefMutableState(
+        keyName = "useDecimalFileSizes",
+        defaultValue = true,
+        getPreferencesKey = { booleanPreferencesKey(it) }
+    )
+
     var filenameEndCharsCount by prefMutableState(
         keyName = "filenameEndCharsCount",
         defaultValue = 0,
@@ -400,6 +406,18 @@ class PreferencesManager {
         getPreferencesKey = { booleanPreferencesKey(it) }
     )
 
+    var gestureSensitivityPercent by prefMutableState(
+        keyName = "gestureSensitivityPercent",
+        defaultValue = 100,
+        getPreferencesKey = { intPreferencesKey(it) }
+    )
+
+    var useSystemBrightness by prefMutableState(
+        keyName = "useSystemBrightness",
+        defaultValue = false,
+        getPreferencesKey = { booleanPreferencesKey(it) }
+    )
+
     var disableSpringEffect by prefMutableState(
         keyName = "disableSpringEffect",
         defaultValue = true,
@@ -470,6 +488,12 @@ class PreferencesManager {
     var autoHideVideoControls by prefMutableState(
         keyName = "autoHideVideoControls",
         defaultValue = true,
+        getPreferencesKey = { booleanPreferencesKey(it) }
+    )
+
+    var mediaQueueAutoplay by prefMutableState(
+        keyName = "mediaQueueAutoplay",
+        defaultValue = false,
         getPreferencesKey = { booleanPreferencesKey(it) }
     )
 
@@ -645,6 +669,105 @@ class PreferencesManager {
         keyName = "showAboutInDrawer",
         defaultValue = true,
         getPreferencesKey = { booleanPreferencesKey(it) }
+    )
+
+    var migratedDrawerVisibilityFlags by prefMutableState(
+        keyName = "migratedDrawerVisibilityFlags",
+        defaultValue = false,
+        getPreferencesKey = { booleanPreferencesKey(it) }
+    )
+
+    fun migrateDrawerVisibilityIfNeeded() {
+        if (migratedDrawerVisibilityFlags) return
+        val updated = drawerHiddenItems.toMutableSet()
+        if (!showSettingsInDrawer) updated.add("drawer_settings")
+        if (!showAboutInDrawer) updated.add("drawer_about")
+        drawerHiddenItems = updated
+        showSettingsInDrawer = true
+        showAboutInDrawer = true
+        migratedDrawerVisibilityFlags = true
+    }
+
+    fun setDrawerItemHidden(id: String, hidden: Boolean) {
+        migrateDrawerVisibilityIfNeeded()
+        val updated = drawerHiddenItems.toMutableSet()
+        if (hidden) updated.add(id) else updated.remove(id)
+        drawerHiddenItems = updated
+    }
+
+    //---------- Home Pinned View & Preferences State -------------//
+    var pinnedFilesAsRows by prefMutableState(
+        keyName = "pinnedFilesAsRows",
+        defaultValue = false,
+        getPreferencesKey = { booleanPreferencesKey(it) }
+    )
+
+    var prefsExpandedSections by prefMutableState(
+        keyName = "prefsExpandedSections",
+        defaultValue = emptySet<String>(),
+        getPreferencesKey = { stringSetPreferencesKey(it) }
+    )
+
+    var prefsLastScrollIndex by prefMutableState(
+        keyName = "prefsLastScrollIndex",
+        defaultValue = 0,
+        getPreferencesKey = { intPreferencesKey(it) }
+    )
+
+    var prefsLastScrollOffset by prefMutableState(
+        keyName = "prefsLastScrollOffset",
+        defaultValue = 0,
+        getPreferencesKey = { intPreferencesKey(it) }
+    )
+
+    var prefsLastSelectedCategory by prefMutableState(
+        keyName = "prefsLastSelectedCategory",
+        defaultValue = "appearance",
+        getPreferencesKey = { stringPreferencesKey(it) }
+    )
+
+    //---------- Manual Hide & Viewer Settings -------------//
+    var manuallyHiddenPaths by prefMutableState(
+        keyName = "manuallyHiddenPaths",
+        defaultValue = emptySet<String>(),
+        getPreferencesKey = { stringSetPreferencesKey(it) }
+    )
+
+    var imageViewerEdgeTapNavigation by prefMutableState(
+        keyName = "imageViewerEdgeTapNavigation",
+        defaultValue = false,
+        getPreferencesKey = { booleanPreferencesKey(it) }
+    )
+
+    var imageViewerOrientationMode by prefMutableState(
+        keyName = "imageViewerOrientationMode",
+        defaultValue = "auto_sensor",
+        getPreferencesKey = { stringPreferencesKey(it) }
+    )
+
+    var videoPlayerOrientationMode by prefMutableState(
+        keyName = "videoPlayerOrientationMode",
+        defaultValue = "auto_sensor",
+        getPreferencesKey = { stringPreferencesKey(it) }
+    )
+
+    //---------- Dynamic Performance Tuner -------------//
+    var dynamicPerformanceTier by prefMutableState(
+        keyName = "dynamicPerformanceTier",
+        defaultValue = "",
+        getPreferencesKey = { stringPreferencesKey(it) }
+    )
+
+    var viewerOffscreenPages by prefMutableState(
+        keyName = "viewerOffscreenPages",
+        defaultValue = 1,
+        getPreferencesKey = { intPreferencesKey(it) }
+    )
+
+    var thumbnailDecodePxCap by prefMutableState(
+        keyName = "thumbnailDecodePxCap",
+        defaultValue = 512,
+        getPreferencesKey = { intPreferencesKey(it) }
     )
 
     var drawerCompactStorageView by prefMutableState(
@@ -994,7 +1117,7 @@ class PreferencesManager {
 
     var recentFilesLimit by prefMutableState(
         keyName = "textEditorRecentFilesLimit",
-        defaultValue = -1,
+        defaultValue = 500,
         getPreferencesKey = { intPreferencesKey(it) }
     )
 
@@ -1167,7 +1290,8 @@ class PreferencesManager {
             FileSortingPrefs(
                 sortMethod = SORT_BY_DATE,
                 showFoldersFirst = false,
-                reverseSorting = false
+                reverseSorting = false,
+                applyForThisFileOnly = false
             )
         } else {
             getDefaultSortingPrefs()
@@ -1177,7 +1301,8 @@ class PreferencesManager {
     fun getDefaultSortingPrefs() = FileSortingPrefs(
         sortMethod = defaultSortMethod,
         showFoldersFirst = showFoldersFirst,
-        reverseSorting = reverse
+        reverseSorting = reverse,
+        applyForThisFileOnly = false
     )
 
     fun getDefaultViewConfigPrefs(): ViewConfigs {
@@ -1230,13 +1355,17 @@ class PreferencesManager {
     }
 
     fun reloadFromDataStore() {
+        val currentPrefs = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            globalClass.prefDataStore.data.first()
+        }
+        reloadFromPreferences(currentPrefs)
+    }
+
+    fun reloadFromPreferences(currentPrefs: androidx.datastore.preferences.core.Preferences) {
         folderSortingPrefsCache.clear()
         folderViewConfigPrefsCache.clear()
         cachedDefaultViewConfigPrefs = null
-        runBlocking(kotlinx.coroutines.Dispatchers.IO) {
-            val currentPrefs = globalClass.prefDataStore.data.first()
-            com.techflyers.compose.file.explorer.screen.preferences.misc.reloadAllPrefMutableStates(currentPrefs)
-        }
+        com.techflyers.compose.file.explorer.screen.preferences.misc.reloadAllPrefMutableStates(currentPrefs)
         try {
             globalClass.mainActivityManager.state.value.tabs.forEach { tab ->
                 if (tab is com.techflyers.compose.file.explorer.screen.main.tab.files.FilesTab) {
@@ -1244,6 +1373,16 @@ class PreferencesManager {
                 }
             }
         } catch (_: Exception) {}
+    }
+
+    fun hasCustomViewConfigPrefsFor(content: ContentHolder): Boolean {
+        val key = "viewConfigPrefs_${content.uniquePath}"
+        val cachedJson = folderViewConfigPrefsCache[key] ?: run {
+            val raw = com.techflyers.compose.file.explorer.screen.preferences.misc.getInitialPreferencesSnapshot()[stringPreferencesKey(key)] ?: ""
+            folderViewConfigPrefsCache[key] = raw
+            raw
+        }
+        return cachedJson.isNotEmpty()
     }
 
     fun getViewConfigPrefsFor(content: ContentHolder): ViewConfigs {
@@ -1266,17 +1405,31 @@ class PreferencesManager {
         ) {
             val defaultCfg = getDefaultViewConfigPrefs()
             return defaultCfg.copy(
-                viewType = ViewType.GRID,
+                viewType = ViewType.GALLERY,
                 galleryMode = true,
-                columnCount = maxOf(defaultCfg.columnCount, 3)
+                galleryColumnCount = maxOf(defaultCfg.galleryColumnCount, 3),
+                columnCount = maxOf(defaultCfg.galleryColumnCount, 3)
             )
         }
         return null
     }
 
+    fun clearViewConfigPrefsFor(content: ContentHolder) {
+        val key = "viewConfigPrefs_${content.uniquePath}"
+        folderViewConfigPrefsCache[key] = ""
+        com.techflyers.compose.file.explorer.screen.preferences.misc.prefWriteScope.launch {
+            try {
+                globalClass.prefDataStore.edit {
+                    it.remove(stringPreferencesKey(key))
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
     fun setViewConfigPrefsFor(content: ContentHolder, prefs: ViewConfigs) {
         val key = "viewConfigPrefs_${content.uniquePath}"
-        if (prefs == getDefaultViewConfigPrefs()) {
+        val baseline = categoryGalleryDefault(content) ?: getDefaultViewConfigPrefs()
+        if (prefs == baseline) {
             folderViewConfigPrefsCache[key] = ""
             com.techflyers.compose.file.explorer.screen.preferences.misc.prefWriteScope.launch {
                 try {

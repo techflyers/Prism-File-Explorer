@@ -1024,7 +1024,10 @@ class MainActivityManager {
                     extra.startsWith("virtual:") -> {
                         val vType = extra.removePrefix("virtual:").toIntOrNull()
                             ?: com.techflyers.compose.file.explorer.screen.main.tab.files.holder.VirtualFileHolder.RECENT
-                        FilesTab(com.techflyers.compose.file.explorer.screen.main.tab.files.holder.VirtualFileHolder(vType))
+                        val vHolder = com.techflyers.compose.file.explorer.screen.main.tab.files.holder.VirtualFileHolder(vType)
+                        FilesTab(vHolder).apply {
+                            startupRootPath = vHolder.uniquePath
+                        }
                     }
                     extra.startsWith("local_from_home:") -> {
                         val path = extra.removePrefix("local_from_home:").ifEmpty { "/storage/emulated/0" }
@@ -1069,21 +1072,82 @@ class MainActivityManager {
                             } else {
                                 extra
                             }
-                            FilesTab(LocalFileHolder(File(safePath)))
+                            val holder = LocalFileHolder(File(safePath))
+                            FilesTab(holder).apply {
+                                startupRootPath = holder.uniquePath
+                            }
                         }
                     }
                 }
             }
             StartupTabType.APPS -> AppsTab()
-            StartupTabType.RECENT -> FilesTab(
-                com.techflyers.compose.file.explorer.screen.main.tab.files.holder.VirtualFileHolder(
+            StartupTabType.RECENT -> {
+                val recentHolder = com.techflyers.compose.file.explorer.screen.main.tab.files.holder.VirtualFileHolder(
                     com.techflyers.compose.file.explorer.screen.main.tab.files.holder.VirtualFileHolder.RECENT
                 )
-            )
+                FilesTab(recentHolder).apply {
+                    startupRootPath = recentHolder.uniquePath
+                }
+            }
             else -> HomeTab()
         }
         restored.isPinned = tab.isPinned
         return restored
+    }
+
+    fun resetTabsToStartupTabs() {
+        isExitingViaBackPress = false
+        managerScope.launch {
+            val configuredStartupTabsObj: StartupTabs =
+                fromJson(globalClass.preferencesManager.startupTabs) ?: StartupTabs.default()
+            val tabs = arrayListOf<Tab>()
+            configuredStartupTabsObj.tabs.forEach { tab ->
+                tabs.add(instantiateStartupTab(tab))
+            }
+            if (tabs.isEmpty()) {
+                tabs.add(instantiateStartupTab(configuredStartupTabsObj.tabs.firstOrNull()))
+            }
+            val index = configuredStartupTabsObj.selectedTabIndex.coerceIn(0, tabs.lastIndex)
+            _state.update {
+                it.copy(
+                    tabs = tabs,
+                    selectedTabIndex = index
+                )
+            }
+            val activeTab = tabs.getOrNull(index)
+            if (activeTab != null) {
+                if (activeTab.isCreated) {
+                    activeTab.onTabResumed()
+                } else {
+                    activeTab.onTabStarted()
+                }
+            }
+            showMsg("Tabs reset to startup tabs")
+        }
+    }
+
+    fun getAllSelectedFilesAcrossTabs(): List<com.techflyers.compose.file.explorer.screen.main.tab.files.holder.ContentHolder> {
+        val seen = LinkedHashMap<String, com.techflyers.compose.file.explorer.screen.main.tab.files.holder.ContentHolder>()
+        state.value.tabs.filterIsInstance<FilesTab>().forEach { tab ->
+            tab.selectedFiles.forEach { (path, holder) ->
+                if (!seen.containsKey(path)) {
+                    seen[path] = holder
+                }
+            }
+        }
+        return seen.values.toList()
+    }
+
+    fun getTabsWithSelectionsCount(): Int {
+        return state.value.tabs.filterIsInstance<FilesTab>().count { it.selectedFiles.isNotEmpty() }
+    }
+
+    fun clearAllTabSelections() {
+        state.value.tabs.filterIsInstance<FilesTab>().forEach { tab ->
+            if (tab.selectedFiles.isNotEmpty()) {
+                tab.unselectAllFiles()
+            }
+        }
     }
 
     fun loadStartupTabs(restoreFromBackgroundKill: Boolean = false) {
@@ -1119,7 +1183,7 @@ class MainActivityManager {
             val index = if (shouldRestoreSession) {
                 startupTabsObj.selectedTabIndex.coerceIn(0, tabs.lastIndex)
             } else {
-                0
+                configuredStartupTabsObj.selectedTabIndex.coerceIn(0, tabs.lastIndex)
             }
 
             // Update the state first

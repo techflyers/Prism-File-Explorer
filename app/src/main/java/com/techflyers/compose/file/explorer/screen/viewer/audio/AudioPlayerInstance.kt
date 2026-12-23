@@ -69,7 +69,9 @@ class AudioPlayerInstance(
     override val uri: Uri,
     override val id: String,
     var playlist: List<Uri> = listOf(),
-    val archiveSession: ArchiveMediaSession? = null
+    val archiveSession: ArchiveMediaSession? = null,
+    val isFromMediaQueue: Boolean = false,
+    val mediaQueueSize: Int = 1
 ) : ViewerInstance {
     private val _playerState = MutableStateFlow(PlayerState())
     val playerState: StateFlow<PlayerState> = _playerState.asStateFlow()
@@ -406,6 +408,12 @@ class AudioPlayerInstance(
                 seekTo(startIndex, preservePositionMs ?: 0L)
 
                 prepare()
+                pauseAtEndOfMediaItems = com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager
+                    .shouldPauseAtEndOfQueueItem(
+                        isFromMediaQueue = isFromMediaQueue,
+                        queueSize = mediaQueueSize,
+                        autoplayEnabled = globalClass.preferencesManager.mediaQueueAutoplay
+                    )
                 playWhenReady = true
 
                 addListener(object : Player.Listener {
@@ -1341,7 +1349,13 @@ class AudioPlayerInstance(
                     }
                     else -> {
                         val uris = playlist.ifEmpty { listOf(uri) }
-                        if (vlcTrackIndex + 1 < uris.size || _playerState.value.repeatMode == Player.REPEAT_MODE_ALL) {
+                        val pauseAtEnd = com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager
+                            .shouldPauseAtEndOfQueueItem(
+                                isFromMediaQueue = isFromMediaQueue,
+                                queueSize = mediaQueueSize,
+                                autoplayEnabled = globalClass.preferencesManager.mediaQueueAutoplay
+                            )
+                        if (!pauseAtEnd && (vlcTrackIndex + 1 < uris.size || _playerState.value.repeatMode == Player.REPEAT_MODE_ALL)) {
                             skipNext()
                         } else {
                             releaseVlcAudioFocusAndWakeLock()

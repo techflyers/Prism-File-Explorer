@@ -93,10 +93,20 @@ val sortLargerFirst = Comparator { file1: ContentHolder, file2: ContentHolder ->
     file2.size.compareTo(file1.size)
 }
 
-val sortType = Comparator.comparing { file: ContentHolder ->
-    file.extension
+val sortType = Comparator { file1: ContentHolder, file2: ContentHolder ->
+    if (file1.isFolder && file2.isFolder) {
+        return@Comparator naturalCompare(file1.displayName, file2.displayName)
+    }
+    val extCmp = file1.extension.lowercase(Locale.ROOT)
+        .compareTo(file2.extension.lowercase(Locale.ROOT))
+    if (extCmp != 0) extCmp else naturalCompare(file1.displayName, file2.displayName)
 }
 
 val sortTypeRev = Comparator { file1: ContentHolder, file2: ContentHolder ->
-    file2.extension.compareTo(file1.extension)
+    if (file1.isFolder && file2.isFolder) {
+        return@Comparator naturalCompare(file1.displayName, file2.displayName)
+    }
+    val extCmp = file2.extension.lowercase(Locale.ROOT)
+        .compareTo(file1.extension.lowercase(Locale.ROOT))
+    if (extCmp != 0) extCmp else naturalCompare(file1.displayName, file2.displayName)
 }

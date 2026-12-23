@@ -23,6 +23,7 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -570,22 +571,62 @@ private fun NFileSidebarBody(
                             )
                         } else {
                             bookmarks.forEachIndexed { index, path ->
+                                androidx.compose.runtime.key(path) {
                                 val itemId = "bookmark_$path"
                                 val isHidden = itemId in hiddenItems
                                 if (isEditMode || !isHidden) {
                                     val file = File(path)
                                     val customTitle = preferencesManager.getBookmarkTitle(path)
                                     val label = customTitle ?: file.name.ifEmpty { path }
+                                    var dragOffsetY by remember(path) { mutableFloatStateOf(0f) }
+                                    var isBookmarkDragging by remember(path) { mutableStateOf(false) }
+                                    val currentIndex by rememberUpdatedState(index)
+                                    val currentSize by rememberUpdatedState(bookmarks.size)
+                                    val itemHeightPx = with(LocalDensity.current) { 48.dp.toPx() }
                                     DrawerItem(
                                         icon = Icons.Rounded.Bookmark,
                                         label = label,
                                         isEditMode = isEditMode,
                                         isHiddenItem = isHidden,
+                                        dragOffsetY = dragOffsetY,
+                                        isDragging = isBookmarkDragging,
                                         onToggleVisibility = { toggleItemHidden(itemId) },
                                         onEdit = { bookmarkToRename = path to label },
-                                        onMoveUp = if (index > 0) ({ preferencesManager.moveBookmark(index, index - 1) }) else null,
-                                        onMoveDown = if (index < bookmarks.lastIndex) ({ preferencesManager.moveBookmark(index, index + 1) }) else null,
-                                        onLongClick = { bookmarkToRename = path to label }
+                                        onOpenInNewTab = if (!isEditMode && file.isDirectory) {
+                                            {
+                                                manager.addTabAndSelect(FilesTab(LocalFileHolder(file, cachedName = customTitle)))
+                                                onNavigate()
+                                            }
+                                        } else null,
+                                        onDragHandleModifier = if (bookmarks.size > 1) {
+                                            Modifier.pointerInput(path) {
+                                                detectVerticalDragGestures(
+                                                    onDragStart = {
+                                                        isBookmarkDragging = true
+                                                        dragOffsetY = 0f
+                                                    },
+                                                    onDragEnd = {
+                                                        isBookmarkDragging = false
+                                                        dragOffsetY = 0f
+                                                    },
+                                                    onDragCancel = {
+                                                        isBookmarkDragging = false
+                                                        dragOffsetY = 0f
+                                                    },
+                                                    onVerticalDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        dragOffsetY += dragAmount
+                                                        if (dragOffsetY > itemHeightPx * 0.55f && currentIndex < currentSize - 1) {
+                                                            preferencesManager.moveBookmark(currentIndex, currentIndex + 1)
+                                                            dragOffsetY -= itemHeightPx
+                                                        } else if (dragOffsetY < -itemHeightPx * 0.55f && currentIndex > 0) {
+                                                            preferencesManager.moveBookmark(currentIndex, currentIndex - 1)
+                                                            dragOffsetY += itemHeightPx
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                        } else null
                                     ) {
                                         val holder = LocalFileHolder(file, cachedName = customTitle)
                                         if (!file.exists()) {
@@ -613,6 +654,7 @@ private fun NFileSidebarBody(
                                             onNavigate()
                                         }
                                     }
+                                }
                                 }
                             }
                         }
@@ -981,6 +1023,9 @@ private fun NFileSidebarBody(
         }
 
         val drawerContent = @Composable {
+            LaunchedEffect(Unit) {
+                preferencesManager.migrateDrawerVisibilityIfNeeded()
+            }
             val sectionOrder = preferencesManager.drawerSectionsOrder
             val pinnedSet = preferencesManager.drawerPinnedSections
             val pinnedSections = sectionOrder.filter { it in pinnedSet }
@@ -988,8 +1033,8 @@ private fun NFileSidebarBody(
             val isAnySectionEditing = editingSections.values.any { it }
             val hiddenItems = preferencesManager.drawerHiddenItems
 
-            val isSettingsHidden = "drawer_settings" in hiddenItems || !preferencesManager.showSettingsInDrawer
-            val isAboutHidden = "drawer_about" in hiddenItems || !preferencesManager.showAboutInDrawer
+            val isSettingsHidden = "drawer_settings" in hiddenItems
+            val isAboutHidden = "drawer_about" in hiddenItems
 
             Column(modifier = Modifier.fillMaxSize()) {
                 if (pinnedSections.isNotEmpty()) {
@@ -999,7 +1044,9 @@ private fun NFileSidebarBody(
                             .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.5f))
                     ) {
                         pinnedSections.forEachIndexed { index, sectionId ->
-                            renderDrawerSection(sectionId, index, pinnedSections.size)
+                            androidx.compose.runtime.key(sectionId) {
+                                renderDrawerSection(sectionId, index, pinnedSections.size)
+                            }
                         }
                         HorizontalDivider(
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
@@ -1014,7 +1061,9 @@ private fun NFileSidebarBody(
                         .verticalScroll(drawerScroll)
                 ) {
                     unpinnedSections.forEachIndexed { index, sectionId ->
-                        renderDrawerSection(sectionId, index, unpinnedSections.size)
+                        androidx.compose.runtime.key(sectionId) {
+                            renderDrawerSection(sectionId, index, unpinnedSections.size)
+                        }
                     }
 
                     // Settings / Preferences button
@@ -1026,8 +1075,7 @@ private fun NFileSidebarBody(
                             isEditMode = isAnySectionEditing,
                             isHiddenItem = isSettingsHidden,
                             onToggleVisibility = {
-                                toggleItemHidden("drawer_settings")
-                                preferencesManager.showSettingsInDrawer = !isSettingsHidden
+                                preferencesManager.setDrawerItemHidden("drawer_settings", !isSettingsHidden)
                             }
                         ) {
                             context.startActivity(Intent(context, PreferencesActivity::class.java))
@@ -1044,8 +1092,7 @@ private fun NFileSidebarBody(
                             isEditMode = isAnySectionEditing,
                             isHiddenItem = isAboutHidden,
                             onToggleVisibility = {
-                                toggleItemHidden("drawer_about")
-                                preferencesManager.showAboutInDrawer = !isAboutHidden
+                                preferencesManager.setDrawerItemHidden("drawer_about", !isAboutHidden)
                             }
                         ) {
                             manager.toggleAppInfoDialog(true)
@@ -1112,9 +1159,19 @@ private fun CollapsibleDrawerSection(
         label = "arrowRotation_$sectionId"
     )
 
+    var isSectionDragging by remember(sectionId) { mutableStateOf(false) }
+    var sectionDragOffsetY by remember(sectionId) { mutableFloatStateOf(0f) }
+    val currentOnMoveUp by rememberUpdatedState(onMoveSectionUp)
+    val currentOnMoveDown by rememberUpdatedState(onMoveSectionDown)
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                translationY = sectionDragOffsetY
+                shadowElevation = if (isSectionDragging) 8f else 0f
+            }
+            .zIndex(if (isSectionDragging) 10f else 0f)
             .clickable {
                 if (isEditMode) {
                     onToggleEditMode?.invoke()
@@ -1153,8 +1210,7 @@ private fun CollapsibleDrawerSection(
                 }
             }
             if (onMoveSectionUp != null || onMoveSectionDown != null) {
-                var isSectionDragging by remember { mutableStateOf(false) }
-                var dragAccumulator by remember { mutableFloatStateOf(0f) }
+                val threshold = with(LocalDensity.current) { 36.dp.toPx() }
                 Box(
                     modifier = Modifier
                         .size(24.dp)
@@ -1162,26 +1218,25 @@ private fun CollapsibleDrawerSection(
                             detectVerticalDragGestures(
                                 onDragStart = {
                                     isSectionDragging = true
-                                    dragAccumulator = 0f
+                                    sectionDragOffsetY = 0f
                                 },
                                 onDragEnd = {
                                     isSectionDragging = false
-                                    dragAccumulator = 0f
+                                    sectionDragOffsetY = 0f
                                 },
                                 onDragCancel = {
                                     isSectionDragging = false
-                                    dragAccumulator = 0f
+                                    sectionDragOffsetY = 0f
                                 },
                                 onVerticalDrag = { change, dragAmount ->
                                     change.consume()
-                                    dragAccumulator += dragAmount
-                                    val threshold = 40f
-                                    if (dragAccumulator > threshold && onMoveSectionDown != null) {
-                                        onMoveSectionDown()
-                                        dragAccumulator = 0f
-                                    } else if (dragAccumulator < -threshold && onMoveSectionUp != null) {
-                                        onMoveSectionUp()
-                                        dragAccumulator = 0f
+                                    sectionDragOffsetY += dragAmount
+                                    if (sectionDragOffsetY > threshold && currentOnMoveDown != null) {
+                                        currentOnMoveDown?.invoke()
+                                        sectionDragOffsetY -= threshold
+                                    } else if (sectionDragOffsetY < -threshold && currentOnMoveUp != null) {
+                                        currentOnMoveUp?.invoke()
+                                        sectionDragOffsetY += threshold
                                     }
                                 }
                             )
@@ -1386,8 +1441,12 @@ private fun DrawerItem(
     fontWeight: FontWeight? = null,
     isEditMode: Boolean = false,
     isHiddenItem: Boolean = false,
+    dragOffsetY: Float = 0f,
+    isDragging: Boolean = false,
     onToggleVisibility: (() -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
+    onOpenInNewTab: (() -> Unit)? = null,
+    onDragHandleModifier: Modifier? = null,
     onMoveUp: (() -> Unit)? = null,
     onMoveDown: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
@@ -1397,7 +1456,16 @@ private fun DrawerItem(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 2.dp)
+            .graphicsLayer {
+                translationY = dragOffsetY
+                shadowElevation = if (isDragging) 8f else 0f
+            }
+            .zIndex(if (isDragging) 10f else 0f)
             .clip(RoundedCornerShape(8.dp))
+            .background(
+                if (isDragging) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                else Color.Transparent
+            )
             .alpha(if (isHiddenItem) 0.45f else 1f)
             .combinedClickable(
                 onClick = {
@@ -1428,6 +1496,37 @@ private fun DrawerItem(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
+        if (onOpenInNewTab != null) {
+            IconButton(
+                onClick = onOpenInNewTab,
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                    contentDescription = "Open in new tab",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(2.dp))
+        }
+        if (onDragHandleModifier != null) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .then(onDragHandleModifier),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DragHandle,
+                    contentDescription = "Drag to reorder",
+                    tint = if (isDragging) MaterialTheme.colorScheme.primary
+                           else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(2.dp))
+        }
         if (isEditMode && onMoveUp != null) {
             IconButton(
                 onClick = onMoveUp,

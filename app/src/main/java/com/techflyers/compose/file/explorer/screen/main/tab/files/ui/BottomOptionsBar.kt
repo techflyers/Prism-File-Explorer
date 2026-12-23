@@ -16,6 +16,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddTask
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
@@ -247,9 +248,17 @@ fun BottomOptionsBar(tab: FilesTab, forceLandscapeOverride: Boolean = false) {
                             }
                         }
                         BottomBarSelectionAction.CUT.id -> {
+                            val crossTabItems = globalClass.mainActivityManager.getAllSelectedFilesAcrossTabs()
+                            val tabsWithSel = globalClass.mainActivityManager.getTabsWithSelectionsCount()
+                            val cutTooltip = if (tabsWithSel > 1) {
+                                "${stringResource(R.string.cut)} (${crossTabItems.size} across $tabsWithSel tabs)"
+                            } else {
+                                stringResource(R.string.cut)
+                            }
                             SelectionRibbonIconButton(
-                                tooltip = stringResource(R.string.cut),
+                                tooltip = cutTooltip,
                                 onClick = {
+                                    val capture = if (tabsWithSel > 1) crossTabItems else tab.selectedFiles.values.toList()
                                     val copyHereTarget = tab.copyHereTargetFolder
                                         ?: globalClass.mainActivityManager.state.value.tabs
                                             .filterIsInstance<FilesTab>()
@@ -257,28 +266,36 @@ fun BottomOptionsBar(tab: FilesTab, forceLandscapeOverride: Boolean = false) {
                                             ?.copyHereTargetFolder
                                     if (copyHereTarget != null) {
                                         tab.requestCopyHereTransfer(
-                                            items = tab.selectedFiles.values.toList(),
+                                            items = capture,
                                             targetFolder = copyHereTarget,
                                             deleteSourceFiles = true
                                         )
                                     } else {
                                         globalClass.taskManager.addTask(
-                                            CopyTask(tab.selectedFiles.values.toList(), deleteSourceFiles = true)
+                                            CopyTask(capture, deleteSourceFiles = true)
                                         )
-                                        tab.unselectAllFiles()
+                                        globalClass.mainActivityManager.clearAllTabSelections()
                                     }
                                 }
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.ContentCut,
-                                    contentDescription = stringResource(R.string.cut)
+                                    contentDescription = cutTooltip
                                 )
                             }
                         }
                         BottomBarSelectionAction.COPY.id -> {
+                            val crossTabItems = globalClass.mainActivityManager.getAllSelectedFilesAcrossTabs()
+                            val tabsWithSel = globalClass.mainActivityManager.getTabsWithSelectionsCount()
+                            val copyTooltip = if (tabsWithSel > 1) {
+                                "${stringResource(R.string.copy)} (${crossTabItems.size} across $tabsWithSel tabs)"
+                            } else {
+                                stringResource(R.string.copy)
+                            }
                             SelectionRibbonIconButton(
-                                tooltip = stringResource(R.string.copy),
+                                tooltip = copyTooltip,
                                 onClick = {
+                                    val capture = if (tabsWithSel > 1) crossTabItems else tab.selectedFiles.values.toList()
                                     val copyHereTarget = tab.copyHereTargetFolder
                                         ?: globalClass.mainActivityManager.state.value.tabs
                                             .filterIsInstance<FilesTab>()
@@ -286,22 +303,58 @@ fun BottomOptionsBar(tab: FilesTab, forceLandscapeOverride: Boolean = false) {
                                             ?.copyHereTargetFolder
                                     if (copyHereTarget != null) {
                                         tab.requestCopyHereTransfer(
-                                            items = tab.selectedFiles.values.toList(),
+                                            items = capture,
                                             targetFolder = copyHereTarget,
                                             deleteSourceFiles = false
                                         )
                                     } else {
                                         globalClass.taskManager.addTask(
-                                            CopyTask(tab.selectedFiles.values.toList(), deleteSourceFiles = false)
+                                            CopyTask(capture, deleteSourceFiles = false)
                                         )
-                                        tab.unselectAllFiles()
+                                        globalClass.mainActivityManager.clearAllTabSelections()
                                     }
                                 }
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.FileCopy,
-                                    contentDescription = stringResource(R.string.copy)
+                                    contentDescription = copyTooltip
                                 )
+                            }
+                        }
+                        BottomBarSelectionAction.COPY_CONTENT.id -> {
+                            val singleTextItem = if (tab.selectedFiles.size == 1) {
+                                (tab.selectedFiles.values.first() as? LocalFileHolder)?.takeIf {
+                                    it.isFile() && com.techflyers.compose.file.explorer.screen.main.tab.files.misc.GalleryBadgeMetadata.isTextOrCodeFile(it)
+                                }
+                            } else null
+                            if (singleTextItem != null) {
+                                val clipboardScope = rememberCoroutineScope()
+                                SelectionRibbonIconButton(
+                                    tooltip = "Copy file contents to clipboard",
+                                    onClick = {
+                                        clipboardScope.launch {
+                                            if (singleTextItem.size > 1_048_576L) {
+                                                globalClass.showMsg("File is larger than 1 MB; open it to copy")
+                                                return@launch
+                                            }
+                                            val text = withContext(Dispatchers.IO) {
+                                                runCatching { singleTextItem.file.readText(Charsets.UTF_8) }.getOrNull()
+                                            }
+                                            if (text != null) {
+                                                val cb = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                                cb?.setPrimaryClip(android.content.ClipData.newPlainText(singleTextItem.displayName, text))
+                                                globalClass.showMsg("Copied ${singleTextItem.displayName} contents")
+                                            } else {
+                                                globalClass.showMsg("Failed to read file contents")
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy file contents"
+                                    )
+                                }
                             }
                         }
                         BottomBarSelectionAction.RENAME.id -> {
@@ -440,8 +493,11 @@ fun BottomOptionsBar(tab: FilesTab, forceLandscapeOverride: Boolean = false) {
 
                 if (mostRecentCopyTask != null) {
                     BottomOptionsBarButton(
-                        Icons.Rounded.ContentPaste,
-                        stringResource(if (mostRecentCopyTask.deleteSourceFiles) R.string.move_here else R.string.paste_here)
+                        imageVector = Icons.Rounded.ContentPaste,
+                        text = stringResource(if (mostRecentCopyTask.deleteSourceFiles) R.string.move_here else R.string.paste_here),
+                        onLongClick = {
+                            taskManager.runAllCopyTasks(CopyTaskParameters(tab.activeFolder))
+                        }
                     ) {
                         taskManager.runTask(
                             mostRecentCopyTask.id,
@@ -495,6 +551,7 @@ fun RowScope.BottomOptionsBarButton(
     imageVector: ImageVector,
     text: String,
     view: @Composable () -> Unit = {},
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val preferencesManager = globalClass.preferencesManager
@@ -502,9 +559,10 @@ fun RowScope.BottomOptionsBarButton(
     Column(
         modifier = Modifier
             .weight(1f)
-            .clickable {
-                onClick()
-            }
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center

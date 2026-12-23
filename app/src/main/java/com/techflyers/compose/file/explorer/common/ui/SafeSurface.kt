@@ -19,12 +19,13 @@ import androidx.compose.ui.Modifier
 @Composable
 fun SafeSurface(
     enableStatusBarsPadding: Boolean = true,
+    enableNavigationBarsPadding: Boolean = true,
     content: @Composable () -> Unit
 ) {
     Surface(
         modifier = Modifier
             .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.navigationBars)
+            .then(if (enableNavigationBarsPadding) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
             .windowInsetsPadding(WindowInsets.ime),
         color = colorScheme.surfaceContainerLowest
     ) {

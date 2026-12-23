@@ -283,7 +283,7 @@ class MainActivity : BaseActivity() {
 
                     ModalNavigationDrawer(
                         drawerState = drawerState,
-                        gesturesEnabled = drawerState.isOpen || !globalClass.preferencesManager.disableNavigationGestures,
+                        gesturesEnabled = drawerState.isOpen,
                         drawerContent = {
                             NFileDrawerContent(
                                 drawerState = drawerState,
@@ -294,37 +294,91 @@ class MainActivity : BaseActivity() {
                         }
                     ) {
                         val density = androidx.compose.ui.platform.LocalDensity.current
-                        val edgeSwipeThresholdPx = with(density as Density) { 24.dp.toPx() }
-                        val dragThresholdPx = with(density as Density) { 48.dp.toPx() }
+                        val gestureSensitivity = globalClass.preferencesManager.gestureSensitivityPercent
+                        val edgeSwipeThresholdPx = with(density as Density) { 28.dp.toPx() }
+                        val openThresholdPx = with(density as Density) {
+                            com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity
+                                .scaledDistance(
+                                    com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity.BASE_DRAWER_OPEN_DP,
+                                    gestureSensitivity
+                                ).dp.toPx()
+                        }
+                        val drawerOpenVelocityPx = com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity
+                            .scaledVelocity(
+                                com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity.BASE_DRAWER_VELOCITY_PX,
+                                gestureSensitivity
+                            )
+                        val viewConfiguration = androidx.compose.ui.platform.LocalViewConfiguration.current
                         val isLandscape = LocalConfiguration.current.orientation ==
                             android.content.res.Configuration.ORIENTATION_LANDSCAPE
 
                         Column(
                             Modifier
                                 .fillMaxSize()
-                                .pointerInput(drawerState.isOpen) {
-                                    if (drawerState.isOpen) return@pointerInput
+                                .pointerInput(
+                                    drawerState.isOpen,
+                                    globalClass.preferencesManager.disableNavigationGestures,
+                                    gestureSensitivity
+                                ) {
+                                    if (drawerState.isOpen || globalClass.preferencesManager.disableNavigationGestures) {
+                                        return@pointerInput
+                                    }
                                     awaitEachGesture {
                                         val down = awaitFirstDown(
                                             requireUnconsumed = false,
                                             pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial
                                         )
                                         if (down.position.x > edgeSwipeThresholdPx) return@awaitEachGesture
-                                        var totalDrag = 0f
-                                        do {
+
+                                        val velocityTracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                                        velocityTracker.addPosition(down.uptimeMillis, down.position)
+                                        var totalX = 0f
+                                        var totalY = 0f
+                                        var lockedHorizontal = false
+                                        var triggeredOpen = false
+
+                                        while (true) {
                                             val event = awaitPointerEvent(
                                                 androidx.compose.ui.input.pointer.PointerEventPass.Initial
                                             )
-                                            val drag = event.changes.firstOrNull()?.positionChange()?.x ?: 0f
-                                            if (drag > 0f) {
-                                                totalDrag += drag
+                                            val change = event.changes.firstOrNull { it.id == down.id }
+                                                ?: event.changes.firstOrNull()
+                                                ?: break
+                                            if (!change.pressed) {
+                                                val velX = velocityTracker.calculateVelocity().x
+                                                if (lockedHorizontal && !triggeredOpen && (totalX > openThresholdPx || velX > drawerOpenVelocityPx)) {
+                                                    drawerScope.launch { drawerState.open() }
+                                                }
+                                                break
+                                            }
+                                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                            val delta = change.positionChange()
+                                            totalX += delta.x
+                                            totalY += delta.y
+
+                                            if (!lockedHorizontal) {
+                                                val absX = kotlin.math.abs(totalX)
+                                                val absY = kotlin.math.abs(totalY)
+                                                if (absY > viewConfiguration.touchSlop && absY > absX * 1.1f) {
+                                                    // Vertical scroll intent: release cleanly without jerking drawer or list.
+                                                    return@awaitEachGesture
+                                                }
+                                                if (totalX < -viewConfiguration.touchSlop) {
+                                                    return@awaitEachGesture
+                                                }
+                                                if (totalX > viewConfiguration.touchSlop && totalX > absY * 1.25f) {
+                                                    lockedHorizontal = true
+                                                }
+                                            }
+
+                                            if (lockedHorizontal) {
                                                 event.changes.forEach { it.consume() }
+                                                if (!triggeredOpen && totalX > openThresholdPx) {
+                                                    triggeredOpen = true
+                                                    drawerScope.launch { drawerState.open() }
+                                                }
                                             }
-                                            if (totalDrag > dragThresholdPx) {
-                                                drawerScope.launch { drawerState.open() }
-                                                return@awaitEachGesture
-                                            }
-                                        } while (event.changes.any { it.pressed })
+                                        }
                                     }
                                 }
                         ) {
@@ -578,7 +632,15 @@ class MainActivity : BaseActivity() {
             }
 
             var overscrollAmount by remember { mutableFloatStateOf(0f) }
-            val threshold = 100f
+            val gestureSensitivity = globalClass.preferencesManager.gestureSensitivityPercent
+            val overscrollDensity = androidx.compose.ui.platform.LocalDensity.current
+            val threshold = with(overscrollDensity) {
+                com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity
+                    .scaledDistance(
+                        com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity.BASE_NEW_TAB_OVERSCROLL_DP,
+                        gestureSensitivity
+                    ).dp.toPx()
+            }
             val animationScope = rememberCoroutineScope()
             var isAnimatingBack by remember { mutableStateOf(false) }
 
@@ -595,7 +657,7 @@ class MainActivity : BaseActivity() {
                 }
             }
 
-            val nestedScrollConnection = remember(gesturesEnabled) {
+            val nestedScrollConnection = remember(gesturesEnabled, threshold) {
                 object : NestedScrollConnection {
                     override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                         if (!gesturesEnabled) return Offset.Zero
@@ -658,8 +720,33 @@ class MainActivity : BaseActivity() {
                     .weight(1f)
                     .fillMaxWidth()
             ) {
+                val pagerSnapThreshold = com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity
+                    .pagerSnapThreshold(gestureSensitivity)
+                val pagerMinVelOffset = com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity
+                    .pagerMinVelocityOffset(gestureSensitivity)
+                val defaultPagerFling = androidx.compose.foundation.pager.PagerDefaults.flingBehavior(
+                    state = pagerState,
+                    snapPositionalThreshold = pagerSnapThreshold
+                )
+                val reducedSensitivityFling = remember(defaultPagerFling, pagerState, pagerMinVelOffset) {
+                    object : androidx.compose.foundation.gestures.TargetedFlingBehavior {
+                        override suspend fun androidx.compose.foundation.gestures.ScrollScope.performFling(
+                            initialVelocity: Float,
+                            onRemainingDistanceUpdated: (Float) -> Unit
+                        ): Float {
+                            // Require a longer drag before velocity alone flips tabs.
+                            val effectiveVelocity =
+                                if (kotlin.math.abs(pagerState.currentPageOffsetFraction) < pagerMinVelOffset) 0f
+                                else initialVelocity
+                            return with(defaultPagerFling) {
+                                performFling(effectiveVelocity, onRemainingDistanceUpdated)
+                            }
+                        }
+                    }
+                }
                 HorizontalPager(
                     state = pagerState,
+                    flingBehavior = reducedSensitivityFling,
                     // Disable swipe-to-switch-tab when navigation gestures are off
                     userScrollEnabled = gesturesEnabled && manager.activeDragSourceTab == null,
                     modifier = Modifier

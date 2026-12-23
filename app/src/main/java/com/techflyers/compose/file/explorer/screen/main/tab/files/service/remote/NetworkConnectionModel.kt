@@ -28,6 +28,8 @@ data class NetworkConnectionModel(
     val sftpCompression: Boolean? = false,
     val smbDomain: String? = "",
     val smbEnableSmb2: Boolean? = true,
+    val smbEncryptData: Boolean? = null, // null = auto (retry with SMBv3 encryption on Access Denied), true = require, false = off
+    val smbHideAdminShares: Boolean? = false,
     val showThumbnails: Boolean? = false // off by default: downloads images over the network
 ) {
     val effectiveTransferMode: String get() = transferMode?.ifBlank { "BINARY" } ?: "BINARY"
@@ -44,5 +46,6 @@ data class NetworkConnectionModel(
     val effectiveSftpCompression: Boolean get() = sftpCompression ?: false
     val effectiveSmbDomain: String get() = smbDomain ?: ""
     val effectiveSmbEnableSmb2: Boolean get() = smbEnableSmb2 ?: true
+    val effectiveSmbHideAdminShares: Boolean get() = smbHideAdminShares ?: false
     val effectiveShowThumbnails: Boolean get() = showThumbnails ?: false
 }

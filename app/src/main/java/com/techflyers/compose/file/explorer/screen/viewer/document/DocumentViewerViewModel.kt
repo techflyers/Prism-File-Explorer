@@ -4,7 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
-import android.text.format.Formatter
+import com.techflyers.compose.file.explorer.common.toFormattedSize
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -209,8 +209,8 @@ class DocumentViewerViewModel(application: Application) : AndroidViewModel(appli
                             lastProgressTimestamp = System.currentTimeMillis()
                         }
                         val pct = if (total > 0) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-                        val mbDone = Formatter.formatFileSize(context, done)
-                        val mbTotal = Formatter.formatFileSize(context, total)
+                        val mbDone = done.toFormattedSize()
+                        val mbTotal = total.toFormattedSize()
                         _uiState.update {
                             it.copy(
                                 showOfficeDownloadPrompt = false,
@@ -372,7 +372,7 @@ class DocumentViewerViewModel(application: Application) : AndroidViewModel(appli
     private suspend fun openPdfInternal(pdfUri: Uri, renderedByLibreOffice: Boolean) {
         try {
             val doc = pdfViewer.open(context, pdfUri)
-            val sizeStr = Formatter.formatFileSize(context, doc.sizeBytes)
+            val sizeStr = doc.sizeBytes.toFormattedSize()
 
             _uiState.update {
                 it.copy(

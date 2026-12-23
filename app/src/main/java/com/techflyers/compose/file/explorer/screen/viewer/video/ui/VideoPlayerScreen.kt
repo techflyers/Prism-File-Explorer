@@ -24,8 +24,11 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import android.view.WindowManager
+import com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -191,16 +194,64 @@ fun VideoPlayerScreen(
     var playerWidth by remember { mutableStateOf(0) }
     var playerHeight by remember { mutableStateOf(0) }
 
-    // Infinite Zoom & Pan state for the video surface
+    // Infinite Zoom, Pan & Rotation state for the video surface
     var videoZoomScale by remember { mutableFloatStateOf(1f) }
     var videoZoomOffsetX by remember { mutableFloatStateOf(0f) }
     var videoZoomOffsetY by remember { mutableFloatStateOf(0f) }
+    var videoRotationAngle by remember { mutableFloatStateOf(0f) }
+    var rawVideoRotationAngle by remember { mutableFloatStateOf(0f) }
+    var isHolding2xSpeed by remember { mutableStateOf(false) }
+    var preHoldPlaybackSpeed by remember { mutableFloatStateOf(1.0f) }
 
     LaunchedEffect(videoUri, playerState.currentPlaylistIndex) {
         videoZoomScale = 1f
         videoZoomOffsetX = 0f
         videoZoomOffsetY = 0f
+        videoRotationAngle = 0f
+        rawVideoRotationAngle = 0f
     }
+
+    // Keep screen on while video is playing (#196)
+    DisposableEffect(playerState.isPlaying, playerState.isInPictureInPicture) {
+        val window = (context as? Activity)?.window
+        if (playerState.isPlaying || playerState.isInPictureInPicture) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    fun snapRotationAngle(raw: Float): Float {
+        val normalized = ((raw % 360f) + 360f) % 360f
+        val nearest = listOf(0f, 90f, 180f, 270f, 360f).minByOrNull { abs(normalized - it) } ?: 0f
+        return if (abs(normalized - nearest) <= 6f) nearest % 360f else normalized
+    }
+
+    val mediaQueueSession = remember {
+        (context as? Activity)?.intent?.let {
+            MediaQueueManager.getSession(it.getStringExtra(MediaQueueManager.EXTRA_MEDIA_QUEUE_ID))
+        }
+    }
+    val initialMediaQueueIndex = remember {
+        (context as? Activity)?.intent?.getIntExtra(MediaQueueManager.EXTRA_MEDIA_QUEUE_INDEX, -1) ?: -1
+    }
+    val openedFromQueueViewer = remember {
+        (context as? Activity)?.intent?.getBooleanExtra(MediaQueueManager.EXTRA_OPENED_FROM_QUEUE_VIEWER, false) == true
+    }
+    var mediaQueueIndex by remember { mutableStateOf(initialMediaQueueIndex) }
+    val activePlaylistUri = playerState.playlist.getOrNull(playerState.currentPlaylistIndex) ?: videoUri
+    LaunchedEffect(activePlaylistUri, mediaQueueSession) {
+        val mq = mediaQueueSession ?: return@LaunchedEffect
+        val matched = mq.entries.indexOfFirst { it.uri == activePlaylistUri }
+        if (matched >= 0) {
+            mediaQueueIndex = matched
+            mq.lastActiveIndex = matched
+        }
+    }
+    val hasMixedQueueNav = mediaQueueSession != null && mediaQueueSession.entries.size > 1
 
     fun applyVideoZoomTransform(zoomChange: Float, panChange: Offset, centroid: Offset) {
         if (playerWidth <= 0 || playerHeight <= 0) return
@@ -227,6 +278,22 @@ fun VideoPlayerScreen(
         videoZoomScale = newScale
         videoZoomOffsetX = rawOffsetX.coerceIn(-maxOffsetX, maxOffsetX)
         videoZoomOffsetY = rawOffsetY.coerceIn(-maxOffsetY, maxOffsetY)
+    }
+
+    fun cycleVideoDoubleTapZoom(positionX: Float) {
+        val nextScale = when {
+            videoZoomScale < 1.25f -> 1.5f
+            videoZoomScale < 2.0f -> 2.5f
+            else -> 1.0f
+        }
+        if (nextScale <= 1.01f) {
+            videoZoomScale = 1f
+            videoZoomOffsetX = 0f
+            videoZoomOffsetY = 0f
+        } else {
+            val factor = nextScale / videoZoomScale.coerceAtLeast(1f)
+            applyVideoZoomTransform(factor, Offset.Zero, Offset(positionX, playerHeight / 2f))
+        }
     }
 
     // Lock State
@@ -322,32 +389,27 @@ fun VideoPlayerScreen(
 
     fun adjustBrightness(delta: Float) {
         val act = context as? Activity ?: return
-        val lp = act.window.attributes
+        val step = com.techflyers.compose.file.explorer.screen.viewer.media.BrightnessControlHelper
+            .computeNextBrightness(
+                baseBrightness = gestureAccumulatedBrightness,
+                deltaFraction = delta,
+                systemBrightness = gestureSystemBrightness,
+                wasAutomatic = gestureBrightnessIsAutomatic,
+                reachedAutoDuringGesture = gestureReachedAutomaticDuringGesture
+            )
+        com.techflyers.compose.file.explorer.screen.viewer.media.BrightnessControlHelper
+            .applyBrightness(
+                activity = act,
+                step = step,
+                useSystemBrightness = globalClass.preferencesManager.useSystemBrightness
+            )
 
-        if (gestureBrightnessIsAutomatic && gestureReachedAutomaticDuringGesture && delta >= 0f) {
-            lp.screenBrightness = -1f
-            act.window.attributes = lp
-            activeGestureType = "brightness"
-            gestureValue = gestureSystemBrightness
-            return
-        }
-
-        val baseBrightness = if (gestureBrightnessIsAutomatic) {
-            gestureSystemBrightness
-        } else {
-            gestureAccumulatedBrightness
-        }
-        val nextBrightness = (baseBrightness - delta).coerceIn(0f, 1f)
-        val useAutomaticBrightness = nextBrightness <= 0f
-        lp.screenBrightness = if (useAutomaticBrightness) -1f else nextBrightness
-        act.window.attributes = lp
-
-        gestureBrightnessIsAutomatic = useAutomaticBrightness
-        gestureReachedAutomaticDuringGesture = useAutomaticBrightness
-        gestureAccumulatedBrightness = if (useAutomaticBrightness) 0f else nextBrightness
+        gestureBrightnessIsAutomatic = step.isAutomatic
+        gestureReachedAutomaticDuringGesture = step.isAutomatic
+        gestureAccumulatedBrightness = if (step.isAutomatic) 0f else step.hudFraction
 
         activeGestureType = "brightness"
-        gestureValue = if (useAutomaticBrightness) gestureSystemBrightness else nextBrightness
+        gestureValue = step.hudFraction
     }
 
     fun adjustVolume(delta: Float) {
@@ -450,10 +512,19 @@ fun VideoPlayerScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            scaleX = videoZoomScale
-                            scaleY = videoZoomScale
+                            val rad = Math.toRadians(videoRotationAngle.toDouble())
+                            val cosA = abs(kotlin.math.cos(rad)).toFloat()
+                            val sinA = abs(kotlin.math.sin(rad)).toFloat()
+                            val fitComp = if (playerWidth > 0 && playerHeight > 0 && (sinA > 0.01f)) {
+                                val aspect = playerWidth.toFloat() / playerHeight.toFloat()
+                                val reqScale = maxOf(cosA + sinA * aspect, cosA + sinA / aspect)
+                                if (reqScale > 1f) 1f / reqScale else 1f
+                            } else 1f
+                            scaleX = videoZoomScale * fitComp
+                            scaleY = videoZoomScale * fitComp
                             translationX = videoZoomOffsetX
                             translationY = videoZoomOffsetY
+                            rotationZ = videoRotationAngle
                         }
                 )
             } else if (playerState.usePlatformPlayerFallback) {
@@ -481,10 +552,19 @@ fun VideoPlayerScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            scaleX = videoZoomScale
-                            scaleY = videoZoomScale
+                            val rad = Math.toRadians(videoRotationAngle.toDouble())
+                            val cosA = abs(kotlin.math.cos(rad)).toFloat()
+                            val sinA = abs(kotlin.math.sin(rad)).toFloat()
+                            val fitComp = if (playerWidth > 0 && playerHeight > 0 && (sinA > 0.01f)) {
+                                val aspect = playerWidth.toFloat() / playerHeight.toFloat()
+                                val reqScale = maxOf(cosA + sinA * aspect, cosA + sinA / aspect)
+                                if (reqScale > 1f) 1f / reqScale else 1f
+                            } else 1f
+                            scaleX = videoZoomScale * fitComp
+                            scaleY = videoZoomScale * fitComp
                             translationX = videoZoomOffsetX
                             translationY = videoZoomOffsetY
+                            rotationZ = videoRotationAngle
                         }
                 )
             } else {
@@ -510,16 +590,41 @@ fun VideoPlayerScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            scaleX = videoZoomScale
-                            scaleY = videoZoomScale
+                            val rad = Math.toRadians(videoRotationAngle.toDouble())
+                            val cosA = abs(kotlin.math.cos(rad)).toFloat()
+                            val sinA = abs(kotlin.math.sin(rad)).toFloat()
+                            val fitComp = if (playerWidth > 0 && playerHeight > 0 && (sinA > 0.01f)) {
+                                val aspect = playerWidth.toFloat() / playerHeight.toFloat()
+                                val reqScale = maxOf(cosA + sinA * aspect, cosA + sinA / aspect)
+                                if (reqScale > 1f) 1f / reqScale else 1f
+                            } else 1f
+                            scaleX = videoZoomScale * fitComp
+                            scaleY = videoZoomScale * fitComp
                             translationX = videoZoomOffsetX
                             translationY = videoZoomOffsetY
+                            rotationZ = videoRotationAngle
                         }
                 )
             }
 
             // Gesture Detector Overlay
             if (!playerState.isInPictureInPicture && playerHeight > 0 && playerWidth > 0) {
+                if (isHolding2xSpeed) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 28.dp)
+                    ) {
+                        Text(
+                            text = "2× ▸▸",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -532,6 +637,34 @@ fun VideoPlayerScreen(
                                 if (!isLocked) {
                                     applyVideoZoomTransform(zoomChange, panChange, centroid)
                                     interactionCount++
+                                }
+                            },
+                            onRotate = { rotationDelta ->
+                                if (!isLocked) {
+                                    rawVideoRotationAngle = ((rawVideoRotationAngle + rotationDelta) % 360f + 360f) % 360f
+                                    videoRotationAngle = snapRotationAngle(rawVideoRotationAngle)
+                                    interactionCount++
+                                }
+                            },
+                            onQuickZoomDelta = { deltaY ->
+                                if (!isLocked && playerHeight > 0) {
+                                    val factor = (1f + (deltaY / (playerHeight * 0.45f))).coerceIn(0.85f, 1.18f)
+                                    applyVideoZoomTransform(factor, Offset.Zero, Offset(playerWidth / 2f, playerHeight / 2f))
+                                    interactionCount++
+                                }
+                            },
+                            onLongPressSpeedStart = {
+                                if (!isLocked && playerState.isPlaying && !isHolding2xSpeed) {
+                                    preHoldPlaybackSpeed = playerState.playbackSpeed
+                                    isHolding2xSpeed = true
+                                    videoPlayerInstance.setPlaybackSpeed(2.0f)
+                                    interactionCount++
+                                }
+                            },
+                            onLongPressSpeedEnd = {
+                                if (isHolding2xSpeed) {
+                                    isHolding2xSpeed = false
+                                    videoPlayerInstance.setPlaybackSpeed(preHoldPlaybackSpeed)
                                 }
                             },
                             onTap = {
@@ -550,8 +683,11 @@ fun VideoPlayerScreen(
                                     unlockInteractionCount++
                                     globalClass.showMsg(R.string.controls_locked_hint)
                                 } else {
-                                    val offsetMs = if (positionX < playerWidth / 2f) -10_000L else 10_000L
-                                    videoPlayerInstance.seekBy(offsetMs)
+                                    when {
+                                        positionX < playerWidth * 0.30f -> videoPlayerInstance.seekBy(-10_000L)
+                                        positionX > playerWidth * 0.70f -> videoPlayerInstance.seekBy(10_000L)
+                                        else -> cycleVideoDoubleTapZoom(positionX)
+                                    }
                                     interactionCount++
                                 }
                             },
@@ -561,22 +697,21 @@ fun VideoPlayerScreen(
                                     if (positionX < playerWidth / 2) {
                                         val act = context as? Activity
                                         val lp = act?.window?.attributes
-                                        val currentBrightness = if (lp == null || lp.screenBrightness < 0) {
-                                            try {
-                                                android.provider.Settings.System.getInt(
-                                                    context.contentResolver,
-                                                    android.provider.Settings.System.SCREEN_BRIGHTNESS
-                                                ) / 255f
-                                            } catch (_: Exception) {
-                                                0.5f
-                                            }
+                                        val usingSystem = com.techflyers.compose.file.explorer.screen.viewer.media.BrightnessControlHelper
+                                            .canWriteSystemBrightness(context, globalClass.preferencesManager.useSystemBrightness)
+                                        val systemBrightness = com.techflyers.compose.file.explorer.screen.viewer.media.BrightnessControlHelper
+                                            .readSystemBrightnessFraction(context)
+                                        val systemAuto = com.techflyers.compose.file.explorer.screen.viewer.media.BrightnessControlHelper
+                                            .isSystemBrightnessAutomatic(context)
+                                        val isAuto = if (usingSystem) systemAuto else (lp == null || lp.screenBrightness < 0f)
+                                        val currentBrightness = if (usingSystem || lp == null || lp.screenBrightness < 0f) {
+                                            systemBrightness
                                         } else {
-                                            lp.screenBrightness
+                                            lp.screenBrightness.coerceIn(0f, 1f)
                                         }
-                                        val normalizedBrightness = currentBrightness.coerceIn(0f, 1f)
-                                        gestureSystemBrightness = normalizedBrightness
-                                        gestureAccumulatedBrightness = normalizedBrightness
-                                        gestureBrightnessIsAutomatic = lp == null || lp.screenBrightness < 0f
+                                        gestureSystemBrightness = systemBrightness
+                                        gestureAccumulatedBrightness = currentBrightness
+                                        gestureBrightnessIsAutomatic = isAuto
                                         gestureReachedAutomaticDuringGesture = false
                                     } else {
                                         val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
@@ -628,12 +763,20 @@ fun VideoPlayerScreen(
                         videoPlayerInstance.setControlsVisible(false)
                     },
                     onBackgroundDoubleTap = { positionX ->
-                        val offsetMs = if (positionX < playerWidth / 2f) -10_000L else 10_000L
-                        videoPlayerInstance.seekBy(offsetMs)
+                        when {
+                            positionX < playerWidth * 0.30f -> videoPlayerInstance.seekBy(-10_000L)
+                            positionX > playerWidth * 0.70f -> videoPlayerInstance.seekBy(10_000L)
+                            else -> cycleVideoDoubleTapZoom(positionX)
+                        }
                         interactionCount++
                     },
                     onBackgroundTransform = { zoomChange, panChange, centroid ->
                         applyVideoZoomTransform(zoomChange, panChange, centroid)
+                        interactionCount++
+                    },
+                    onBackgroundRotate = { rotationDelta ->
+                        rawVideoRotationAngle = ((rawVideoRotationAngle + rotationDelta) % 360f + 360f) % 360f
+                        videoRotationAngle = snapRotationAngle(rawVideoRotationAngle)
                         interactionCount++
                     },
                     onBackgroundHorizontalDragStart = { startHorizontalSeek() },
@@ -777,11 +920,77 @@ fun VideoPlayerScreen(
                         }
                         interactionCount++
                     },
+                    forceHasPrevious = hasMixedQueueNav,
+                    forceHasNext = hasMixedQueueNav,
                     onPlayNext = {
+                        val mq = mediaQueueSession
+                        if (mq != null && mediaQueueIndex >= 0 && mq.entries.isNotEmpty()) {
+                            val nextIdx = (mediaQueueIndex + 1) % mq.entries.size
+                            val nextEntry = mq.entries[nextIdx]
+                            if (nextEntry.kind != com.techflyers.compose.file.explorer.screen.viewer.media.MediaKind.VIDEO) {
+                                if (MediaQueueManager.shouldFinishToExistingQueueViewer(nextEntry.kind, openedFromQueueViewer)) {
+                                    mq.lastActiveIndex = nextIdx
+                                    (context as? Activity)?.let { act ->
+                                        act.finish()
+                                        @Suppress("DEPRECATION")
+                                        act.overridePendingTransition(0, 0)
+                                    }
+                                } else {
+                                    MediaQueueManager.openEntry(
+                                        context,
+                                        mq,
+                                        nextIdx,
+                                        replaceCurrent = true,
+                                        openedFromQueueViewer = openedFromQueueViewer
+                                    )
+                                }
+                                return@VideoControls
+                            }
+                            val playlistIdx = playerState.playlist.indexOfFirst { it == nextEntry.uri }
+                            mediaQueueIndex = nextIdx
+                            mq.lastActiveIndex = nextIdx
+                            if (playlistIdx >= 0) {
+                                videoPlayerInstance.playPlaylistItem(playlistIdx)
+                                interactionCount++
+                                return@VideoControls
+                            }
+                        }
                         videoPlayerInstance.playNext()
                         interactionCount++
                     },
                     onPlayPrevious = {
+                        val mq = mediaQueueSession
+                        if (mq != null && mediaQueueIndex >= 0 && mq.entries.isNotEmpty()) {
+                            val prevIdx = ((mediaQueueIndex - 1) + mq.entries.size) % mq.entries.size
+                            val prevEntry = mq.entries[prevIdx]
+                            if (prevEntry.kind != com.techflyers.compose.file.explorer.screen.viewer.media.MediaKind.VIDEO) {
+                                if (MediaQueueManager.shouldFinishToExistingQueueViewer(prevEntry.kind, openedFromQueueViewer)) {
+                                    mq.lastActiveIndex = prevIdx
+                                    (context as? Activity)?.let { act ->
+                                        act.finish()
+                                        @Suppress("DEPRECATION")
+                                        act.overridePendingTransition(0, 0)
+                                    }
+                                } else {
+                                    MediaQueueManager.openEntry(
+                                        context,
+                                        mq,
+                                        prevIdx,
+                                        replaceCurrent = true,
+                                        openedFromQueueViewer = openedFromQueueViewer
+                                    )
+                                }
+                                return@VideoControls
+                            }
+                            val playlistIdx = playerState.playlist.indexOfFirst { it == prevEntry.uri }
+                            mediaQueueIndex = prevIdx
+                            mq.lastActiveIndex = prevIdx
+                            if (playlistIdx >= 0) {
+                                videoPlayerInstance.playPlaylistItem(playlistIdx)
+                                interactionCount++
+                                return@VideoControls
+                            }
+                        }
                         videoPlayerInstance.playPrevious()
                         interactionCount++
                     },
@@ -955,7 +1164,7 @@ fun VideoPlayerScreen(
                             text = if (activeGestureType == "brightness" && gestureBrightnessIsAutomatic) {
                                 stringResource(R.string.auto_brightness)
                             } else {
-                                "${(gestureValue * 100).toInt()}%"
+                                "${kotlin.math.round(gestureValue * 100).toInt()}%"
                             },
                             color = Color.White,
                             style = MaterialTheme.typography.bodyMedium,
@@ -1349,6 +1558,10 @@ fun Modifier.videoPlayerGestureDetector(
     playerHeight: Int,
     isZoomed: () -> Boolean,
     onTransform: (zoomChange: Float, panChange: Offset, centroid: Offset) -> Unit,
+    onRotate: (rotationDelta: Float) -> Unit = {},
+    onQuickZoomDelta: (deltaY: Float) -> Unit = {},
+    onLongPressSpeedStart: () -> Unit = {},
+    onLongPressSpeedEnd: () -> Unit = {},
     onTap: () -> Unit,
     onDoubleTap: (positionX: Float) -> Unit,
     onDragStart: (positionX: Float) -> Unit,
@@ -1369,27 +1582,64 @@ fun Modifier.videoPlayerGestureDetector(
             )
         }
         .pointerInput(enabled, playerWidth, playerHeight) {
+            var lastTapUpTimeMs = 0L
+            var lastTapUpPos = Offset.Zero
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val pointerId = down.id
+                val downTimeMs = down.uptimeMillis
+                val isSecondTapCandidate = (downTimeMs - lastTapUpTimeMs) in 0L..viewConfiguration.doubleTapTimeoutMillis &&
+                    (down.position - lastTapUpPos).getDistance() <= viewConfiguration.touchSlop * 4f
                 var isDragging = false
                 var isHorizontalSeeking = false
                 var isPanningZoom = false
+                var isQuickZooming = false
+                var isLongPressing = false
+                var hasMovedPastSlop = false
                 var wasMultiTouch = false
                 val touchSlop = viewConfiguration.touchSlop
+                val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
                 val startY = down.position.y
                 val startX = down.position.x
 
                 while (true) {
-                    val event = awaitPointerEvent()
+                    val event = if (!hasMovedPastSlop && !isLongPressing && !isDragging && !isHorizontalSeeking && !isQuickZooming && !isPanningZoom && !wasMultiTouch && !isSecondTapCandidate) {
+                        val remaining = (longPressTimeoutMs - (android.os.SystemClock.uptimeMillis() - downTimeMs)).coerceAtLeast(1L)
+                        val timed = withTimeoutOrNull(remaining) {
+                            awaitPointerEvent()
+                        }
+                        if (timed == null) {
+                            isLongPressing = true
+                            onLongPressSpeedStart()
+                            continue
+                        }
+                        timed
+                    } else {
+                        awaitPointerEvent()
+                    }
                     val pressedCount = event.changes.count { it.pressed }
                     if (pressedCount == 0) {
+                        if (isLongPressing) {
+                            isLongPressing = false
+                            onLongPressSpeedEnd()
+                            event.changes.forEach { it.consume() }
+                        }
                         if (isDragging) onDragEnd()
                         if (isHorizontalSeeking) onHorizontalDragEnd()
+                        if (!wasMultiTouch && !isDragging && !isHorizontalSeeking && !isQuickZooming && !isPanningZoom && !hasMovedPastSlop) {
+                            lastTapUpTimeMs = event.changes.firstOrNull()?.uptimeMillis ?: android.os.SystemClock.uptimeMillis()
+                            lastTapUpPos = down.position
+                        } else {
+                            lastTapUpTimeMs = 0L
+                        }
                         break
                     }
 
                     if (pressedCount > 1 || event.changes.size > 1) {
+                        if (isLongPressing) {
+                            isLongPressing = false
+                            onLongPressSpeedEnd()
+                        }
                         if (isDragging) {
                             isDragging = false
                             onDragEnd()
@@ -1402,8 +1652,12 @@ fun Modifier.videoPlayerGestureDetector(
                         val zoomChange = event.calculateZoom()
                         val panChange = event.calculatePan()
                         val centroid = event.calculateCentroid(useCurrent = false)
+                        val rotChange = event.calculateRotation()
                         if (zoomChange != 1f || panChange != Offset.Zero) {
                             onTransform(zoomChange, panChange, centroid)
+                        }
+                        if (abs(rotChange) > 0.2f) {
+                            onRotate(rotChange)
                         }
                         event.changes.forEach { change ->
                             if (change.positionChange() != Offset.Zero) {
@@ -1419,15 +1673,33 @@ fun Modifier.videoPlayerGestureDetector(
 
                     val change = event.changes.firstOrNull { it.id == pointerId }
                     if (change == null || change.changedToUp()) {
+                        if (isLongPressing) {
+                            isLongPressing = false
+                            onLongPressSpeedEnd()
+                            change?.consume()
+                        }
                         if (isDragging) onDragEnd()
                         if (isHorizontalSeeking) onHorizontalDragEnd()
+                        if (!isDragging && !isHorizontalSeeking && !isQuickZooming && !isPanningZoom && !hasMovedPastSlop) {
+                            lastTapUpTimeMs = change?.uptimeMillis ?: android.os.SystemClock.uptimeMillis()
+                            lastTapUpPos = down.position
+                        } else {
+                            lastTapUpTimeMs = 0L
+                        }
                         break
                     }
 
-                    if (!isDragging && !isPanningZoom && !isHorizontalSeeking) {
+                    if (!isDragging && !isPanningZoom && !isHorizontalSeeking && !isQuickZooming && !isLongPressing) {
                         val dragY = change.position.y - startY
                         val dragX = change.position.x - startX
-                        if (abs(dragY) > touchSlop && abs(dragY) > abs(dragX)) {
+                        if (abs(dragX) > touchSlop || abs(dragY) > touchSlop) {
+                            hasMovedPastSlop = true
+                        }
+                        if (isSecondTapCandidate && abs(dragY) > touchSlop && abs(dragY) > abs(dragX)) {
+                            isQuickZooming = true
+                            onQuickZoomDelta(dragY)
+                            change.consume()
+                        } else if (abs(dragY) > touchSlop && abs(dragY) > abs(dragX)) {
                             isDragging = true
                             onDragStart(startX)
                             change.consume()
@@ -1441,7 +1713,19 @@ fun Modifier.videoPlayerGestureDetector(
                                 onHorizontalDrag(dragX)
                             }
                             change.consume()
+                        } else if (!hasMovedPastSlop && (change.uptimeMillis - downTimeMs) >= longPressTimeoutMs) {
+                            isLongPressing = true
+                            onLongPressSpeedStart()
+                            change.consume()
                         }
+                    } else if (isLongPressing) {
+                        change.consume()
+                    } else if (isQuickZooming) {
+                        val deltaY = change.positionChange().y
+                        if (deltaY != 0f) {
+                            onQuickZoomDelta(deltaY)
+                        }
+                        change.consume()
                     } else if (isDragging) {
                         val deltaY = change.positionChange().y
                         onVerticalDrag(startX, deltaY)
@@ -1472,6 +1756,7 @@ fun VideoControls(
     onBackgroundTap: () -> Unit,
     onBackgroundDoubleTap: (positionX: Float) -> Unit = {},
     onBackgroundTransform: (zoomChange: Float, panChange: Offset, centroid: Offset) -> Unit = { _, _, _ -> },
+    onBackgroundRotate: (rotationDelta: Float) -> Unit = {},
     onBackgroundHorizontalDragStart: () -> Unit = {},
     onBackgroundHorizontalDrag: (dragAmount: Float) -> Unit = {},
     onBackgroundHorizontalDragEnd: () -> Unit = {},
@@ -1492,6 +1777,8 @@ fun VideoControls(
     onSubtitleClick: () -> Unit = {},
     onPlayNext: () -> Unit,
     onPlayPrevious: () -> Unit,
+    forceHasPrevious: Boolean = false,
+    forceHasNext: Boolean = false,
     onOpenWith: (() -> Unit)? = null,
     onEditVideo: () -> Unit = {},
     onShare: () -> Unit = {},
@@ -1539,8 +1826,12 @@ fun VideoControls(
                                     val zoomChange = event.calculateZoom()
                                     val panChange = event.calculatePan()
                                     val centroid = event.calculateCentroid(useCurrent = false)
+                                    val rotChange = event.calculateRotation()
                                     if (zoomChange != 1f || panChange != Offset.Zero) {
                                         onBackgroundTransform(zoomChange, panChange, centroid)
+                                    }
+                                    if (abs(rotChange) > 0.2f) {
+                                        onBackgroundRotate(rotChange)
                                     }
                                     event.changes.forEach { change ->
                                         if (change.positionChange() != Offset.Zero) {
@@ -1631,8 +1922,8 @@ fun VideoControls(
         ) {
             CenterControls(
                 isPlaying = state.isPlaying,
-                hasPrevious = state.playlist.size > 1 && (state.repeatMode == Player.REPEAT_MODE_ALL || state.currentPlaylistIndex > 0),
-                hasNext = state.playlist.size > 1 && (state.repeatMode == Player.REPEAT_MODE_ALL || state.currentPlaylistIndex < state.playlist.size - 1),
+                hasPrevious = forceHasPrevious || (state.playlist.size > 1 && (state.repeatMode == Player.REPEAT_MODE_ALL || state.currentPlaylistIndex > 0)),
+                hasNext = forceHasNext || (state.playlist.size > 1 && (state.repeatMode == Player.REPEAT_MODE_ALL || state.currentPlaylistIndex < state.playlist.size - 1)),
                 onPlayPause = {
                     onPlayPause()
                     onUserInteraction()

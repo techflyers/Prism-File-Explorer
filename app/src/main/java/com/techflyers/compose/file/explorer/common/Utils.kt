@@ -688,13 +688,63 @@ fun Long.toFormattedDate(
     return SimpleDateFormat(format).format(this)
 }
 
-fun Long.toFormattedSize(): String {
-    if (this <= 0) return "0 B"
-    val units = arrayOf("B", "KiB", "MiB", "GiB", "TiB")
-    val digitGroups = (log10(this.toDouble()) / log10(1024.0)).toInt()
+/**
+ * Formats a timestamp as a concise relative duration (e.g., `"Just now"`, `"5 mins ago"`,
+ * `"5 hrs ago"`, `"2 days ago"`), falling back to [futureOrFallback] for future timestamps.
+ */
+fun formatRelativeTime(
+    timestampMs: Long,
+    nowMs: Long = System.currentTimeMillis(),
+    futureOrFallback: () -> String = { "" }
+): String {
+    if (timestampMs <= 0L) return ""
+    val diffMs = nowMs - timestampMs
+    if (diffMs < -60_000L) return futureOrFallback()
+    if (diffMs < 60_000L) return "Just now"
+
+    val mins = diffMs / 60_000L
+    if (mins < 60L) return if (mins == 1L) "1 min ago" else "$mins mins ago"
+
+    val hrs = diffMs / 3_600_000L
+    if (hrs < 24L) return if (hrs == 1L) "1 hr ago" else "$hrs hrs ago"
+
+    val days = diffMs / 86_400_000L
+    if (days < 7L) return if (days == 1L) "1 day ago" else "$days days ago"
+
+    val weeks = days / 7L
+    if (days < 30L) return if (weeks == 1L) "1 wk ago" else "$weeks wks ago"
+
+    val months = days / 30L
+    if (days < 365L) return if (months == 1L) "1 mo ago" else "$months mos ago"
+
+    val years = days / 365L
+    return if (years == 1L) "1 yr ago" else "$years yrs ago"
+}
+
+fun Long.toRelativeTimeString(nowMs: Long = System.currentTimeMillis()): String =
+    formatRelativeTime(
+        timestampMs = this,
+        nowMs = nowMs,
+        futureOrFallback = { toFormattedDate() }
+    )
+
+fun formatFileSize(bytes: Long, useDecimal: Boolean): String {
+    if (bytes <= 0L) return "0 B"
+    val base = if (useDecimal) 1000.0 else 1024.0
+    val units = if (useDecimal) {
+        arrayOf("B", "KB", "MB", "GB", "TB", "PB")
+    } else {
+        arrayOf("B", "KiB", "MiB", "GiB", "TiB", "PiB")
+    }
+    val digitGroups = (log10(bytes.toDouble()) / log10(base)).toInt().coerceIn(0, units.lastIndex)
     return DecimalFormat("#,##0.#").format(
-        this / 1024.0.pow(digitGroups.toDouble())
+        bytes / base.pow(digitGroups.toDouble())
     ) + " " + units[digitGroups]
+}
+
+fun Long.toFormattedSize(): String {
+    val useDecimal = runCatching { globalClass.preferencesManager.useDecimalFileSizes }.getOrDefault(true)
+    return formatFileSize(this, useDecimal)
 }
 
 fun Long.toFormattedTime(): String {

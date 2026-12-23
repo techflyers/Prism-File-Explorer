@@ -116,6 +116,8 @@ fun TabLayout(
     var lastDragFinishedTime by remember { mutableLongStateOf(0L) }
     val list = remember { mutableStateListOf<Int>() }
     var showClosedTabsHistoryDialog by remember { mutableStateOf(false) }
+    var showResetTabsConfirmDialog by remember { mutableStateOf(false) }
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 
     val reorderableLazyListState = rememberReorderableLazyListState(tabLayoutState) { old, new ->
         if (draggedItem > -1) {
@@ -158,10 +160,20 @@ fun TabLayout(
         verticalAlignment = if (isAtBottom) Alignment.Top else Alignment.Bottom
     ) {
         if (plusOnLeft) {
-            IconButton(
-                onClick = onAddNewTab
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .combinedClickable(
+                        onClick = onAddNewTab,
+                        onLongClick = {
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                            showResetTabsConfirmDialog = true
+                        }
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(imageVector = Icons.Rounded.Add, contentDescription = "Add Tab")
+                Icon(imageVector = Icons.Rounded.Add, contentDescription = "Add Tab (long-press to reset)")
             }
         }
         val viewConfig = LocalViewConfiguration.current
@@ -327,7 +339,14 @@ fun TabLayout(
                                             },
                                             onSwipeUp = {
                                                 if (isAtBottom) mainActivityManager.removeTabAt(index)
-                                            }
+                                            },
+                                            threshold = with(androidx.compose.ui.platform.LocalDensity.current) {
+                                                com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity
+                                                    .scaledDistance(
+                                                        com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity.BASE_TAB_CLOSE_SWIPE_DP,
+                                                        globalClass.preferencesManager.gestureSensitivityPercent
+                                                    ).dp.toPx()
+                                            }.toInt()
                                         )
                                     } else Modifier
                                 ),
@@ -381,12 +400,43 @@ fun TabLayout(
             MoreOptionsButton()
         }
         if (!plusOnLeft) {
-            IconButton(
-                onClick = onAddNewTab
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .combinedClickable(
+                        onClick = onAddNewTab,
+                        onLongClick = {
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                            showResetTabsConfirmDialog = true
+                        }
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(imageVector = Icons.Rounded.Add, contentDescription = "Add Tab")
+                Icon(imageVector = Icons.Rounded.Add, contentDescription = "Add Tab (long-press to reset)")
             }
         }
+    }
+
+    if (showResetTabsConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetTabsConfirmDialog = false },
+            title = { Text("Reset tabs to startup tabs?") },
+            text = { Text("This will close your current open tabs and restore your configured startup tabs.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetTabsConfirmDialog = false
+                        mainActivityManager.resetTabsToStartupTabs()
+                    }
+                ) { Text("Reset") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetTabsConfirmDialog = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            }
+        )
     }
 
     if (showClosedTabsHistoryDialog) {

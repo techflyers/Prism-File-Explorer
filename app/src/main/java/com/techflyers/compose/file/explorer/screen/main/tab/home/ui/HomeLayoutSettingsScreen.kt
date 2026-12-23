@@ -156,6 +156,41 @@ fun HomeLayoutSettingsScreen(
                     .padding(paddingValues)
                     .padding(vertical = 16.dp)
             ) {
+                // Pinned items row/tile toggle
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 12.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Pinned items as rows",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Show pinned items as full-width rows instead of category tiles",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = globalClass.preferencesManager.pinnedFilesAsRows,
+                            onCheckedChange = { globalClass.preferencesManager.pinnedFilesAsRows = it }
+                        )
+                    }
+                }
+
                 // Sections list
                 LazyColumn(
                     state = lazyListState,

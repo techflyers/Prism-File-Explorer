@@ -366,8 +366,16 @@ class FilesTab(
         val query = filterQuery.trim()
         val customHours = customTimeFilterHours
         val hasTimeFilter = selectedTimeFilter != TimeFilterOption.ALL || customHours != null
-        val filtered = if (activeFilters.isNotEmpty() || hasTimeFilter || query.isNotEmpty()) {
-            activeFolderContent.filter { item ->
+        val isFiltered = activeFilters.isNotEmpty() || hasTimeFilter || query.isNotEmpty()
+        val showHidden = globalClass.preferencesManager.showHiddenFiles
+        val manuallyHidden = globalClass.preferencesManager.manuallyHiddenPaths
+        val visibilityFiltered = if (!showHidden && manuallyHidden.isNotEmpty()) {
+            activeFolderContent.filter { it.uniquePath !in manuallyHidden }
+        } else {
+            activeFolderContent.toList()
+        }
+        val filtered = if (isFiltered) {
+            visibilityFiltered.filter { item ->
                 val matchesType = if (activeFilters.isEmpty()) {
                     true
                 } else if (configuredFilters.isNotEmpty()) {
@@ -392,7 +400,7 @@ class FilesTab(
                 matchesType && matchesTime && matchesQuery
             }
         } else {
-            activeFolderContent.toList()
+            visibilityFiltered
         }
 
         val pinnedSet = pinnedPaths.toHashSet()
@@ -465,7 +473,7 @@ class FilesTab(
     suspend fun scrollActiveListBy(delta: Float) {
         withContext(Dispatchers.Main) {
             try {
-                if (viewConfig.viewType == ViewType.GRID) {
+                if (viewConfig.isGridOrGallery()) {
                     activeListState.scrollBy(delta)
                 } else {
                     activeColumnListState.scrollBy(delta)
@@ -474,17 +482,17 @@ class FilesTab(
         }
     }
 
-    private fun getCurrentScrollPosition(): FolderScrollPosition = if (viewConfig.viewType == ViewType.GRID) {
+    private fun getCurrentScrollPosition(): FolderScrollPosition = if (viewConfig.isGridOrGallery()) {
         FolderScrollPosition(
             index = activeListState.firstVisibleItemIndex,
             offset = activeListState.firstVisibleItemScrollOffset,
-            viewType = ViewType.GRID
+            viewType = viewConfig.effectiveViewType()
         )
     } else {
         FolderScrollPosition(
             index = activeColumnListState.firstVisibleItemIndex,
             offset = activeColumnListState.firstVisibleItemScrollOffset,
-            viewType = ViewType.LIST
+            viewType = viewConfig.effectiveViewType()
         )
     }
 
@@ -496,25 +504,27 @@ class FilesTab(
     private fun maxRestorableIndex(itemCount: Int, type: ViewType): Int {
         if (itemCount <= 0) return 0
         return when (type) {
-            ViewType.GRID -> itemCount
-            ViewType.LIST -> {
-                val columns = maxOf(1, viewConfig.columnCount)
+            ViewType.GRID, ViewType.GALLERY -> itemCount
+            ViewType.LIST, ViewType.DETAILED -> {
+                val columns = maxOf(1, viewConfig.effectiveColumnCount())
                 ((itemCount + columns - 1) / columns) - 1
             }
         }.coerceAtLeast(0)
     }
 
     private fun applyFolderScrollRestore(path: String, rememberListState: Boolean, itemCount: Int) {
+        val effectiveType = viewConfig.effectiveViewType()
+        val isGridLike = effectiveType == ViewType.GRID || effectiveType == ViewType.GALLERY
         val saved = (if (rememberListState) savedFolderScrollPositions[path] else null)
-            ?.takeIf { it.viewType == viewConfig.viewType }
+            ?.takeIf { it.viewType == effectiveType }
         val visibleItemCount = minOf(itemCount, contentSnapshot.size)
-        val maxIndex = maxRestorableIndex(visibleItemCount, viewConfig.viewType)
+        val maxIndex = maxRestorableIndex(visibleItemCount, effectiveType)
         val validIndex = saved?.index?.coerceIn(0, maxIndex) ?: 0
         val validOffset = saved?.offset?.coerceAtLeast(0) ?: 0
-        val gridIndex = if (viewConfig.viewType == ViewType.GRID) validIndex else 0
-        val columnIndex = if (viewConfig.viewType == ViewType.LIST) validIndex else 0
-        val gridOffset = if (viewConfig.viewType == ViewType.GRID) validOffset else 0
-        val columnOffset = if (viewConfig.viewType == ViewType.LIST) validOffset else 0
+        val gridIndex = if (isGridLike) validIndex else 0
+        val columnIndex = if (!isGridLike) validIndex else 0
+        val gridOffset = if (isGridLike) validOffset else 0
+        val columnOffset = if (!isGridLike) validOffset else 0
 
         val existingGrid = if (rememberListState) contentListStates[path] else null
         val existingColumn = if (rememberListState) contentColumnListStates[path] else null
@@ -888,9 +898,9 @@ class FilesTab(
             val selectedFolders = selectedFiles.values.count { it.isFolder }
             val selectedFilesCount = selectedFiles.size - selectedFolders
             val parts = mutableListOf<String>()
-            if (selectedFolders > 0) parts.add("📁 $selectedFolders")
-            if (selectedFilesCount > 0) parts.add("📄 $selectedFilesCount")
-            return parts.joinToString("  ")
+            if (selectedFolders > 0) parts.add("$selectedFolders ${if (selectedFolders == 1) "folder" else "folders"}")
+            if (selectedFilesCount > 0) parts.add("$selectedFilesCount ${if (selectedFilesCount == 1) "file" else "files"}")
+            return parts.joinToString(", ")
         }
         val isFiltered = isFilterActive()
         val displayFolders = if (isFiltered) filteredFoldersCount else foldersCount
@@ -906,11 +916,11 @@ class FilesTab(
         }
         val isPagedCapped = !isFiltered && activeFolder is VirtualFileHolder && (activeFolder as VirtualFileHolder).hasMoreContent
         return if (isPagedCapped) {
-            "📄 $displayFiles of many"
+            "$displayFiles of many"
         } else if (displayFolders > 0) {
-            "📁 $displayFolders   📄 $displayFiles"
+            "$displayFolders ${if (displayFolders == 1) "folder" else "folders"} • $displayFiles ${if (displayFiles == 1) "file" else "files"}"
         } else {
-            "📄 $displayFiles"
+            "$displayFiles ${if (displayFiles == 1) "file" else "files"}"
         }
     }
 
@@ -938,7 +948,14 @@ class FilesTab(
         }
     }
 
-    fun canGoBack(): Boolean = historyBackStack.isNotEmpty() || (handleBackGesture && (
+    var startupRootPath: String? = null
+
+    private fun isAtStartupRoot(folder: ContentHolder = activeFolder): Boolean {
+        val root = startupRootPath ?: return false
+        return historyBackStack.isEmpty() && folder.uniquePath == root
+    }
+
+    fun canGoBack(): Boolean = historyBackStack.isNotEmpty() || (!isAtStartupRoot() && handleBackGesture && (
         (activeFolder as? LocalFileHolder)?.file?.parentFile != null ||
             (activeFolder as? UsbFileHolder)?.isVolumeRoot == false
         ))
@@ -982,6 +999,8 @@ class FilesTab(
                 }
             }
             return true
+        } else if (isAtStartupRoot()) {
+            return false
         } else if (handleBackGesture && !shouldNavigateToParentTab()) {
             scope.launch {
                 val parent = activeFolder.getParent()
@@ -1090,6 +1109,33 @@ class FilesTab(
     fun openFile(context: Context, item: ContentHolder) {
         if (item is LocalFileHolder && (item.isApk() || item.isApkBundle())) {
             toggleApkDialog(item)
+        } else if (item is LocalFileHolder &&
+            globalClass.preferencesManager.useBuiltInViewer &&
+            com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager.classifyKind(item.extension) != null
+        ) {
+            val pair = com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager
+                .buildSessionFromHolders(
+                    context = context,
+                    holders = contentSnapshot,
+                    clickedItem = item,
+                    originLabel = activeFolder.displayName
+                )
+            if (pair != null) {
+                val (session, index) = pair
+                com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager.openEntry(
+                    context = context,
+                    session = session,
+                    rawIndex = index,
+                    replaceCurrent = false
+                )
+                return
+            }
+            item.open(
+                context = context,
+                anonymous = false,
+                skipSupportedExtensions = !globalClass.preferencesManager.useBuiltInViewer,
+                customMimeType = null
+            )
         } else {
             item.open(
                 context = context,
@@ -1228,7 +1274,7 @@ class FilesTab(
             tabViewLabel = createTabLabel()
             selectedFilesCount = selectedFiles.size
             updateSelectedFilesSize()
-            handleBackGesture = selectedFiles.isNotEmpty() || (itemHasParent && !shouldNavigateToParentTab(item))
+            handleBackGesture = selectedFiles.isNotEmpty() || (!isAtStartupRoot(item) && itemHasParent && !shouldNavigateToParentTab(item))
             _bottomOptionsBarState.update {
                 it.copy(
                     showQuickOptions = selectedFiles.isNotEmpty(),
@@ -1606,6 +1652,7 @@ class FilesTab(
     }
 
     private fun shouldNavigateToParentTab(folder: ContentHolder = activeFolder): Boolean {
+        if (isAtStartupRoot(folder)) return true
         if (parentTab == null) return false
         if (historyBackStack.isEmpty() && folder.uniquePath == homeDir.uniquePath) {
             return true
@@ -1690,8 +1737,9 @@ class FilesTab(
         } else if (activeFolder is com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder) {
             val shizukuList = com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.listFiles(activeFolder.uniquePath)
                 .filter {
-                    val isHidden = it.name.startsWith(".")
-                    (it.name != "metadata.json" || !activeFolder.uniquePath.hasParent(globalClass.recycleBinDir.uniquePath)) && (globalClass.preferencesManager.showHiddenFiles || !isHidden)
+                val isHidden = it.name.startsWith(".") ||
+                    "${activeFolder.uniquePath.trimEnd('/')}/${it.name}" in globalClass.preferencesManager.manuallyHiddenPaths
+                (it.name != "metadata.json" || !activeFolder.uniquePath.hasParent(globalClass.recycleBinDir.uniquePath)) && (globalClass.preferencesManager.showHiddenFiles || !isHidden)
                 }
             if (shizukuList.size != activeFolderContent.size ||
                 activeFolderContent.map { it.displayName }.toSet() != shizukuList.map { it.name }.toSet()) {
@@ -1828,7 +1876,7 @@ class FilesTab(
         scope.launch {
             // Recheck the back gesture
             handleBackGesture =
-                selectedFiles.isNotEmpty() || (activeFolder.hasParent() && !shouldNavigateToParentTab())
+                selectedFiles.isNotEmpty() || (!isAtStartupRoot() && activeFolder.hasParent() && !shouldNavigateToParentTab())
 
             // Update the bottom bar options
             _bottomOptionsBarState.update {

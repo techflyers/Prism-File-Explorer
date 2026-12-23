@@ -80,6 +80,8 @@ fun NetworkConnectionWizardScreen(tab: NetworkConnectionWizardTab) {
     var sftpCompression by remember(editing?.id) { mutableStateOf(editing?.effectiveSftpCompression ?: false) }
     var smbDomain by remember(editing?.id) { mutableStateOf(editing?.effectiveSmbDomain ?: "") }
     var smbEnableSmb2 by remember(editing?.id) { mutableStateOf(editing?.effectiveSmbEnableSmb2 ?: true) }
+    var smbEncryptData by remember(editing?.id) { mutableStateOf(editing?.smbEncryptData) }
+    var smbHideAdminShares by remember(editing?.id) { mutableStateOf(editing?.effectiveSmbHideAdminShares ?: false) }
     var showThumbnails by remember(editing?.id) { mutableStateOf(editing?.effectiveShowThumbnails ?: false) }
     var showAdvancedOptions by remember(editing?.id) { mutableStateOf(false) }
 
@@ -151,6 +153,8 @@ fun NetworkConnectionWizardScreen(tab: NetworkConnectionWizardTab) {
             sftpCompression = sftpCompression,
             smbDomain = smbDomain.trim(),
             smbEnableSmb2 = smbEnableSmb2,
+            smbEncryptData = smbEncryptData,
+            smbHideAdminShares = smbHideAdminShares,
             showThumbnails = showThumbnails
         )
     }
@@ -927,6 +931,50 @@ fun NetworkConnectionWizardScreen(tab: NetworkConnectionWizardTab) {
                                 Switch(
                                     checked = smbEnableSmb2,
                                     onCheckedChange = { smbEnableSmb2 = it }
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Require SMBv3 encryption",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "Encrypt packets for Windows servers enforcing EncryptData (auto-retries if off)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = smbEncryptData == true,
+                                    onCheckedChange = { smbEncryptData = if (it) true else null }
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Hide admin ($) shares",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "Filter out hidden administrative shares such as C$, ADMIN$",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = smbHideAdminShares,
+                                    onCheckedChange = { smbHideAdminShares = it }
                                 )
                             }
                         }

@@ -27,9 +27,21 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlin.math.roundToInt
+import com.techflyers.compose.file.explorer.screen.viewer.media.MediaKind
+import com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager
+import me.saket.telephoto.zoomable.ZoomableState
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -152,6 +164,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -175,12 +188,16 @@ import com.techflyers.compose.file.explorer.screen.viewer.image.magick.MagickEng
 import com.techflyers.compose.file.explorer.screen.viewer.image.misc.ImageErrorPolicy
 import com.techflyers.compose.file.explorer.screen.viewer.image.misc.ImageInfo
 import com.techflyers.compose.file.explorer.screen.viewer.image.misc.ImageInfo.Companion.extractImageInfo
+import com.techflyers.compose.file.explorer.screen.viewer.image.misc.ImageZoomSequence
+import com.techflyers.compose.file.explorer.screen.viewer.image.misc.ViewLockMath
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import me.saket.telephoto.zoomable.DoubleClickToZoomListener
 import me.saket.telephoto.zoomable.OverzoomEffect
@@ -214,7 +231,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
     var dominantColor by remember { mutableStateOf(defaultColor) }
     var secondaryColor by remember { mutableStateOf(defaultColor) }
     val imageBackgroundColors = listOf(Color.Transparent, Color.White, Color.Gray, Color.Black)
-    var currentImageBackgroundColorIndex by remember { mutableIntStateOf(0) }
+    var currentImageBackgroundColorIndex by remember { mutableIntStateOf(instance.savedBackgroundColorIndex.coerceIn(0, imageBackgroundColors.lastIndex)) }
     val adaptive = LocalAdaptiveLayout.current
     val isLargeLandscape = adaptive.isLargeScreenLandscape
     var showControls by remember { mutableStateOf(true) }
@@ -225,7 +242,27 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
     var showConvertFormatDialog by remember { mutableStateOf(false) }
     var isDeleting by remember { mutableStateOf(false) }
     var imageInfo by remember { mutableStateOf<ImageInfo?>(null) }
-    var rotationAngle by remember { mutableFloatStateOf(0f) }
+    var rotationAngle by remember { mutableFloatStateOf(instance.savedRotationAngle) }
+    var rawRotationAngle by remember { mutableFloatStateOf(instance.savedRawRotationAngle) }
+    var isViewLocked by remember { mutableStateOf(instance.savedViewLocked) }
+    var lockedZoomFactor by remember { mutableFloatStateOf(instance.savedLockedZoomFactor) }
+    var lockedFocus by remember {
+        mutableStateOf(
+            if (instance.savedLockedCentroidX != null && instance.savedLockedCentroidY != null &&
+                instance.savedLockedCentroidX!!.isFinite() && instance.savedLockedCentroidY!!.isFinite()
+            ) {
+                Offset(
+                    instance.savedLockedCentroidX!!.coerceIn(0f, 1f),
+                    instance.savedLockedCentroidY!!.coerceIn(0f, 1f)
+                )
+            } else null
+        )
+    }
+    var captureCurrentTransformOnLock by remember { mutableStateOf(false) }
+    var hasHandedOff by remember { mutableStateOf(false) }
+    var suppressedAutoplayRealPage by remember { mutableIntStateOf(instance.savedSuppressAutoplayRealPage) }
+    var lockRestoredForVirtualPage by remember { mutableIntStateOf(-1) }
+    var viewerWidth by remember { mutableIntStateOf(0) }
     var imageDimensions by remember { mutableStateOf("" to "") }
     var contentScale by remember { mutableStateOf(ContentScale.Fit) }
     val context = LocalContext.current
@@ -249,20 +286,117 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
     var imageUris by remember { mutableStateOf(instance.imageList.ifEmpty { listOf(instance.uri) }) }
     var imagePaths by remember { mutableStateOf(instance.imagePaths) }
     val imageList = imageUris
+    val mediaQueueSession = instance.mediaQueueSession
+    val realCount = imageList.size
+    val isLooping = realCount > 1
+    val virtualPageCount = if (isLooping) realCount * 1000 else realCount
+    val initialVirtualPage = remember(realCount, instance.initialIndex) {
+        if (isLooping) {
+            val mid = virtualPageCount / 2
+            (mid - (mid % realCount)) + instance.initialIndex.coerceIn(0, realCount - 1)
+        } else {
+            0
+        }
+    }
     val pagerState = rememberPagerState(
-        initialPage = instance.initialIndex.coerceIn(0, (imageList.size - 1).coerceAtLeast(0)),
-        pageCount = { imageList.size }
+        initialPage = initialVirtualPage,
+        pageCount = { virtualPageCount.coerceAtLeast(1) }
     )
 
-    val safeIndex = pagerState.currentPage.coerceIn(0, (imageList.size - 1).coerceAtLeast(0))
+    val safeIndex = if (realCount > 0) ((pagerState.currentPage % realCount) + realCount) % realCount else 0
     val currentUri = imageList.getOrNull(safeIndex)
     val currentResolvedPath = imagePaths.getOrNull(safeIndex) ?: imageInfo?.path ?: (context as? ImageViewerActivity)?.let { ImageViewerActivity.resolveFilePath(it, currentUri ?: instance.uri) }
 
     val archiveSession = remember { (context as? ImageViewerActivity)?.intent?.let { ArchiveMediaQueueManager.getOrCreateSession(it) } }
 
-    LaunchedEffect(pagerState.currentPage, archiveSession) {
+    // Sync system bars (status bar + transparent nav bar) with controls visibility (#192)
+    LaunchedEffect(showControls) {
+        (context as? ImageViewerActivity)?.configureImmersiveWindow(showControls)
+    }
+
+    // Reapply persisted screen brightness across autorotate / configuration changes (Item 6)
+    LaunchedEffect(instance.savedScreenBrightness) {
+        val saved = instance.savedScreenBrightness
+        if (saved != null) {
+            (context as? ImageViewerActivity)?.applySavedBrightness(saved)
+        }
+    }
+
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, mediaQueueSession, realCount) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                hasHandedOff = false
+                val saved = instance.savedScreenBrightness
+                if (saved != null) {
+                    (context as? ImageViewerActivity)?.applySavedBrightness(saved)
+                }
+                val mq = mediaQueueSession
+                if (mq != null && realCount > 0 && mq.lastActiveIndex in 0 until realCount) {
+                    val targetReal = mq.lastActiveIndex
+                    val currentReal = ((pagerState.currentPage % realCount) + realCount) % realCount
+                    if (targetReal != currentReal) {
+                        suppressedAutoplayRealPage = targetReal
+                        instance.savedSuppressAutoplayRealPage = targetReal
+                        val baseVirtual = if (isLooping) {
+                            pagerState.currentPage - currentReal
+                        } else 0
+                        scope.launch {
+                            pagerState.scrollToPage((baseVirtual + targetReal).coerceIn(0, (virtualPageCount - 1).coerceAtLeast(0)))
+                        }
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(safeIndex, archiveSession) {
         archiveSession?.let { session ->
-            ArchiveMediaQueueManager.prefetchWindow(session, pagerState.currentPage, windowSize = 3)
+            ArchiveMediaQueueManager.prefetchWindow(session, safeIndex, windowSize = 3)
+        }
+    }
+
+    fun handoffToMediaQueue(rawIndex: Int) {
+        val session = mediaQueueSession ?: return
+        if (hasHandedOff || (context as? Activity)?.isFinishing == true) return
+        hasHandedOff = true
+        suppressedAutoplayRealPage = rawIndex
+        instance.savedSuppressAutoplayRealPage = rawIndex
+        try {
+            MediaQueueManager.openEntry(
+                context = context,
+                session = session,
+                rawIndex = rawIndex,
+                replaceCurrent = false,
+                openedFromQueueViewer = true,
+                suppressAutoplayOnce = true
+            )
+        } catch (t: Throwable) {
+            hasHandedOff = false
+            throw t
+        }
+    }
+
+    // Track current queue index and optionally auto-launch Video/Audio only when autoplay is opted in.
+    LaunchedEffect(pagerState.settledPage, mediaQueueSession, prefs.mediaQueueAutoplay) {
+        if (mediaQueueSession != null && mediaQueueSession.entries.isNotEmpty()) {
+            val settledReal = ((pagerState.settledPage % mediaQueueSession.entries.size) + mediaQueueSession.entries.size) % mediaQueueSession.entries.size
+            mediaQueueSession.lastActiveIndex = settledReal
+            if (suppressedAutoplayRealPage >= 0 && settledReal != suppressedAutoplayRealPage) {
+                suppressedAutoplayRealPage = -1
+                instance.savedSuppressAutoplayRealPage = -1
+            }
+            val entry = mediaQueueSession.entries[settledReal]
+            if (entry.kind != MediaKind.IMAGE &&
+                MediaQueueManager.shouldAutoLaunchFromQueue(
+                    autoplayEnabled = prefs.mediaQueueAutoplay,
+                    suppressOnce = settledReal == suppressedAutoplayRealPage
+                )
+            ) {
+                handoffToMediaQueue(settledReal)
+            }
         }
     }
 
@@ -276,7 +410,12 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
     }
 
     LaunchedEffect(currentUri) {
-        rotationAngle = 0f
+        if (!isViewLocked) {
+            rotationAngle = 0f
+            rawRotationAngle = 0f
+            instance.savedRotationAngle = 0f
+            instance.savedRawRotationAngle = 0f
+        }
         imageDimensions = "" to ""
         val resolvedPath = imagePaths.getOrNull(safeIndex)
         withContext(Dispatchers.IO) {
@@ -308,10 +447,10 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
     var showBrightnessHud by remember { mutableStateOf(false) }
     var isAdjustingBrightness by remember { mutableStateOf(false) }
     var brightnessHudCount by remember { mutableIntStateOf(0) }
-    var brightnessHudValue by remember { mutableFloatStateOf(0.5f) }
-    var brightnessAccumulated by remember { mutableFloatStateOf(0.5f) }
-    var brightnessSystem by remember { mutableFloatStateOf(0.5f) }
-    var brightnessIsAutomatic by remember { mutableStateOf(false) }
+    var brightnessHudValue by rememberSaveable { mutableFloatStateOf(instance.savedScreenBrightness?.takeIf { it >= 0f } ?: 0.5f) }
+    var brightnessAccumulated by rememberSaveable { mutableFloatStateOf(instance.savedScreenBrightness?.takeIf { it >= 0f } ?: 0.5f) }
+    var brightnessSystem by rememberSaveable { mutableFloatStateOf(0.5f) }
+    var brightnessIsAutomatic by rememberSaveable { mutableStateOf(instance.savedScreenBrightness == -1f) }
     var brightnessReachedAutoDuringGesture by remember { mutableStateOf(false) }
 
     LaunchedEffect(showBrightnessHud, brightnessHudCount, isAdjustingBrightness) {
@@ -322,33 +461,49 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
     }
 
     LaunchedEffect(pagerState.currentPage) {
-        isCurrentPageZoomed = false
+        if (!isViewLocked) {
+            isCurrentPageZoomed = false
+        }
     }
 
     fun adjustBrightness(delta: Float) {
         val act = context as? Activity ?: return
-        val lp = act.window.attributes
+        val step = com.techflyers.compose.file.explorer.screen.viewer.media.BrightnessControlHelper
+            .computeNextBrightness(
+                baseBrightness = brightnessAccumulated,
+                deltaFraction = delta,
+                systemBrightness = brightnessSystem,
+                wasAutomatic = brightnessIsAutomatic,
+                reachedAutoDuringGesture = brightnessReachedAutoDuringGesture
+            )
+        val wroteSystem = com.techflyers.compose.file.explorer.screen.viewer.media.BrightnessControlHelper
+            .applyBrightness(
+                activity = act,
+                step = step,
+                useSystemBrightness = prefs.useSystemBrightness
+            )
+        instance.savedScreenBrightness = if (wroteSystem) null else step.appliedValue
 
-        if (brightnessIsAutomatic && brightnessReachedAutoDuringGesture && delta >= 0f) {
-            lp.screenBrightness = -1f
-            act.window.attributes = lp
-            showBrightnessHud = true
-            brightnessHudValue = brightnessSystem
-            return
-        }
-
-        val baseBrightness = if (brightnessIsAutomatic) brightnessSystem else brightnessAccumulated
-        val nextBrightness = (baseBrightness - delta).coerceIn(0f, 1f)
-        val useAutomaticBrightness = nextBrightness <= 0f
-        lp.screenBrightness = if (useAutomaticBrightness) -1f else nextBrightness
-        act.window.attributes = lp
-
-        brightnessIsAutomatic = useAutomaticBrightness
-        brightnessReachedAutoDuringGesture = useAutomaticBrightness
-        brightnessAccumulated = if (useAutomaticBrightness) 0f else nextBrightness
+        brightnessIsAutomatic = step.isAutomatic
+        brightnessReachedAutoDuringGesture = step.isAutomatic
+        brightnessAccumulated = if (step.isAutomatic) 0f else step.hudFraction
 
         showBrightnessHud = true
-        brightnessHudValue = if (useAutomaticBrightness) brightnessSystem else nextBrightness
+        brightnessHudValue = step.hudFraction
+    }
+
+    fun handleViewerTap(tapOffset: Offset) {
+        if (prefs.imageViewerEdgeTapNavigation && imageList.size > 1 && !isCurrentPageZoomed && viewerWidth > 0) {
+            when {
+                tapOffset.x < viewerWidth * 0.20f ->
+                    scope.launch { pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0)) }
+                tapOffset.x > viewerWidth * 0.80f ->
+                    scope.launch { pagerState.animateScrollToPage((pagerState.currentPage + 1).coerceAtMost(virtualPageCount - 1)) }
+                else -> showControls = !showControls
+            }
+        } else {
+            showControls = !showControls
+        }
     }
 
     val canUseBrightnessGesture by rememberUpdatedState(
@@ -364,18 +519,27 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
             .weight(1f)
             .fillMaxHeight()
             .onGloballyPositioned { coords ->
+                viewerWidth = coords.size.width
                 viewerHeight = coords.size.height
             }
             .pointerInput(viewerHeight) {
                 if (viewerHeight <= 0) return@pointerInput
+                var lastTapUpTimeMs = 0L
+                var lastTapUpPos = Offset.Zero
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     val pointerId = down.id
+                    val downTimeMs = down.uptimeMillis
                     val touchSlop = viewConfiguration.touchSlop
                     val startX = down.position.x
                     val startY = down.position.y
+                    // Do not intercept double-tap + vertical drag smooth zoom (#181)!
+                    val isSecondTapOfDoubleTap = (downTimeMs - lastTapUpTimeMs) in 0L..viewConfiguration.doubleTapTimeoutMillis &&
+                        (down.position - lastTapUpPos).getDistance() <= touchSlop * 5f
                     var isBrightnessDragging = false
-                    var gestureRejected = false
+                    var gestureRejected = isSecondTapOfDoubleTap
+                    var hasMoved = false
+                    var wasMultiTouch = false
 
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -384,10 +548,16 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                             if (isBrightnessDragging) {
                                 isAdjustingBrightness = false
                                 brightnessHudCount++
+                            } else if (!wasMultiTouch && !hasMoved) {
+                                lastTapUpTimeMs = event.changes.firstOrNull()?.uptimeMillis ?: android.os.SystemClock.uptimeMillis()
+                                lastTapUpPos = down.position
+                            } else {
+                                lastTapUpTimeMs = 0L
                             }
                             break
                         }
                         if (pressedCount > 1 || event.changes.size > 1) {
+                            wasMultiTouch = true
                             if (isBrightnessDragging) {
                                 isBrightnessDragging = false
                                 isAdjustingBrightness = false
@@ -403,6 +573,11 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                             if (isBrightnessDragging) {
                                 isAdjustingBrightness = false
                                 brightnessHudCount++
+                            } else if (!wasMultiTouch && !hasMoved) {
+                                lastTapUpTimeMs = change?.uptimeMillis ?: android.os.SystemClock.uptimeMillis()
+                                lastTapUpPos = down.position
+                            } else {
+                                lastTapUpTimeMs = 0L
                             }
                             break
                         }
@@ -414,6 +589,9 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                             }
                             val dragX = change.position.x - startX
                             val dragY = change.position.y - startY
+                            if (abs(dragX) > touchSlop || abs(dragY) > touchSlop) {
+                                hasMoved = true
+                            }
                             if (abs(dragX) > touchSlop && abs(dragX) >= abs(dragY)) {
                                 gestureRejected = true
                             } else if (abs(dragY) > touchSlop && abs(dragY) > abs(dragX) * 1.5f) {
@@ -421,24 +599,23 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                                 isAdjustingBrightness = true
                                 val act = context as? Activity
                                 val lp = act?.window?.attributes
-                                val currentBrightness = if (lp == null || lp.screenBrightness < 0f) {
-                                    try {
-                                        android.provider.Settings.System.getInt(
-                                            context.contentResolver,
-                                            android.provider.Settings.System.SCREEN_BRIGHTNESS
-                                        ) / 255f
-                                    } catch (_: Exception) {
-                                        0.5f
-                                    }
+                                val usingSystem = com.techflyers.compose.file.explorer.screen.viewer.media.BrightnessControlHelper
+                                    .canWriteSystemBrightness(context, prefs.useSystemBrightness)
+                                val systemBrightness = com.techflyers.compose.file.explorer.screen.viewer.media.BrightnessControlHelper
+                                    .readSystemBrightnessFraction(context)
+                                val systemAuto = com.techflyers.compose.file.explorer.screen.viewer.media.BrightnessControlHelper
+                                    .isSystemBrightnessAutomatic(context)
+                                val isAuto = if (usingSystem) systemAuto else (lp == null || lp.screenBrightness < 0f)
+                                val currentBrightness = if (usingSystem || lp == null || lp.screenBrightness < 0f) {
+                                    systemBrightness
                                 } else {
-                                    lp.screenBrightness
+                                    lp.screenBrightness.coerceIn(0f, 1f)
                                 }
-                                val normalizedBrightness = currentBrightness.coerceIn(0f, 1f)
-                                brightnessSystem = normalizedBrightness
-                                brightnessAccumulated = normalizedBrightness
-                                brightnessIsAutomatic = lp == null || lp.screenBrightness < 0f
+                                brightnessSystem = systemBrightness
+                                brightnessAccumulated = currentBrightness
+                                brightnessIsAutomatic = isAuto
                                 brightnessReachedAutoDuringGesture = false
-                                adjustBrightness(dragY / viewerHeight.toFloat())
+                                adjustBrightness(change.positionChange().y / viewerHeight.toFloat())
                                 change.consume()
                             }
                         } else {
@@ -469,9 +646,81 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
             state = pagerState,
             modifier = Modifier.fillMaxSize(),
             userScrollEnabled = true,
-            beyondViewportPageCount = 1,
-            key = { page -> imageList.getOrNull(page)?.toString() ?: page.toString() }
-        ) { page ->
+            beyondViewportPageCount = prefs.viewerOffscreenPages.coerceIn(1, 3),
+            key = { page -> page }
+        ) { virtualPage ->
+            val page = if (realCount > 0) ((virtualPage % realCount) + realCount) % realCount else 0
+            val mqEntry = mediaQueueSession?.entries?.getOrNull(page)
+            if (mqEntry != null && mqEntry.kind != MediaKind.IMAGE) {
+                val previewModel = remember(mqEntry.path, mqEntry.uri) {
+                    File(mqEntry.path).takeIf { mqEntry.path.isNotBlank() && it.isFile } ?: mqEntry.uri
+                }
+                val previewRequest = remember(context, previewModel) {
+                    ImageRequest.Builder(context)
+                        .data(previewModel)
+                        .size(720)
+                        .build()
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .clickable {
+                            handoffToMediaQueue(page)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    AsyncImage(
+                        model = previewRequest,
+                        contentDescription = mqEntry.displayName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.55f))
+                    )
+                    Column(
+                        modifier = Modifier.padding(horizontal = 32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.6f),
+                            modifier = Modifier
+                                .size(76.dp)
+                                .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (mqEntry.kind == MediaKind.VIDEO) Icons.Rounded.PlayArrow else Icons.Rounded.MusicNote,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(44.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = mqEntry.displayName,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleMedium,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = if (mqEntry.kind == MediaKind.VIDEO) "Tap to play video" else "Tap to play audio",
+                            color = Color.White.copy(alpha = 0.8f),
+                            style = MaterialTheme.typography.bodySmall,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+                return@HorizontalPager
+            }
             val pageUri = imageList.getOrNull(page) ?: return@HorizontalPager
             val zoomableState = rememberZoomableState(
                 zoomSpec = ZoomSpec(
@@ -481,23 +730,221 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
             )
             val imageState = rememberZoomableImageState(zoomableState)
 
-            // Reset zoom only when navigating *to* this page. Do not key on
-            // isScrollInProgress or zoom level — that would reset while the user
-            // is intentionally zoomed in. Fresh reset on arrival avoids leftover
-            // transforms from a previous aspect-ratio image locking nested scroll.
-            LaunchedEffect(pagerState.currentPage) {
-                if (pagerState.currentPage == page) {
-                    try {
-                        zoomableState.resetZoom()
-                    } catch (_: Throwable) {
+            // Wait until the image is displayed and measured before restoring/recording view lock (Item 13).
+            LaunchedEffect(pagerState.currentPage, isViewLocked) {
+                if (pagerState.currentPage == virtualPage) {
+                    if (isViewLocked) {
+                        lockRestoredForVirtualPage = -1
+                        snapshotFlow {
+                            val transform = zoomableState.contentTransformation
+                            @Suppress("DEPRECATION")
+                            val contentSize = transform.contentSize
+                            imageState.isImageDisplayed &&
+                                transform.isSpecified &&
+                                contentSize.width > 0f &&
+                                contentSize.width.isFinite() &&
+                                contentSize.height > 0f &&
+                                contentSize.height.isFinite() &&
+                                transform.scale.scaleX > 0f &&
+                                transform.scale.scaleX.isFinite() &&
+                                transform.scale.scaleY > 0f &&
+                                transform.scale.scaleY.isFinite() &&
+                                viewerWidth > 0 &&
+                                viewerHeight > 0
+                        }.first { it }
+                        if (captureCurrentTransformOnLock) {
+                            captureCurrentTransformOnLock = false
+                            if (pagerState.currentPage == virtualPage && isViewLocked) {
+                                lockRestoredForVirtualPage = virtualPage
+                            }
+                        } else if (lockedZoomFactor > 1.02f) {
+                            val targetZoom = lockedZoomFactor.coerceIn(1f, zoomableState.zoomSpec.maximum.factor)
+                            val initialTransform = zoomableState.contentTransformation
+                            @Suppress("DEPRECATION")
+                            val initialContentSize = initialTransform.contentSize
+                            val initialUz = initialTransform.scaleMetadata.userZoom
+                            val targetFocus = lockedFocus
+                            var restored = false
+                            try {
+                                if (initialUz <= 1.001f) {
+                                    val centroidPair = targetFocus?.let { focus ->
+                                        ViewLockMath.computeZoomToCentroid(
+                                            focusX = focus.x,
+                                            focusY = focus.y,
+                                            contentWidth = initialContentSize.width,
+                                            contentHeight = initialContentSize.height,
+                                            baseScaleX = initialTransform.scale.scaleX,
+                                            baseScaleY = initialTransform.scale.scaleY,
+                                            baseOffsetX = initialTransform.offset.x,
+                                            baseOffsetY = initialTransform.offset.y,
+                                            targetZoom = targetZoom,
+                                            viewerWidth = viewerWidth.toFloat(),
+                                            viewerHeight = viewerHeight.toFloat()
+                                        )
+                                    }
+                                    val targetCentroid = if (centroidPair != null) {
+                                        Offset(centroidPair.first, centroidPair.second)
+                                    } else {
+                                        Offset(viewerWidth / 2f, viewerHeight / 2f)
+                                    }
+                                    val finalZoom = ImageZoomSequence.toTelephotoFinalZoom(
+                                        targetUserZoom = targetZoom,
+                                        initialScaleX = initialTransform.scaleMetadata.initialScale.scaleX,
+                                        initialScaleY = initialTransform.scaleMetadata.initialScale.scaleY
+                                    )
+                                    if (finalZoom != null) {
+                                        zoomableState.zoomTo(
+                                            zoomFactor = finalZoom,
+                                            centroid = targetCentroid,
+                                            animationSpec = snap()
+                                        )
+                                    } else {
+                                        zoomableState.zoomBy(
+                                            zoomFactor = targetZoom / initialUz.coerceAtLeast(0.01f),
+                                            centroid = targetCentroid,
+                                            animationSpec = snap()
+                                        )
+                                    }
+                                    val applied = withTimeoutOrNull(500L) {
+                                        snapshotFlow { zoomableState.contentTransformation }
+                                            .first {
+                                                it.isSpecified &&
+                                                    abs(it.scaleMetadata.userZoom - targetZoom) <= maxOf(0.05f, targetZoom * 0.02f)
+                                            }
+                                    }
+                                    restored = applied != null
+                                } else {
+                                    if (abs(initialUz - targetZoom) > 0.01f) {
+                                        val finalZoom = ImageZoomSequence.toTelephotoFinalZoom(
+                                            targetUserZoom = targetZoom,
+                                            initialScaleX = initialTransform.scaleMetadata.initialScale.scaleX,
+                                            initialScaleY = initialTransform.scaleMetadata.initialScale.scaleY
+                                        )
+                                        if (finalZoom != null) {
+                                            zoomableState.zoomTo(
+                                                zoomFactor = finalZoom,
+                                                centroid = Offset(viewerWidth / 2f, viewerHeight / 2f),
+                                                animationSpec = snap()
+                                            )
+                                        } else {
+                                            zoomableState.zoomBy(
+                                                zoomFactor = targetZoom / initialUz.coerceAtLeast(0.01f),
+                                                centroid = Offset(viewerWidth / 2f, viewerHeight / 2f),
+                                                animationSpec = snap()
+                                            )
+                                        }
+                                    }
+                                    val afterZoom = withTimeoutOrNull(500L) {
+                                        snapshotFlow { zoomableState.contentTransformation }
+                                            .first {
+                                                it.isSpecified &&
+                                                    abs(it.scaleMetadata.userZoom - targetZoom) <= maxOf(0.05f, targetZoom * 0.02f)
+                                            }
+                                    }
+                                    if (afterZoom != null) {
+                                        if (targetFocus != null) {
+                                            @Suppress("DEPRECATION")
+                                            val afterContentSize = afterZoom.contentSize
+                                            val panPair = ViewLockMath.computeRestorePanDelta(
+                                                focusX = targetFocus.x,
+                                                focusY = targetFocus.y,
+                                                contentWidth = afterContentSize.width,
+                                                contentHeight = afterContentSize.height,
+                                                scaleX = afterZoom.scale.scaleX,
+                                                scaleY = afterZoom.scale.scaleY,
+                                                offsetX = afterZoom.offset.x,
+                                                offsetY = afterZoom.offset.y,
+                                                viewerWidth = viewerWidth.toFloat(),
+                                                viewerHeight = viewerHeight.toFloat()
+                                            )
+                                            if (panPair != null && (abs(panPair.first) > 0.5f || abs(panPair.second) > 0.5f)) {
+                                                val beforeOffset = afterZoom.offset
+                                                zoomableState.panBy(
+                                                    offset = Offset(panPair.first, panPair.second),
+                                                    animationSpec = snap()
+                                                )
+                                                withTimeoutOrNull(150L) {
+                                                    snapshotFlow { zoomableState.contentTransformation.offset }
+                                                        .first { it != beforeOffset }
+                                                }
+                                            }
+                                        }
+                                        restored = true
+                                    }
+                                }
+                            } catch (t: CancellationException) {
+                                throw t
+                            } catch (_: Throwable) {
+                            }
+                            if (restored && pagerState.currentPage == virtualPage && isViewLocked) {
+                                lockRestoredForVirtualPage = virtualPage
+                            }
+                        } else {
+                            var ready = true
+                            if (zoomableState.contentTransformation.scaleMetadata.userZoom > 1.02f) {
+                                ready = false
+                                try {
+                                    zoomableState.resetZoom(animationSpec = snap())
+                                    val resetApplied = withTimeoutOrNull(500L) {
+                                        snapshotFlow { zoomableState.contentTransformation }
+                                            .first { it.isSpecified && it.scaleMetadata.userZoom <= 1.02f }
+                                    }
+                                    ready = resetApplied != null
+                                } catch (t: CancellationException) {
+                                    throw t
+                                } catch (_: Throwable) {
+                                }
+                            }
+                            if (ready && pagerState.currentPage == virtualPage && isViewLocked) {
+                                lockRestoredForVirtualPage = virtualPage
+                            }
+                        }
+                    } else {
+                        lockRestoredForVirtualPage = -1
+                        try {
+                            zoomableState.resetZoom()
+                        } catch (t: CancellationException) {
+                            throw t
+                        } catch (_: Throwable) {
+                        }
                     }
                 }
             }
 
-            LaunchedEffect(pagerState.currentPage, zoomableState.contentTransformation) {
-                if (pagerState.currentPage == page) {
+            LaunchedEffect(pagerState.currentPage, zoomableState.contentTransformation, isViewLocked, lockRestoredForVirtualPage) {
+                if (pagerState.currentPage == virtualPage) {
                     val transform = zoomableState.contentTransformation
-                    isCurrentPageZoomed = transform.isSpecified && transform.scaleMetadata.userZoom > 1.02f
+                    if (transform.isSpecified) {
+                        isCurrentPageZoomed = transform.scaleMetadata.userZoom > 1.02f
+                        if (isViewLocked && lockRestoredForVirtualPage == virtualPage) {
+                            val uz = transform.scaleMetadata.userZoom.coerceAtLeast(1f)
+                            lockedZoomFactor = uz
+                            instance.savedLockedZoomFactor = uz
+                            if (uz > 1.02f) {
+                                @Suppress("DEPRECATION")
+                                val contentSize = transform.contentSize
+                                val focus = ViewLockMath.captureNormalizedFocus(
+                                    offsetX = transform.offset.x,
+                                    offsetY = transform.offset.y,
+                                    scaleX = transform.scale.scaleX,
+                                    scaleY = transform.scale.scaleY,
+                                    contentWidth = contentSize.width,
+                                    contentHeight = contentSize.height,
+                                    viewerWidth = viewerWidth.toFloat(),
+                                    viewerHeight = viewerHeight.toFloat()
+                                )
+                                if (focus != null) {
+                                    lockedFocus = Offset(focus.x, focus.y)
+                                    instance.savedLockedCentroidX = focus.x
+                                    instance.savedLockedCentroidY = focus.y
+                                }
+                            } else {
+                                lockedFocus = null
+                                instance.savedLockedCentroidX = null
+                                instance.savedLockedCentroidY = null
+                            }
+                        }
+                    }
                 }
             }
 
@@ -536,7 +983,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                     var errorDialogDismissed by remember(pageUri) { mutableStateOf(false) }
 
                     LaunchedEffect(pagerState.currentPage) {
-                        if (pagerState.currentPage != page) {
+                        if (pagerState.currentPage != virtualPage) {
                             errorDialogDismissed = false
                         }
                     }
@@ -590,7 +1037,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                                 magickFallbackPolicy = magickFallbackPolicy,
                                 explicitMagickRequested = true
                             )
-                            if (shouldPrompt && page == pagerState.currentPage && !autoPromptedForPage) {
+                            if (shouldPrompt && virtualPage == pagerState.currentPage && !autoPromptedForPage) {
                                 autoPromptedForPage = true
                                 magickPromptReason = "ImageMagick SW engine is configured to open this image."
                                 showMagickDownloadDialog = true
@@ -627,7 +1074,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                             frameCountByUri[uriKey] = decoded.frameCount
                             isLoading = false
                             isError = false
-                            if (page == pagerState.currentPage) {
+                            if (virtualPage == pagerState.currentPage) {
                                 imageDimensions = "${decoded.originalWidth}" to "${decoded.originalHeight}"
                             }
                         } else if (forceMagickSwGlobal && !forceMagickIntent && forceMagickByUri[uriKey] != true) {
@@ -672,7 +1119,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                                 tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
                             )
                         }
-                        if (page == pagerState.currentPage && !showMagickDownloadDialog && !errorDialogDismissed) {
+                        if (virtualPage == pagerState.currentPage && !showMagickDownloadDialog && !errorDialogDismissed) {
                             val isSingleImage = imageList.size <= 1
                             ImageOpenErrorDialog(
                                 message = ImageErrorPolicy.formatReadableError(errorReason, isEmptyFile = preflightEmpty),
@@ -736,7 +1183,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                                                     }
                                                 }
                                             }
-                                            if (page == pagerState.currentPage && magickBitmap == null) {
+                                            if (virtualPage == pagerState.currentPage && magickBitmap == null) {
                                                 state.image?.let {
                                                     imageDimensions = "${it.width}" to "${it.height}"
                                                 }
@@ -792,7 +1239,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                                                         isMagickInstalled = magickInstalled,
                                                         magickFallbackPolicy = magickFallbackPolicy,
                                                         explicitMagickRequested = false
-                                                    ) && page == pagerState.currentPage && !autoPromptedForPage
+                                                    ) && virtualPage == pagerState.currentPage && !autoPromptedForPage
                                                 ) {
                                                     autoPromptedForPage = true
                                                     magickPromptReason = readable
@@ -809,13 +1256,50 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                                 contentDescription = null,
                                 contentScale = contentScale,
                                 state = imageState,
-                                onClick = { showControls = !showControls },
-                                onDoubleClick = DoubleClickToZoomListener.cycle(maxZoomFactor = 3f),
+                                onClick = { offset -> handleViewerTap(offset) },
+                                onDoubleClick = remember {
+                                    object : DoubleClickToZoomListener {
+                                        override suspend fun onDoubleClick(state: ZoomableState, centroid: Offset) {
+                                            val transform = state.contentTransformation
+                                            val cur = transform.scaleMetadata.userZoom
+                                            val nextUserZoom = ImageZoomSequence.nextUserZoom(cur)
+                                            if (nextUserZoom == null) {
+                                                state.resetZoom()
+                                            } else {
+                                                val finalZoom = ImageZoomSequence.toTelephotoFinalZoom(
+                                                    targetUserZoom = nextUserZoom,
+                                                    initialScaleX = transform.scaleMetadata.initialScale.scaleX,
+                                                    initialScaleY = transform.scaleMetadata.initialScale.scaleY
+                                                )
+                                                if (finalZoom != null) {
+                                                    state.zoomTo(zoomFactor = finalZoom, centroid = centroid)
+                                                } else {
+                                                    state.zoomBy(
+                                                        zoomFactor = nextUserZoom / cur.coerceAtLeast(0.01f),
+                                                        centroid = centroid
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .graphicsLayer {
-                                        if (page == pagerState.currentPage) {
+                                        if (virtualPage == pagerState.currentPage || isViewLocked) {
+                                            val rad = Math.toRadians(rotationAngle.toDouble())
+                                            val sinA = abs(kotlin.math.sin(rad)).toFloat()
+                                            val cosA = abs(kotlin.math.cos(rad)).toFloat()
+                                            val w = imageDimensions.first.toFloatOrNull() ?: 0f
+                                            val h = imageDimensions.second.toFloatOrNull() ?: 0f
+                                            val fitScale = if (w > 0f && h > 0f && sinA > 0.01f) {
+                                                val aspect = w / h
+                                                val req = maxOf(cosA + sinA * aspect, cosA + sinA / aspect)
+                                                if (req > 1f) 1f / req else 1f
+                                            } else 1f
                                             rotationZ = rotationAngle
+                                            scaleX = fitScale
+                                            scaleY = fitScale
                                         }
                                     }
                                     .background(imageBackgroundColors[currentImageBackgroundColorIndex])
@@ -825,7 +1309,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                         if (isLoading) LoadingState()
 
                         LaunchedEffect(image, pagerState.currentPage) {
-                            if (image != null && page == pagerState.currentPage && magickBitmap == null) {
+                            if (image != null && virtualPage == pagerState.currentPage && magickBitmap == null) {
                                 image?.let {
                                     imageDimensions = "${it.width}" to "${it.height}"
                                 }
@@ -834,7 +1318,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
 
                         LaunchedEffect(image) {
                             val currentImage = image
-                            if (currentImage != null && page == pagerState.currentPage) {
+                            if (currentImage != null && virtualPage == pagerState.currentPage) {
                                 try {
                                     withContext(Dispatchers.Default) {
                                         val w = currentImage.width
@@ -895,7 +1379,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                     text = if (brightnessIsAutomatic) {
                         stringResource(R.string.auto_brightness)
                     } else {
-                        "${(brightnessHudValue * 100).toInt()}%"
+                        "${(brightnessHudValue * 100).roundToInt()}%"
                     },
                     color = Color.White,
                     style = MaterialTheme.typography.bodyMedium,
@@ -954,6 +1438,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
         }
 
         androidx.compose.animation.AnimatedVisibility(
+            modifier = Modifier.statusBarsPadding(),
             visible = showControls,
             enter = slideInVertically { -it } + fadeIn(),
             exit = slideOutVertically { -it } + fadeOut()
@@ -1170,11 +1655,34 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
             exit = slideOutVertically { it } + fadeOut()
         ) {
             BottomControls(
-                onInvertBackgroundColors = {
-                    currentImageBackgroundColorIndex =
-                        (currentImageBackgroundColorIndex + 1) % imageBackgroundColors.size
+                isLocked = isViewLocked,
+                onToggleLock = {
+                    isViewLocked = !isViewLocked
+                    instance.savedViewLocked = isViewLocked
+                    if (isViewLocked) {
+                        captureCurrentTransformOnLock = true
+                    } else {
+                        captureCurrentTransformOnLock = false
+                        lockedZoomFactor = 1f
+                        lockedFocus = null
+                        lockRestoredForVirtualPage = -1
+                        instance.savedLockedZoomFactor = 1f
+                        instance.savedLockedCentroidX = null
+                        instance.savedLockedCentroidY = null
+                    }
+                    globalClass.showMsg(if (isViewLocked) "View locks preserved across swipes" else "View locks unlocked")
                 },
-                onRotate = { rotationAngle = (rotationAngle + 90f) % 360f },
+                onInvertBackgroundColors = {
+                    val nextBg = (currentImageBackgroundColorIndex + 1) % imageBackgroundColors.size
+                    currentImageBackgroundColorIndex = nextBg
+                    instance.savedBackgroundColorIndex = nextBg
+                },
+                onRotate = {
+                    rawRotationAngle = (rotationAngle + 90f) % 360f
+                    rotationAngle = rawRotationAngle
+                    instance.savedRawRotationAngle = rawRotationAngle
+                    instance.savedRotationAngle = rotationAngle
+                },
                 onEdit = {
                     val editIntent = Intent(context, ImageEditorActivity::class.java).apply {
                         data = currentUri
@@ -1193,10 +1701,10 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
             )
         }
 
-        // Large-screen landscape: subtle left/right navigation chevrons
+        // Large-screen landscape: subtle left/right navigation chevrons (loop-aware)
         if (isLargeLandscape && imageList.size > 1) {
             androidx.compose.animation.AnimatedVisibility(
-                visible = showControls && safeIndex > 0,
+                visible = showControls,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier
@@ -1204,7 +1712,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                     .padding(start = 16.dp)
             ) {
                 Surface(
-                    onClick = { scope.launch { pagerState.animateScrollToPage((safeIndex - 1).coerceAtLeast(0)) } },
+                    onClick = { scope.launch { pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0)) } },
                     shape = CircleShape,
                     color = Color.Black.copy(alpha = 0.45f),
                     contentColor = Color.White,
@@ -1220,7 +1728,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                 }
             }
             androidx.compose.animation.AnimatedVisibility(
-                visible = showControls && safeIndex < imageList.lastIndex,
+                visible = showControls,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier
@@ -1228,7 +1736,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                     .padding(end = 16.dp)
             ) {
                 Surface(
-                    onClick = { scope.launch { pagerState.animateScrollToPage((safeIndex + 1).coerceAtMost(imageList.lastIndex)) } },
+                    onClick = { scope.launch { pagerState.animateScrollToPage((pagerState.currentPage + 1).coerceAtMost(virtualPageCount - 1)) } },
                     shape = CircleShape,
                     color = Color.Black.copy(alpha = 0.45f),
                     contentColor = Color.White,
@@ -1464,7 +1972,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                     TextButton(
                         enabled = !isDeleting,
                         onClick = {
-                            val deletedIndex = pagerState.currentPage.coerceIn(0, imageList.lastIndex)
+                            val deletedIndex = safeIndex
                             val path = imagePaths.getOrNull(deletedIndex)
                                 ?: imageInfo?.path
                                 ?: ImageViewerActivity.resolveFilePath(context, currentUri)
@@ -1492,25 +2000,28 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                                     imageUris = emptyList()
                                     imagePaths = emptyList()
                                     viewerActivity?.finish()
-                                } else if (deletedIndex == imageList.lastIndex) {
-                                    // At last image: must go back to previous image
-                                    val targetPage = deletedIndex - 1
+                                } else {
+                                    val targetRealIndex = if (deletedIndex >= remainingUris.size) {
+                                        remainingUris.lastIndex
+                                    } else {
+                                        deletedIndex
+                                    }
+                                    val newVirtualTarget = if (remainingUris.size > 1) {
+                                        val newMid = (remainingUris.size * 1000) / 2
+                                        (newMid - (newMid % remainingUris.size)) + targetRealIndex
+                                    } else {
+                                        0
+                                    }
                                     isDeleting = true
                                     scope.launch {
                                         try {
-                                            pagerState.animateScrollToPage(targetPage)
-                                        } catch (_: Exception) {
-                                            pagerState.scrollToPage(targetPage)
-                                        } finally {
                                             imageUris = remainingUris
                                             imagePaths = remainingPaths
+                                            pagerState.scrollToPage(newVirtualTarget)
+                                        } finally {
                                             isDeleting = false
                                         }
                                     }
-                                } else {
-                                    // Not at last image: advance to next image (which moves into deletedIndex)
-                                    imageUris = remainingUris
-                                    imagePaths = remainingPaths
                                 }
                             } else {
                                 showDeleteConfirmation = false
@@ -1796,6 +2307,8 @@ private fun LoadingState(text: String = stringResource(R.string.loading_image)) 
 
 @Composable
 private fun BottomControls(
+    isLocked: Boolean,
+    onToggleLock: () -> Unit,
     onInvertBackgroundColors: () -> Unit,
     onRotate: () -> Unit,
     onEdit: () -> Unit,
@@ -1809,10 +2322,16 @@ private fun BottomControls(
     var selectedContentScale by remember { mutableStateOf(contentScales[0]) }
 
     Row(
-        modifier = modifier.fillMaxWidth().padding(24.dp),
+        modifier = modifier.fillMaxWidth().navigationBarsPadding().padding(24.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
+        ActionButton(
+            icon = if (isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+            onClick = onToggleLock,
+            tint = if (isLocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            backgroundColor = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isLocked) 0.28f else 0.15f)
+        )
         ActionButton(
             icon = Icons.Default.InvertColors,
             onClick = onInvertBackgroundColors,

@@ -71,6 +71,7 @@ fun FileOperationContainer() {
     }
 
     Container(
+        sectionId = "file_operation",
         title = stringResource(R.string.file_operation),
         icon = Icons.Rounded.FolderSpecial
     ) {
@@ -270,6 +271,7 @@ fun FileOperationContainer() {
 
     // Dedicated Folder Security & Encryption Category
     Container(
+        sectionId = "file_security",
         title = "Folder Security & Encryption",
         icon = Icons.Rounded.Security
     ) {

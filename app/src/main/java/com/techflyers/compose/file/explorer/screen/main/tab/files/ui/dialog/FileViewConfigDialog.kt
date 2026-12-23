@@ -34,6 +34,7 @@ import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -74,16 +75,32 @@ fun FileViewConfigDialog(
         }
 
         var viewType by remember {
-            mutableIntStateOf(tab.viewConfig.viewType.ordinal)
+            mutableStateOf(tab.viewConfig.effectiveViewType())
+        }
+
+        var listColumnCount by remember {
+            mutableIntStateOf(tab.viewConfig.listColumnCount.coerceIn(1, 5))
+        }
+
+        var detailedColumnCount by remember {
+            mutableIntStateOf(tab.viewConfig.detailedColumnCount.coerceIn(1, 3))
+        }
+
+        var gridColumnCount by remember {
+            mutableIntStateOf(tab.viewConfig.gridColumnCount.coerceIn(1, 8))
+        }
+
+        var galleryColumnCount by remember {
+            mutableIntStateOf(tab.viewConfig.galleryColumnCount.coerceIn(1, 8))
         }
 
         var columnCount by remember {
             mutableFloatStateOf(
-                value = when {
-                    viewType == ViewType.GRID.ordinal -> tab.viewConfig.columnCount.coerceIn(3, 8)
-                        .toFloat()
-
-                    else -> tab.viewConfig.columnCount.coerceIn(1, 5).toFloat()
+                when (viewType) {
+                    ViewType.GRID -> gridColumnCount.toFloat()
+                    ViewType.GALLERY -> galleryColumnCount.toFloat()
+                    ViewType.DETAILED -> detailedColumnCount.toFloat()
+                    ViewType.LIST -> listColumnCount.toFloat()
                 }
             )
         }
@@ -94,10 +111,6 @@ fun FileViewConfigDialog(
 
         var cropThumbnails by remember {
             mutableStateOf(tab.viewConfig.cropThumbnails)
-        }
-
-        var galleryMode by remember {
-            mutableStateOf(tab.viewConfig.galleryMode)
         }
 
         var hideMediaNames by remember {
@@ -111,12 +124,42 @@ fun FileViewConfigDialog(
             )
         }
 
+        fun updateCurrentModeCount(newVal: Int) {
+            when (viewType) {
+                ViewType.LIST -> listColumnCount = newVal.coerceIn(1, 5)
+                ViewType.DETAILED -> detailedColumnCount = newVal.coerceIn(1, 3)
+                ViewType.GRID -> gridColumnCount = newVal.coerceIn(1, 8)
+                ViewType.GALLERY -> galleryColumnCount = newVal.coerceIn(1, 8)
+            }
+        }
+
+        fun switchViewType(target: ViewType) {
+            updateCurrentModeCount(columnCount.roundToInt())
+            viewType = target
+            columnCount = when (target) {
+                ViewType.GRID -> gridColumnCount.toFloat()
+                ViewType.GALLERY -> galleryColumnCount.toFloat()
+                ViewType.DETAILED -> detailedColumnCount.toFloat()
+                ViewType.LIST -> listColumnCount.toFloat()
+            }
+        }
+
         fun saveConfigs() {
+            updateCurrentModeCount(columnCount.roundToInt())
             val configs = ViewConfigs(
-                viewType = if (viewType == ViewType.GRID.ordinal) ViewType.GRID else ViewType.LIST,
-                columnCount = columnCount.roundToInt(),
+                viewType = viewType,
+                columnCount = when (viewType) {
+                    ViewType.GRID -> gridColumnCount
+                    ViewType.GALLERY -> galleryColumnCount
+                    ViewType.DETAILED -> detailedColumnCount
+                    ViewType.LIST -> listColumnCount
+                },
+                listColumnCount = listColumnCount,
+                detailedColumnCount = detailedColumnCount,
+                gridColumnCount = gridColumnCount,
+                galleryColumnCount = galleryColumnCount,
                 cropThumbnails = cropThumbnails,
-                galleryMode = galleryMode,
+                galleryMode = viewType == ViewType.GALLERY,
                 hideMediaNames = hideMediaNames,
                 itemSize = itemSize,
                 filenameMaxLines = filenameMaxLines
@@ -130,7 +173,67 @@ fun FileViewConfigDialog(
             tab.viewConfig = configs
         }
 
+        var resetNonce by remember { mutableIntStateOf(0) }
+        val scrollState = rememberScrollState()
+
+        fun applyConfigToState(cfg: ViewConfigs) {
+            val resolvedType = cfg.effectiveViewType()
+            viewType = resolvedType
+            listColumnCount = cfg.listColumnCount.coerceIn(1, 5)
+            detailedColumnCount = cfg.detailedColumnCount.coerceIn(1, 3)
+            gridColumnCount = cfg.gridColumnCount.coerceIn(1, 8)
+            galleryColumnCount = cfg.galleryColumnCount.coerceIn(1, 8)
+            columnCount = when (resolvedType) {
+                ViewType.GRID -> gridColumnCount.toFloat()
+                ViewType.GALLERY -> galleryColumnCount.toFloat()
+                ViewType.DETAILED -> detailedColumnCount.toFloat()
+                ViewType.LIST -> listColumnCount.toFloat()
+            }
+            itemSize = cfg.itemSize
+            cropThumbnails = cfg.cropThumbnails
+            hideMediaNames = cfg.hideMediaNames
+            filenameMaxLines = if (cfg.filenameMaxLines >= 6) Int.MAX_VALUE else cfg.filenameMaxLines.coerceIn(1, 5)
+            resetNonce++
+        }
+
+        fun resetToDefaults() {
+            if (applyToThisPathOnly) {
+                prefs.clearViewConfigPrefsFor(tab.activeFolder)
+                val resolved = prefs.getViewConfigPrefsFor(tab.activeFolder)
+                applyConfigToState(resolved)
+                tab.viewConfig = resolved
+            } else {
+                val defaultItemSize = com.techflyers.compose.file.explorer.screen.preferences.constant.FileItemSize.MEDIUM.ordinal
+                val defaults = ViewConfigs(
+                    viewType = ViewType.LIST,
+                    columnCount = 1,
+                    listColumnCount = 1,
+                    detailedColumnCount = 1,
+                    gridColumnCount = 4,
+                    galleryColumnCount = 3,
+                    cropThumbnails = false,
+                    galleryMode = false,
+                    hideMediaNames = false,
+                    itemSize = defaultItemSize,
+                    filenameMaxLines = 1
+                )
+                prefs.filenameMaxLines = 1
+                prefs.setDefaultViewConfigPrefs(defaults)
+                applyConfigToState(defaults)
+                tab.viewConfig = defaults
+                runCatching {
+                    globalClass.mainActivityManager.state.value.tabs.forEach { openTab ->
+                        if (openTab is FilesTab && !prefs.hasCustomViewConfigPrefsFor(openTab.activeFolder)) {
+                            openTab.viewConfig = prefs.getViewConfigPrefsFor(openTab.activeFolder)
+                        }
+                    }
+                }
+            }
+        }
+
         BottomSheetDialog(
+            swipeDownDismissTopFraction = 0.6f,
+            canSwipeDownDismiss = { !scrollState.canScrollBackward },
             onDismissRequest = {
                 saveConfigs()
                 onDismissRequest()
@@ -140,30 +243,38 @@ fun FileViewConfigDialog(
                 modifier = Modifier
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 16.dp)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
             ) {
                 // Header
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp)
+                        .padding(horizontal = 8.dp)
                         .padding(bottom = 16.dp),
-                    horizontalArrangement = Arrangement.Center,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ViewModule,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Space(8.dp)
-                    Text(
-                        text = stringResource(R.string.view_configuration),
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.Medium
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ViewModule,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Space(8.dp)
+                        Text(
+                            text = stringResource(R.string.view_configuration),
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    TextButton(onClick = { resetToDefaults() }) {
+                        Text(text = "Reset")
+                    }
                 }
 
                 // Scope Selection Card
@@ -198,32 +309,37 @@ fun FileViewConfigDialog(
                         .selectableGroup()
                 ) {
                     RadioButtonItem(
-                        icon = Icons.Rounded.GridView,
-                        text = stringResource(R.string.grid_view),
-                        selected = viewType == ViewType.GRID.ordinal,
-                        onClick = {
-                            viewType = ViewType.GRID.ordinal
-                            // Reset column count for grid view
-                            columnCount = 4f
-                        }
-                    )
-
-                    HorizontalDivider(
-                        modifier = Modifier.padding(
-                            horizontal = 8.dp,
-                            vertical = 4.dp
-                        )
-                    )
-
-                    RadioButtonItem(
                         icon = Icons.AutoMirrored.Rounded.ViewList,
                         text = stringResource(R.string.list_view),
-                        selected = viewType == ViewType.LIST.ordinal,
-                        onClick = {
-                            viewType = ViewType.LIST.ordinal
-                            // Reset column count for column view
-                            columnCount = 1f
-                        }
+                        selected = viewType == ViewType.LIST,
+                        onClick = { switchViewType(ViewType.LIST) }
+                    )
+
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+
+                    RadioButtonItem(
+                        icon = Icons.Rounded.GridView,
+                        text = stringResource(R.string.grid_view),
+                        selected = viewType == ViewType.GRID,
+                        onClick = { switchViewType(ViewType.GRID) }
+                    )
+
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+
+                    RadioButtonItem(
+                        icon = Icons.Rounded.Image,
+                        text = stringResource(R.string.gallery_mode),
+                        selected = viewType == ViewType.GALLERY,
+                        onClick = { switchViewType(ViewType.GALLERY) }
+                    )
+
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+
+                    RadioButtonItem(
+                        icon = Icons.Rounded.ViewModule,
+                        text = "Detailed View",
+                        selected = viewType == ViewType.DETAILED,
+                        onClick = { switchViewType(ViewType.DETAILED) }
                     )
                 }
 
@@ -247,8 +363,17 @@ fun FileViewConfigDialog(
                     Column(
                         modifier = Modifier.padding(16.dp)
                     ) {
+                        val isGridOrGallery = viewType == ViewType.GRID || viewType == ViewType.GALLERY
+                        val minCols = 1f
+                        val maxCols = when (viewType) {
+                            ViewType.GRID, ViewType.GALLERY -> 8f
+                            ViewType.DETAILED -> 3f
+                            ViewType.LIST -> 5f
+                        }
+                        val sliderSteps = (maxCols - minCols).toInt() - 1
+
                         Text(
-                            text = if (viewType == ViewType.GRID.ordinal) stringResource(
+                            text = if (isGridOrGallery) stringResource(
                                 R.string.cell_count,
                                 columnCount.roundToInt()
                             ) else stringResource(R.string.column_count, columnCount.roundToInt()),
@@ -258,21 +383,23 @@ fun FileViewConfigDialog(
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = if (viewType == ViewType.GRID.ordinal) "3" else "1",
+                                text = minCols.toInt().toString(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
 
                             Space(8.dp)
 
-                            // 5 steps for grid (3-8), 4 steps for columns (1-5)
-                            val columnSliderState = remember(viewType) {
-                                if (viewType == ViewType.GRID.ordinal) SliderState(columnCount, 4, 3f..8f)
-                                else SliderState(columnCount, 3, 1f..5f)
+                            val columnSliderState = remember(viewType, resetNonce) {
+                                SliderState(columnCount.coerceIn(minCols, maxCols), sliderSteps, minCols..maxCols)
                             }
                             Slider(
                                 state = columnSliderState,
-                                onValueChange = { columnSliderState.value = it; columnCount = it },
+                                onValueChange = {
+                                    columnSliderState.value = it
+                                    columnCount = it
+                                    updateCurrentModeCount(it.roundToInt())
+                                },
                                 modifier = Modifier.weight(1f),
                                 thumb = {
                                     Box(
@@ -307,7 +434,7 @@ fun FileViewConfigDialog(
                             Space(8.dp)
 
                             Text(
-                                text = if (viewType == ViewType.GRID.ordinal) "8" else "5",
+                                text = maxCols.toInt().toString(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -316,7 +443,7 @@ fun FileViewConfigDialog(
                         Space(12.dp)
 
                         Text(
-                            text = if (viewType == ViewType.GRID.ordinal && cropThumbnails) stringResource(
+                            text = if (isGridOrGallery && cropThumbnails) stringResource(
                                 R.string.font_size
                             )
                             else stringResource(
@@ -326,7 +453,7 @@ fun FileViewConfigDialog(
                             color = MaterialTheme.colorScheme.onSurface
                         )
 
-                        val itemSizeSliderState = remember { SliderState(itemSize.toFloat(), 3, 0f..4f) }
+                        val itemSizeSliderState = remember(resetNonce) { SliderState(itemSize.toFloat(), 3, 0f..4f) }
                         Slider(
                             state = itemSizeSliderState,
                             onValueChange = { itemSizeSliderState.value = it; itemSize = it.roundToInt() },
@@ -457,29 +584,7 @@ fun FileViewConfigDialog(
                     }
                 }
 
-                if (viewType == ViewType.GRID.ordinal) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(
-                            horizontal = 8.dp,
-                            vertical = 4.dp
-                        )
-                    )
-
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer
-                        ),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                    ) {
-                        SwitchSettingItem(
-                            icon = Icons.Rounded.Image,
-                            title = stringResource(R.string.gallery_mode),
-                            checked = galleryMode,
-                            onCheckedChange = { galleryMode = it }
-                        )
-                    }
-
+                if (viewType == ViewType.GALLERY) {
                     HorizontalDivider(
                         modifier = Modifier.padding(
                             horizontal = 8.dp,

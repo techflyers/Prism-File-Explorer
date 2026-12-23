@@ -193,16 +193,16 @@ class LocalFileHolder(
 
         fun getCachedDetails(file: File, lastModified: Long, sizeBytes: Long = -1L): String? {
             val resolvedSize = if (sizeBytes >= 0L) sizeBytes else file.length()
-            val cacheKey = "${file.absolutePath}:$lastModified:$resolvedSize:${globalClass.preferencesManager.dateTimeFormat}:${globalClass.preferencesManager.use12HourFormat}:${globalClass.preferencesManager.deepEmptyFolderCheck}:${globalClass.preferencesManager.showVideoDuration}"
+            val prefs = globalClass.preferencesManager
+            val cacheKey = "${file.absolutePath}:$lastModified:$resolvedSize:${prefs.dateTimeFormat}:${prefs.use12HourFormat}:${prefs.deepEmptyFolderCheck}:${prefs.showVideoDuration}:${prefs.useDecimalFileSizes}:${prefs.hideFileExtensions}"
             return detailsCache.get(cacheKey)
         }
     }
 
     override suspend fun getDetails(): String {
-        if (details.isNotEmpty()) return details
-
+        val prefs = globalClass.preferencesManager
         val resolvedSize = size
-        val cacheKey = "${file.absolutePath}:$lastModified:$resolvedSize:${globalClass.preferencesManager.dateTimeFormat}:${globalClass.preferencesManager.use12HourFormat}:${globalClass.preferencesManager.deepEmptyFolderCheck}:${globalClass.preferencesManager.showVideoDuration}"
+        val cacheKey = "${file.absolutePath}:$lastModified:$resolvedSize:${prefs.dateTimeFormat}:${prefs.use12HourFormat}:${prefs.deepEmptyFolderCheck}:${prefs.showVideoDuration}:${prefs.useDecimalFileSizes}:${prefs.hideFileExtensions}"
         val cached = detailsCache.get(cacheKey)
         if (cached != null) {
             details = cached
@@ -211,8 +211,6 @@ class LocalFileHolder(
 
         // Right side: date formatted according to preferences
         val rightSide = lastModified.toFormattedDate()
-
-        val prefs = globalClass.preferencesManager
         val leftSide = if (isFolder) {
             if (prefs.showFolderContentCount && canRead) {
                 val count = getContentCount()
@@ -242,8 +240,9 @@ class LocalFileHolder(
 
             when {
                 // PDF / office: show page count (throttled via heavyMetadataSemaphore)
-                ext == "pdf" || ext in FileMimeType.officeFileType -> {
-                    val pages = heavyMetadataSemaphore. acquireAndRun {
+                ext == "pdf" || ext in FileMimeType.officeFileType ||
+                    com.techflyers.compose.file.explorer.screen.main.tab.files.misc.DocumentPageCount.supportsExtension(ext) -> {
+                    val pages = heavyMetadataSemaphore.acquireAndRun {
                         com.techflyers.compose.file.explorer.screen.main.tab.files.misc.DocumentPageCount.get(file, lastModified, resolvedSize)
                     }
                     val pagePart = if (pages != null && pages.value > 0) "$sizeStr • ${pages.value} ${pages.unit}" else sizeStr

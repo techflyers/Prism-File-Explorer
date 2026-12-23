@@ -70,7 +70,9 @@ class VideoPlayerInstance(
     override val uri: Uri,
     override val id: String,
     val playlist: List<Uri> = listOf(),
-    val archiveSession: ArchiveMediaSession? = null
+    val archiveSession: ArchiveMediaSession? = null,
+    val isFromMediaQueue: Boolean = false,
+    val mediaQueueSize: Int = 1
 ) : ViewerInstance {
     private val initialMode = runCatching {
         VideoDecoderMode.fromOrdinal(globalClass.preferencesManager.videoDecoderMode)
@@ -463,6 +465,12 @@ class VideoPlayerInstance(
                 seekTo(startIndex, preservePlaybackPositionMs ?: resumeMs)
                 if (resumeMs > 0L) globalClass.showMsg("Resuming from ${formatResumeTime(resumeMs)}")
                 prepare()
+                pauseAtEndOfMediaItems = com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager
+                    .shouldPauseAtEndOfQueueItem(
+                        isFromMediaQueue = isFromMediaQueue,
+                        queueSize = mediaQueueSize,
+                        autoplayEnabled = globalClass.preferencesManager.mediaQueueAutoplay
+                    )
                 playWhenReady = true
 
                 volume = if (_playerState.value.isMuted) 0f else 1.0f
@@ -2094,7 +2102,13 @@ class VideoPlayerInstance(
                     }
                     else -> {
                         val uris = _playerState.value.playlist.ifEmpty { playlist.ifEmpty { listOf(uri) } }
-                        if (vlcPlaylistIndex + 1 < uris.size || _playerState.value.repeatMode == Player.REPEAT_MODE_ALL) {
+                        val pauseAtEnd = com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager
+                            .shouldPauseAtEndOfQueueItem(
+                                isFromMediaQueue = isFromMediaQueue,
+                                queueSize = mediaQueueSize,
+                                autoplayEnabled = globalClass.preferencesManager.mediaQueueAutoplay
+                            )
+                        if (!pauseAtEnd && (vlcPlaylistIndex + 1 < uris.size || _playerState.value.repeatMode == Player.REPEAT_MODE_ALL)) {
                             playNext()
                         } else {
                             releaseVlcPlaybackResources()

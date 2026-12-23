@@ -804,7 +804,7 @@
     <string name="set_gid">Set GID</string>
     <string name="sticky_bit">Sticky</string>
     <string name="others">Others</string>
-    <string name="apk_and_bundles">APK &amp; Bundles</string>
+    <string name="apk_and_bundles">APKs</string>
     <string name="create_task">Create Task</string>
     <string name="source_folder">Source folder</string>
     <string name="destination_folder">Destination folder</string>

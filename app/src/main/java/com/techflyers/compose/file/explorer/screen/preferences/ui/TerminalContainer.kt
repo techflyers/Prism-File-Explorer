@@ -110,6 +110,7 @@ fun TerminalContainer() {
     }
 
     Container(
+        sectionId = "terminal",
         title = stringResource(R.string.terminal),
         icon = Icons.Rounded.Terminal
     ) {

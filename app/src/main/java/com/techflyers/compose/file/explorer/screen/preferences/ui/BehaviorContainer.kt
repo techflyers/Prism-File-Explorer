@@ -1,6 +1,6 @@
 package com.techflyers.compose.file.explorer.screen.preferences.ui
 
-import android.text.format.Formatter
+import com.techflyers.compose.file.explorer.common.toFormattedSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,7 +24,11 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Restore
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.SettingsBrightness
 import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SwipeVertical
@@ -34,7 +38,11 @@ import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material.icons.rounded.VideoSettings
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.VpnKey
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +60,7 @@ import com.techflyers.compose.file.explorer.screen.viewer.media.vlc.VlcEngine
 import com.techflyers.compose.file.explorer.screen.viewer.model3d.engine.FilamentDownloadDialog
 import com.techflyers.compose.file.explorer.screen.viewer.model3d.engine.FilamentEngine
 import com.techflyers.compose.file.explorer.screen.preferences.constant.ImageDecoderMode
+import com.techflyers.compose.file.explorer.screen.preferences.constant.ViewerOrientationMode
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -97,6 +106,7 @@ fun BehaviorContainer() {
     }
 
     Container(
+        sectionId = "behavior",
         title = stringResource(R.string.behavior),
         icon = Icons.Rounded.Tune
     ) {
@@ -234,6 +244,44 @@ fun BehaviorContainer() {
         )
 
         val searchQuery = LocalPreferenceSearchQuery.current.trim()
+        if (!prefs.disableNavigationGestures &&
+            (searchQuery.isEmpty() || matchesPreferenceQuery(searchQuery, "Gesture Sensitivity", "gesture", "sensitivity", "swipe", "tabs", "new tab"))
+        ) {
+            PreferenceDivider()
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Gesture Sensitivity (${prefs.gestureSensitivityPercent}%)",
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Text(
+                    text = "Lower values require longer, more deliberate swipes for switching tabs, opening new tabs, drawer edge swipe, categories, and closing tabs",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp
+                )
+                Slider(
+                    value = prefs.gestureSensitivityPercent.toFloat(),
+                    onValueChange = {
+                        prefs.gestureSensitivityPercent =
+                            com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity.roundPercent(it)
+                    },
+                    valueRange = com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity.MIN_PERCENT.toFloat()..
+                        com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity.MAX_PERCENT.toFloat()
+                )
+            }
+        }
+
         if (!prefs.disableNavigationGestures &&
             (searchQuery.isEmpty() || matchesPreferenceQuery(searchQuery, "Middle Swipe Area Width", "swipe", "sub-categories"))
         ) {
@@ -409,7 +457,7 @@ fun BehaviorContainer() {
 
         val engineStatusText = when (val st = engineState) {
             is OfficeEngineState.Installed ->
-                "Installed (v${st.version} • ${Formatter.formatFileSize(context, st.sizeBytes)}) — Tap to reset or remove"
+                "Installed (v${st.version} • ${st.sizeBytes.toFormattedSize()}) — Tap to reset or remove"
             is OfficeEngineState.Downloading -> {
                 val pct = if (st.total > 0) ((st.downloaded * 100) / st.total).toInt() else 0
                 if (st.waitingForNetwork) "Waiting for network… (Tap to cancel/reset)"
@@ -487,6 +535,109 @@ fun BehaviorContainer() {
             icon = Icons.Rounded.SmartDisplay,
             switchState = prefs.autoHideVideoControls,
             onSwitchChange = { prefs.autoHideVideoControls = it }
+        )
+
+        PreferenceDivider()
+
+        val lifecycleOwner = LocalLifecycleOwner.current
+        var hasWriteSettings by remember {
+            mutableStateOf(runCatching { Settings.System.canWrite(context) }.getOrDefault(false))
+        }
+        DisposableEffect(lifecycleOwner, context) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    hasWriteSettings = runCatching { Settings.System.canWrite(context) }.getOrDefault(false)
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+        PreferenceItem(
+            label = "Control system brightness",
+            supportingText = if (prefs.useSystemBrightness && !hasWriteSettings) {
+                "Permission needed — toggle off/on or grant 'Modify system settings' for full system max brightness"
+            } else {
+                "Image & video brightness swipes adjust system brightness directly so peak/Extra Brightness applies"
+            },
+            icon = Icons.Rounded.SettingsBrightness,
+            switchState = prefs.useSystemBrightness,
+            onSwitchChange = { enabled ->
+                prefs.useSystemBrightness = enabled
+                if (enabled && !Settings.System.canWrite(context)) {
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                        )
+                    }.onFailure {
+                        globalClass.showMsg("Could not open Modify system settings")
+                    }
+                }
+            }
+        )
+
+        PreferenceDivider()
+
+        PreferenceItem(
+            label = "Autoplay media queue",
+            supportingText = "Automatically open and advance to the next item in a media queue",
+            icon = Icons.Rounded.PlayArrow,
+            switchState = prefs.mediaQueueAutoplay,
+            onSwitchChange = { prefs.mediaQueueAutoplay = it }
+        )
+
+        PreferenceDivider()
+
+        val orientationModes = ViewerOrientationMode.entries
+        val orientationLabels = orientationModes.map { it.label }
+        val currentVideoOrientIdx = orientationModes.indexOfFirst { it.value == prefs.videoPlayerOrientationMode }.coerceAtLeast(0)
+        PreferenceItem(
+            label = "Video player orientation",
+            supportingText = orientationLabels[currentVideoOrientIdx],
+            icon = Icons.Rounded.SmartDisplay,
+            onClick = {
+                prefs.singleChoiceDialog.show(
+                    title = "Video player orientation",
+                    description = "Override rotation behavior for the video player independently from the rest of the app.",
+                    choices = orientationLabels,
+                    selectedChoice = currentVideoOrientIdx,
+                    onSelect = { idx ->
+                        prefs.videoPlayerOrientationMode = orientationModes[idx].value
+                    }
+                )
+            }
+        )
+
+        PreferenceDivider()
+
+        val currentImageOrientIdx = orientationModes.indexOfFirst { it.value == prefs.imageViewerOrientationMode }.coerceAtLeast(0)
+        PreferenceItem(
+            label = "Image viewer orientation",
+            supportingText = orientationLabels[currentImageOrientIdx],
+            icon = Icons.Rounded.ViewInAr,
+            onClick = {
+                prefs.singleChoiceDialog.show(
+                    title = "Image viewer orientation",
+                    description = "Override rotation behavior for the image viewer independently from the rest of the app.",
+                    choices = orientationLabels,
+                    selectedChoice = currentImageOrientIdx,
+                    onSelect = { idx ->
+                        prefs.imageViewerOrientationMode = orientationModes[idx].value
+                    }
+                )
+            }
+        )
+
+        PreferenceDivider()
+
+        PreferenceItem(
+            label = "Image viewer edge-tap navigation",
+            supportingText = "Tap left or right 20% edge to navigate previous/next image; center toggles controls",
+            icon = Icons.AutoMirrored.Rounded.OpenInNew,
+            switchState = prefs.imageViewerEdgeTapNavigation,
+            onSwitchChange = { prefs.imageViewerEdgeTapNavigation = it }
         )
 
         PreferenceDivider()
@@ -743,7 +894,7 @@ private fun OnDemandEnginePreferenceItem(
 
     val supporting = when (val st = state) {
         is OnDemandEngineState.Installed ->
-            "Installed v${st.version} (${st.abi}, ${String.format("%.1f MB", st.sizeBytes / (1024f * 1024f))}) • Tap to remove"
+            "Installed v${st.version} (${st.abi}, ${st.sizeBytes.toFormattedSize()}) • Tap to remove"
         is OnDemandEngineState.Downloading ->
             st.statusLabel ?: "Downloading $label…"
         is OnDemandEngineState.Installing ->

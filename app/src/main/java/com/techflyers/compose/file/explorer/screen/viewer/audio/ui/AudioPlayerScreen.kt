@@ -23,6 +23,8 @@ import android.content.res.Configuration
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -186,11 +188,108 @@ fun MusicPlayerScreen(
     val isVolumeVisible by audioPlayerInstance.isVolumeVisible.collectAsState()
     val isSleepTimerVisible by audioPlayerInstance.isSleepTimerVisible.collectAsState()
     val customColorScheme by audioPlayerInstance.audioPlayerColorScheme.collectAsState()
+    val mediaQueueSession = remember {
+        (context as? android.app.Activity)?.intent?.let {
+            com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager.getSession(
+                it.getStringExtra(com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager.EXTRA_MEDIA_QUEUE_ID)
+            )
+        }
+    }
+    val initialMediaQueueIndex = remember {
+        (context as? android.app.Activity)?.intent?.getIntExtra(
+            com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager.EXTRA_MEDIA_QUEUE_INDEX, -1
+        ) ?: -1
+    }
+    val openedFromQueueViewer = remember {
+        (context as? android.app.Activity)?.intent?.getBooleanExtra(
+            com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager.EXTRA_OPENED_FROM_QUEUE_VIEWER, false
+        ) == true
+    }
+    var mediaQueueIndex by remember { mutableIntStateOf(initialMediaQueueIndex) }
+    val activeAudioUri = audioPlayerInstance.playlist.getOrNull(playerState.currentTrackIndex) ?: audioPlayerInstance.uri
+    LaunchedEffect(activeAudioUri, mediaQueueSession) {
+        val mq = mediaQueueSession ?: return@LaunchedEffect
+        val matched = mq.entries.indexOfFirst { it.uri == activeAudioUri }
+        if (matched >= 0) {
+            mediaQueueIndex = matched
+            mq.lastActiveIndex = matched
+        }
+    }
+    val hasMixedQueueNav = mediaQueueSession != null && mediaQueueSession.entries.size > 1
+    val handleQueueNext: () -> Unit = {
+        val mq = mediaQueueSession
+        if (mq != null && mediaQueueIndex >= 0 && mq.entries.isNotEmpty()) {
+            val nextIdx = (mediaQueueIndex + 1) % mq.entries.size
+            val nextEntry = mq.entries[nextIdx]
+            if (nextEntry.kind != com.techflyers.compose.file.explorer.screen.viewer.media.MediaKind.AUDIO) {
+                if (com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager
+                        .shouldFinishToExistingQueueViewer(nextEntry.kind, openedFromQueueViewer)
+                ) {
+                    mq.lastActiveIndex = nextIdx
+                    (context as? android.app.Activity)?.let { act ->
+                        act.finish()
+                        @Suppress("DEPRECATION")
+                        act.overridePendingTransition(0, 0)
+                    }
+                } else {
+                    com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager.openEntry(
+                        context,
+                        mq,
+                        nextIdx,
+                        replaceCurrent = true,
+                        openedFromQueueViewer = openedFromQueueViewer
+                    )
+                }
+            } else {
+                val trackIdx = audioPlayerInstance.playlist.indexOfFirst { it == nextEntry.uri }
+                mediaQueueIndex = nextIdx
+                mq.lastActiveIndex = nextIdx
+                if (trackIdx >= 0) audioPlayerInstance.seekToTrack(trackIdx) else audioPlayerInstance.skipNext()
+            }
+        } else {
+            audioPlayerInstance.skipNext()
+        }
+    }
+    val handleQueuePrev: () -> Unit = {
+        val mq = mediaQueueSession
+        if (mq != null && mediaQueueIndex >= 0 && mq.entries.isNotEmpty()) {
+            val prevIdx = ((mediaQueueIndex - 1) + mq.entries.size) % mq.entries.size
+            val prevEntry = mq.entries[prevIdx]
+            if (prevEntry.kind != com.techflyers.compose.file.explorer.screen.viewer.media.MediaKind.AUDIO) {
+                if (com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager
+                        .shouldFinishToExistingQueueViewer(prevEntry.kind, openedFromQueueViewer)
+                ) {
+                    mq.lastActiveIndex = prevIdx
+                    (context as? android.app.Activity)?.let { act ->
+                        act.finish()
+                        @Suppress("DEPRECATION")
+                        act.overridePendingTransition(0, 0)
+                    }
+                } else {
+                    com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager.openEntry(
+                        context,
+                        mq,
+                        prevIdx,
+                        replaceCurrent = true,
+                        openedFromQueueViewer = openedFromQueueViewer
+                    )
+                }
+            } else {
+                val trackIdx = audioPlayerInstance.playlist.indexOfFirst { it == prevEntry.uri }
+                mediaQueueIndex = prevIdx
+                mq.lastActiveIndex = prevIdx
+                if (trackIdx >= 0) audioPlayerInstance.seekToTrack(trackIdx) else audioPlayerInstance.skipPrevious()
+            }
+        } else {
+            audioPlayerInstance.skipPrevious()
+        }
+    }
     val defaultScheme = AudioPlayerColorScheme(
         primary = MaterialTheme.colorScheme.primary,
         secondary = MaterialTheme.colorScheme.secondary,
         background = MaterialTheme.colorScheme.background,
-        surface = MaterialTheme.colorScheme.surface
+        surface = MaterialTheme.colorScheme.surface,
+        onPrimaryOverride = MaterialTheme.colorScheme.onPrimary
     )
 
     var showPlaylist by remember { mutableStateOf(false) }
@@ -603,7 +702,11 @@ fun MusicPlayerScreen(
                                 isPlaying = playerState.isPlaying,
                                 metadata = metadata,
                                 audioPlayerColorScheme = customColorScheme,
-                                artSize = 210.dp
+                                artSize = 210.dp,
+                                onLongClick = {
+                                    audioPlayerInstance.seekTo(0L)
+                                    globalClass.showMsg("Restarted track")
+                                }
                             )
                             if (playerState.totalTracks > 1) {
                                 Spacer(modifier = Modifier.height(10.dp))
@@ -627,11 +730,11 @@ fun MusicPlayerScreen(
                             MainControls(
                                 isPlaying = playerState.isPlaying,
                                 isLoading = playerState.isLoading,
-                                hasPrevious = playerState.currentTrackIndex > 0 || playerState.totalTracks > 1,
-                                hasNext = playerState.currentTrackIndex < playerState.totalTracks - 1 || playerState.totalTracks > 1,
+                                hasPrevious = hasMixedQueueNav || playerState.currentTrackIndex > 0 || playerState.totalTracks > 1,
+                                hasNext = hasMixedQueueNav || playerState.currentTrackIndex < playerState.totalTracks - 1 || playerState.totalTracks > 1,
                                 onPlayPause = { audioPlayerInstance.playPause() },
-                                onSkipNext = { audioPlayerInstance.skipNext() },
-                                onSkipPrevious = { audioPlayerInstance.skipPrevious() },
+                                onSkipNext = handleQueueNext,
+                                onSkipPrevious = handleQueuePrev,
                                 colorScheme = customColorScheme
                             )
                             Spacer(modifier = Modifier.height(10.dp))
@@ -845,7 +948,11 @@ fun MusicPlayerScreen(
                                 isPlaying = playerState.isPlaying,
                                 metadata = metadata,
                                 audioPlayerColorScheme = customColorScheme,
-                                artSize = 175.dp
+                                artSize = 175.dp,
+                                onLongClick = {
+                                    audioPlayerInstance.seekTo(0L)
+                                    globalClass.showMsg("Restarted track")
+                                }
                             )
                             if (playerState.totalTracks > 1) {
                                 Spacer(modifier = Modifier.height(8.dp))
@@ -884,11 +991,11 @@ fun MusicPlayerScreen(
                             MainControls(
                                 isPlaying = playerState.isPlaying,
                                 isLoading = playerState.isLoading,
-                                hasPrevious = playerState.currentTrackIndex > 0 || playerState.totalTracks > 1,
-                                hasNext = playerState.currentTrackIndex < playerState.totalTracks - 1 || playerState.totalTracks > 1,
+                                hasPrevious = hasMixedQueueNav || playerState.currentTrackIndex > 0 || playerState.totalTracks > 1,
+                                hasNext = hasMixedQueueNav || playerState.currentTrackIndex < playerState.totalTracks - 1 || playerState.totalTracks > 1,
                                 onPlayPause = { audioPlayerInstance.playPause() },
-                                onSkipNext = { audioPlayerInstance.skipNext() },
-                                onSkipPrevious = { audioPlayerInstance.skipPrevious() },
+                                onSkipNext = handleQueueNext,
+                                onSkipPrevious = handleQueuePrev,
                                 colorScheme = customColorScheme
                             )
 
@@ -911,7 +1018,11 @@ fun MusicPlayerScreen(
                         isPlaying = playerState.isPlaying,
                         metadata = metadata,
                         audioPlayerColorScheme = customColorScheme,
-                        artSize = 280.dp
+                        artSize = 280.dp,
+                        onLongClick = {
+                            audioPlayerInstance.seekTo(0L)
+                            globalClass.showMsg("Restarted track")
+                        }
                     )
 
                     Spacer(modifier = Modifier.height(32.dp))
@@ -942,11 +1053,11 @@ fun MusicPlayerScreen(
                     MainControls(
                         isPlaying = playerState.isPlaying,
                         isLoading = playerState.isLoading,
-                        hasPrevious = playerState.currentTrackIndex > 0 || playerState.totalTracks > 1,
-                        hasNext = playerState.currentTrackIndex < playerState.totalTracks - 1 || playerState.totalTracks > 1,
+                        hasPrevious = hasMixedQueueNav || playerState.currentTrackIndex > 0 || playerState.totalTracks > 1,
+                        hasNext = hasMixedQueueNav || playerState.currentTrackIndex < playerState.totalTracks - 1 || playerState.totalTracks > 1,
                         onPlayPause = { audioPlayerInstance.playPause() },
-                        onSkipNext = { audioPlayerInstance.skipNext() },
-                        onSkipPrevious = { audioPlayerInstance.skipPrevious() },
+                        onSkipNext = handleQueueNext,
+                        onSkipPrevious = handleQueuePrev,
                         colorScheme = customColorScheme
                     )
 
@@ -1543,7 +1654,10 @@ fun AudioTrackInfoDialog(
         confirmButton = {
             Button(
                 onClick = onOpenMetadata,
-                colors = ButtonDefaults.buttonColors(containerColor = colorScheme.primary)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colorScheme.primary,
+                    contentColor = colorScheme.onPrimary
+                )
             ) {
                 Text(text = stringResource(R.string.extended_metadata))
             }
@@ -1556,13 +1670,16 @@ fun AudioTrackInfoDialog(
     )
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun AlbumArt(
     isPlaying: Boolean,
     metadata: AudioMetadata,
     audioPlayerColorScheme: AudioPlayerColorScheme,
-    artSize: Dp = 280.dp
+    artSize: Dp = 280.dp,
+    onLongClick: (() -> Unit)? = null
 ) {
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val innerSize = (artSize.value - 20).dp
     val iconSize = (artSize.value * 0.43f).dp
     RotatingContainer(isRotating = isPlaying) {
@@ -1570,6 +1687,17 @@ fun AlbumArt(
             modifier = Modifier
                 .size(artSize)
                 .clip(CircleShape)
+                .then(
+                    if (onLongClick != null) {
+                        Modifier.combinedClickable(
+                            onClick = {},
+                            onLongClick = {
+                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                onLongClick()
+                            }
+                        )
+                    } else Modifier
+                )
                 .background(
                     Brush.radialGradient(
                         colors = listOf(
@@ -1785,7 +1913,7 @@ fun MainControls(
             ) {
                 if (isLoading) {
                     CircularProgressIndicator(
-                        color = colorScheme.tintColor,
+                        color = colorScheme.onPrimary,
                         strokeWidth = 3.dp,
                         modifier = Modifier.size(32.dp)
                     )
@@ -1793,7 +1921,7 @@ fun MainControls(
                     Icon(
                         imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                         contentDescription = null,
-                        tint = colorScheme.tintColor,
+                        tint = colorScheme.onPrimary,
                         modifier = Modifier.size(40.dp)
                     )
                 }
@@ -2122,24 +2250,26 @@ fun EqualizerView(
                 Button(
                     onClick = onReset,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = colorScheme.primary
+                        containerColor = colorScheme.primary,
+                        contentColor = colorScheme.onPrimary
                     )
                 ) {
                     Text(
                         text = stringResource(R.string.reset),
-                        color = colorScheme.tintColor
+                        color = colorScheme.onPrimary
                     )
                 }
 
                 Button(
                     onClick = onDismiss,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = colorScheme.primary
+                        containerColor = colorScheme.primary,
+                        contentColor = colorScheme.onPrimary
                     )
                 ) {
                     Text(
                         text = stringResource(R.string.done),
-                        color = colorScheme.tintColor
+                        color = colorScheme.onPrimary
                     )
                 }
             }
@@ -2219,19 +2349,20 @@ fun SleepTimerView(
                     onClick = onCancel,
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = colorScheme.primary.copy(alpha = 0.6f)
+                        containerColor = colorScheme.primary,
+                        contentColor = colorScheme.onPrimary
                     )
                 ) {
                     Icon(
                         Icons.Default.TimerOff,
                         contentDescription = null,
-                        tint = colorScheme.tintColor,
+                        tint = colorScheme.onPrimary,
                         modifier = Modifier.size(18.dp)
                     )
                     Space(8.dp)
                     Text(
                         text = "Cancel Timer",
-                        color = colorScheme.tintColor
+                        color = colorScheme.onPrimary
                     )
                 }
             } else {
