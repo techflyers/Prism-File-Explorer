@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Zero permissions: no INTERNET, no storage access. All documents travel as ParcelFileDescriptors. -->
+
+    <application
+        android:allowBackup="false"
+        android:label="Prism Office Plugin"
+        android:theme="@android:style/Theme.DeviceDefault.DayNight">
+
+        <!-- Non-openable dependency plugin: no LAUNCHER icon (host wakes service with FLAG_INCLUDE_STOPPED_PACKAGES). -->
+        <activity
+            android:name=".PluginInfoActivity"
+            android:exported="false" />
+
+        <service
+            android:name=".OfficePluginService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.techflyers.prism.plugin.action.OFFICE" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>
