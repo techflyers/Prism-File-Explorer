@@ -49,6 +49,7 @@ fun TextEditorContainer() {
     val currentThemeIndex = themeKeys.indexOf(preferences.textEditorTheme).let { if (it == -1) 0 else it }
 
     Container(
+        sectionId = "text_editor",
         title = stringResource(R.string.text_editor),
         icon = Icons.Rounded.EditNote
     ) {

@@ -4,7 +4,8 @@ import android.graphics.pdf.PdfRenderer
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import com.artifex.mupdf.fitz.StructuredText
-import com.techflyers.compose.file.explorer.screen.main.tab.files.search.ai.MlKitOcrEngine
+import com.techflyers.compose.file.explorer.App.Companion.globalClass
+import com.techflyers.compose.file.explorer.screen.main.tab.files.search.ai.OcrEngineProvider
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.core.MuPdfEngine
 import kotlinx.coroutines.CancellationException
 import java.io.Closeable
@@ -20,8 +21,10 @@ class PdfPageReader(private val file: File) : Closeable {
     private val renderer = try { PdfRenderer(pfd) } catch (e: Exception) { pfd.close(); throw e }
     private val muPdfDoc by lazy { MuPdfEngine.openDocument(file) }
     private var muPdfLoaded = false
-    private val ocr by lazy { MlKitOcrEngine() }
+    private val ocr by lazy { OcrEngineProvider.create(globalClass) }
     private var ocrUsed = false
+    var skippedOcr: Boolean = false
+        private set
 
     val pageCount: Int = renderer.pageCount
 
@@ -44,6 +47,10 @@ class PdfPageReader(private val file: File) : Closeable {
         }.getOrDefault("")
         // Same idea as the whole-file "< 50 characters means scanned" rule, per page.
         if (native.trim().length >= MIN_TEXT_LAYER) return native
+        if (!globalClass.preferencesManager.ocrInContentSearch) {
+            skippedOcr = true
+            return native
+        }
         ocrUsed = true
         return try {
             renderer.openPage(index).use { ocr.recognizePage(it) }

@@ -29,13 +29,17 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.RecentFilesExclusionMatcher
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,17 +58,25 @@ import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.R
 import com.techflyers.compose.file.explorer.common.ui.BottomSheetDialog
 import com.techflyers.compose.file.explorer.common.ui.Space
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.ui.platform.LocalContext
+import com.techflyers.compose.file.explorer.common.showMsg
+import com.techflyers.compose.file.explorer.screen.preferences.misc.DevicePerformanceTuner
 import com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider
 import com.techflyers.compose.file.explorer.screen.main.tab.home.HomeTab
 
 @Composable
 fun RecentFilesContainer() {
     val prefs = globalClass.preferencesManager
+    val context = LocalContext.current
     var showExcludedPathsDialog by remember { mutableStateOf(false) }
     var showCustomLimitDialog by remember { mutableStateOf(false) }
+    var showAutoTuneDialog by remember { mutableStateOf(false) }
+    val hardwareSpecs = remember(context) { DevicePerformanceTuner.inspectHardware(context) }
+    val recommendedProfile = remember(hardwareSpecs) { DevicePerformanceTuner.recommendProfile(hardwareSpecs) }
 
     val recentFilesLimits = remember {
-        arrayListOf("0", "5", "10", "15", "25", "50", "100", "250", "500", "Unlimited", "Custom…")
+        arrayListOf("0", "5", "10", "15", "25", "50", "100", "250", "500", "1000", "Dynamic", "Unlimited", "Custom…")
     }
 
     val refreshHomeRecentFiles = {
@@ -155,38 +167,73 @@ fun RecentFilesContainer() {
                 }
 
                 var newPathText by remember { mutableStateOf("") }
-                var isAddButtonEnabled by remember { mutableStateOf(false) }
+                var isRegexMode by remember { mutableStateOf(false) }
+                val trimmedInput = newPathText.trim()
+                val regexError = if (isRegexMode && trimmedInput.isNotEmpty()) {
+                    RecentFilesExclusionMatcher.validateRegexPattern(trimmedInput)
+                } else null
+                val isAddButtonEnabled = trimmedInput.isNotEmpty() && regexError == null
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = !isRegexMode,
+                        onClick = { isRegexMode = false },
+                        label = { Text("Path prefix") }
+                    )
+                    FilterChip(
+                        selected = isRegexMode,
+                        onClick = { isRegexMode = true },
+                        label = { Text("Regex (name / ext)") }
+                    )
+                }
 
                 TextField(
                     value = newPathText,
-                    onValueChange = {
-                        newPathText = it
-                        isAddButtonEnabled = it.trim().isNotEmpty()
+                    onValueChange = { newPathText = it },
+                    label = {
+                        Text(
+                            if (isRegexMode) "Filename or extension regex"
+                            else stringResource(R.string.add_new_path)
+                        )
                     },
-                    label = { Text(stringResource(R.string.add_new_path)) },
                     placeholder = {
                         Text(
-                            text = "/storage/emulated/0/example",
+                            text = if (isRegexMode) """\.(log|tmp)$ or ^IMG_2020""" else "/storage/emulated/0/example",
                             modifier = Modifier.alpha(0.4f)
                         )
                     },
+                    isError = regexError != null,
+                    supportingText = if (regexError != null) {
+                        { Text(regexError) }
+                    } else if (isRegexMode) {
+                        { Text("Matches filename (case-insensitive); include '/' to match full path") }
+                    } else null,
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.Rounded.CreateNewFolder,
+                            imageVector = if (isRegexMode) Icons.Rounded.Block else Icons.Rounded.CreateNewFolder,
                             contentDescription = null
                         )
                     },
                     trailingIcon = {
                         IconButton(
                             onClick = {
-                                if (newPathText.trim().isNotEmpty()) {
+                                if (isAddButtonEnabled) {
+                                    val entry = if (isRegexMode) {
+                                        RecentFilesExclusionMatcher.formatRegexRule(trimmedInput)
+                                    } else {
+                                        trimmedInput
+                                    }
                                     val currentPaths =
                                         prefs.excludedPathsFromRecentFiles.toMutableSet()
-                                    currentPaths.add(newPathText.trim())
+                                    currentPaths.add(entry)
                                     prefs.excludedPathsFromRecentFiles = currentPaths
-                                    StorageProvider.invalidateRecentFilesCache()
+                                    refreshHomeRecentFiles()
                                     newPathText = ""
-                                    isAddButtonEnabled = false
                                 }
                             },
                             enabled = isAddButtonEnabled
@@ -222,6 +269,12 @@ fun RecentFilesContainer() {
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         items(excludedPaths.toList()) { path ->
+                            val isRegexEntry = RecentFilesExclusionMatcher.isRegexRule(path)
+                            val displayLabel = if (isRegexEntry) {
+                                RecentFilesExclusionMatcher.rawRegexPattern(path)
+                            } else {
+                                path
+                            }
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 colors = CardDefaults.cardColors(
@@ -235,19 +288,34 @@ fun RecentFilesContainer() {
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Folder,
+                                        imageVector = if (isRegexEntry) Icons.Rounded.Block else Icons.Rounded.Folder,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(end = 12.dp)
                                     )
 
-                                    Text(
-                                        text = path,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        modifier = Modifier.weight(1f),
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        if (isRegexEntry) {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                                shape = RoundedCornerShape(4.dp),
+                                                modifier = Modifier.padding(bottom = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = "REGEX",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = displayLabel,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
 
                                     IconButton(
                                         onClick = {
@@ -255,7 +323,7 @@ fun RecentFilesContainer() {
                                                 prefs.excludedPathsFromRecentFiles.toMutableSet()
                                             currentPaths.remove(path)
                                             prefs.excludedPathsFromRecentFiles = currentPaths
-                                            StorageProvider.invalidateRecentFilesCache()
+                                            refreshHomeRecentFiles()
                                         }
                                     ) {
                                         Icon(
@@ -309,9 +377,68 @@ fun RecentFilesContainer() {
     val canDisableOnHome = prefs.showRecentInSidebar || prefs.showRecentInCategories
 
     Container(
+        sectionId = "recent_files",
         title = stringResource(R.string.recent_files),
         icon = Icons.Rounded.History
     ) {
+        if (showAutoTuneDialog) {
+            AlertDialog(
+                onDismissRequest = { showAutoTuneDialog = false },
+                title = { Text("Auto-tune for this device") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Detected: ${DevicePerformanceTuner.formatHardwareSummary(hardwareSpecs)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Tier: ${recommendedProfile.tier.label}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "• Recent files limit: ${recommendedProfile.recentFilesLimit}\n" +
+                                "• Folder tint scan: ${if (recommendedProfile.folderScanForTint) "On" else "Off"}\n" +
+                                "• Folder item counts: ${if (recommendedProfile.showFolderContentCount) "On" else "Off"}\n" +
+                                "• Extensive hidden scan: ${if (recommendedProfile.extensiveRecentScan) "On" else "Off"}\n" +
+                                "• Deep empty folder check: ${if (recommendedProfile.deepEmptyFolderCheck) "On" else "Off"}\n" +
+                                "• Viewer offscreen pages: ${recommendedProfile.viewerOffscreenPages}\n" +
+                                "• Thumbnail decode cap: ${recommendedProfile.thumbnailDecodePxCap}px",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            DevicePerformanceTuner.applyProfile(prefs, recommendedProfile)
+                            refreshHomeRecentFiles()
+                            showMsg("Applied ${recommendedProfile.tier.label} profile")
+                            showAutoTuneDialog = false
+                        }
+                    ) { Text("Apply") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showAutoTuneDialog = false }) { Text("Cancel") }
+                }
+            )
+        }
+
+        PreferenceItem(
+            label = "Auto-tune performance & limits",
+            supportingText = if (prefs.dynamicPerformanceTier.isNotEmpty()) {
+                "Last profile: ${prefs.dynamicPerformanceTier} • Tap to inspect & re-tune (${recommendedProfile.tier.label})"
+            } else {
+                "Recommended: ${recommendedProfile.tier.label} (${recommendedProfile.recentFilesLimit} recent files)"
+            },
+            icon = Icons.Rounded.Speed,
+            onClick = { showAutoTuneDialog = true }
+        )
+
+        PreferenceDivider()
+
         PreferenceItem(
             label = stringResource(R.string.recent_files_limit),
             supportingText = when (prefs.recentFilesLimit) {
@@ -341,11 +468,16 @@ fun RecentFilesContainer() {
                                 prefs.recentFilesLimit = -1
                                 refreshHomeRecentFiles()
                             }
+                            "Dynamic" -> {
+                                prefs.recentFilesLimit = recommendedProfile.recentFilesLimit
+                                refreshHomeRecentFiles()
+                                showMsg("Set recent files limit to ${recommendedProfile.recentFilesLimit} (${recommendedProfile.tier.label})")
+                            }
                             "Custom…" -> {
                                 showCustomLimitDialog = true
                             }
                             else -> {
-                                prefs.recentFilesLimit = chosen.toIntOrNull() ?: -1
+                                prefs.recentFilesLimit = chosen.toIntOrNull() ?: 500
                                 refreshHomeRecentFiles()
                             }
                         }

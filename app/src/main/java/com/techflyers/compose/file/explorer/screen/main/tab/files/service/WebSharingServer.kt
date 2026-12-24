@@ -3,6 +3,7 @@ package com.techflyers.compose.file.explorer.screen.main.tab.files.service
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import com.techflyers.compose.file.explorer.common.toFormattedSize
 import net.schmizz.sshj.SSHClient
 import net.schmizz.sshj.connection.channel.forwarded.RemotePortForwarder
 import net.schmizz.sshj.connection.channel.forwarded.SocketForwardingConnectListener
@@ -682,12 +683,7 @@ object WebSharingServer {
                 val sizeBytes = file.length()
                 dateStr = df.format(Date(file.lastModified()))
 
-                sizeStr = when {
-                    sizeBytes >= 1024L * 1024L * 1024L -> "%.2f GB".format(sizeBytes / (1024.0 * 1024.0 * 1024.0))
-                    sizeBytes >= 1024L * 1024L -> "%.1f MB".format(sizeBytes / (1024.0 * 1024.0))
-                    sizeBytes >= 1024L -> "${sizeBytes / 1024L} KB"
-                    else -> "$sizeBytes B"
-                }
+                sizeStr = sizeBytes.toFormattedSize()
 
                 val ext = file.extension.lowercase()
                 when {

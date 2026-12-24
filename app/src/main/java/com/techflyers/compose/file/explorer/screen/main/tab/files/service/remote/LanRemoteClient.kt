@@ -5,6 +5,7 @@ import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.mserref.NtStatus
 import com.hierynomus.mssmb.SMB1NotSupportedException
 import com.hierynomus.mssmb2.SMB2CreateDisposition
+import com.hierynomus.mssmb2.SMB2Dialect
 import com.hierynomus.mssmb2.SMB2ImpersonationLevel
 import com.hierynomus.mssmb2.SMB2MessageCommandCode
 import com.hierynomus.mssmb2.SMB2ShareAccess
@@ -53,6 +54,7 @@ class LanRemoteClient(
     private var session: Session? = null
     private val shares = HashMap<String, DiskShare>()
     private var forcedBlankAuthMethod: String? = null
+    private var forceEncryptData: Boolean = conn.smbEncryptData == true
 
     private data class EndpointParts(
         val host: String,
@@ -324,17 +326,32 @@ class LanRemoteClient(
         }
     }
 
+    private fun shouldSkipShare(name: String): Boolean {
+        if (name.equals("IPC$", ignoreCase = true) || name.equals("print$", ignoreCase = true)) {
+            return true
+        }
+        return conn.effectiveSmbHideAdminShares && name.endsWith("$")
+    }
+
     private fun createClient(multiProtocolNegotiate: Boolean = false): SMBClient {
         val connTimeoutMs = conn.effectiveConnectTimeoutSec.coerceAtLeast(3) * 1000
         val readTimeoutSec = conn.effectiveReadTimeoutSec.coerceAtLeast(5).toLong()
-        val config = SmbConfig.builder()
+        val encrypt = when (conn.smbEncryptData) {
+            true -> true
+            false -> false
+            null -> forceEncryptData
+        }
+        val builder = SmbConfig.builder()
             .withTimeout(readTimeoutSec, TimeUnit.SECONDS)
             .withSoTimeout(readTimeoutSec, TimeUnit.SECONDS)
             .withDfsEnabled(false)
-            .withMultiProtocolNegotiate(multiProtocolNegotiate || !conn.effectiveSmbEnableSmb2)
+            .withMultiProtocolNegotiate(!encrypt && (multiProtocolNegotiate || !conn.effectiveSmbEnableSmb2))
             .withSocketFactory(ConnectTimeoutSocketFactory(connTimeoutMs))
-            .build()
-        return SMBClient(config)
+        if (encrypt) {
+            builder.withDialects(SMB2Dialect.SMB_3_1_1, SMB2Dialect.SMB_3_0_2, SMB2Dialect.SMB_3_0)
+            builder.withEncryptData(true)
+        }
+        return SMBClient(builder.build())
     }
 
     private fun connectTcp(resolvedHost: String, port: Int): com.hierynomus.smbj.connection.Connection {
@@ -420,11 +437,30 @@ class LanRemoteClient(
     }
 
     private fun <T> withSession(action: (Session) -> T): T {
-        val s = session()
+        var currentSession: Session? = null
         return try {
+            val s = session()
+            currentSession = s
             action(s)
         } catch (e: Exception) {
-            if (!shouldReconnectOn(e, s)) throw e
+            if (conn.smbEncryptData == null && !forceEncryptData && isAccessDeniedError(e)) {
+                // Retry once with SMBv3 packet encryption for Windows servers enforcing EncryptData.
+                forceEncryptData = true
+                disconnect()
+                try {
+                    return action(session())
+                } catch (encErr: Exception) {
+                    forceEncryptData = false
+                    disconnect()
+                    // Preserve original Access Denied error if SMBv3-only retry failed due to dialect/transport mismatch.
+                    if (!isAccessDeniedError(encErr) && generateSequence<Throwable>(encErr) { it.cause }.none { it is SMBApiException }) {
+                        throw e
+                    }
+                    throw encErr
+                }
+            }
+            val s = currentSession
+            if (s == null || !shouldReconnectOn(e, s)) throw e
             disconnect()
             action(session())
         }
@@ -646,7 +682,7 @@ class LanRemoteClient(
             if (entries != null) {
                 for (info: ShareInfo1 in entries) {
                     val name = info.netName?.value ?: continue
-                    if (info.type and 0xFFFF != 0 || name.equals("IPC$", true) || name.equals("print$", true)) {
+                    if (info.type and 0xFFFF != 0 || shouldSkipShare(name)) {
                         continue
                     }
                     items.add(RemoteFileItem(name, "$normalizedParent/$name", isDirectory = true, size = 0L, modified = Date()))
@@ -677,7 +713,7 @@ class LanRemoteClient(
             if (entries != null) {
                 for (info: ShareInfo0 in entries) {
                     val name = info.netName?.value ?: continue
-                    if (name.equals("IPC$", true) || name.equals("print$", true)) {
+                    if (shouldSkipShare(name)) {
                         continue
                     }
                     items.add(RemoteFileItem(name, "$normalizedParent/$name", isDirectory = true, size = 0L, modified = Date()))
@@ -706,7 +742,7 @@ class LanRemoteClient(
                     return@use svc.shares1.mapNotNull { info ->
                         val name = info.netName ?: return@mapNotNull null
                         // Low 16 bits are the share type: 0 = disk. Printers, pipes and IPC are skipped.
-                        if (info.type and 0xFFFF != 0 || name.equals("IPC$", true) || name.equals("print$", true)) {
+                        if (info.type and 0xFFFF != 0 || shouldSkipShare(name)) {
                             return@mapNotNull null
                         }
                         RemoteFileItem(name, "$normalizedParent/$name", isDirectory = true, size = 0L, modified = Date())
@@ -724,7 +760,7 @@ class LanRemoteClient(
                     { t ->
                         ServerService(t).shares0.mapNotNull { info ->
                             val name = info.netName ?: return@mapNotNull null
-                            if (name.equals("IPC$", true) || name.equals("print$", true)) {
+                            if (shouldSkipShare(name)) {
                                 return@mapNotNull null
                             }
                             RemoteFileItem(name, "$normalizedParent/$name", isDirectory = true, size = 0L, modified = Date())

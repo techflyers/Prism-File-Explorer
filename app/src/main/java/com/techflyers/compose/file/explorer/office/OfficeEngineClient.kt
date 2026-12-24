@@ -14,6 +14,7 @@ import android.os.Message
 import android.os.Messenger
 import android.os.Process
 import android.util.Log
+import com.techflyers.compose.file.explorer.plugin.OfficePluginClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import java.io.File
@@ -52,7 +53,8 @@ object OfficeEngineClient {
     ): Result {
         if (Looper.myLooper() == Looper.getMainLooper()) return Result(null, "Called on the main thread")
         val app = context.applicationContext
-        if (!OfficeEngineStore.isInstalled(app)) return Result(null, "Office engine is not installed")
+        val hasPlugin = OfficePluginClient.isTrustedPluginAvailable(app)
+        if (!hasPlugin && !OfficeEngineStore.isInstalled(app)) return Result(null, "Office engine is not installed")
         val ext = fileName.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }.take(8)
         if (ext.isEmpty()) return Result(null, "Unknown file type")
 
@@ -81,7 +83,25 @@ object OfficeEngineClient {
             }
             val output = if (password == null) cached else File(cacheDir, "pw-${System.nanoTime()}.$format")
             val partial = File(cacheDir, "${output.name}.part")
-            val result = synchronized(lock) { runInService(app, input, partial, password, timeoutMs, format) }
+            val pluginOutcome = OfficePluginClient.convertBlocking(
+                context = app,
+                inputFile = input,
+                outputFile = partial,
+                fileExt = ext,
+                format = format,
+                password = password,
+                timeoutMs = timeoutMs
+            )
+            val result = if (pluginOutcome != null && !pluginOutcome.binaryMissing) {
+                if (pluginOutcome.success) Result(partial)
+                else Result(null, pluginOutcome.error, pluginOutcome.needsPassword)
+            } else {
+                if (!OfficeEngineStore.isInstalled(app)) {
+                    Result(null, pluginOutcome?.error ?: "Office engine is not installed")
+                } else {
+                    synchronized(lock) { runInService(app, input, partial, password, timeoutMs, format) }
+                }
+            }
             if (result.pdf == null) {
                 partial.delete()
                 return result

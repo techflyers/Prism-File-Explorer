@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Zero permissions: no INTERNET, no storage access. All data crosses Binder as ParcelFileDescriptors. -->
+
+    <application
+        android:allowBackup="false"
+        android:label="Prism ImageMagick Plugin"
+        android:theme="@style/Theme.PrismPlugin">
+
+        <!-- Non-openable dependency plugin: no LAUNCHER icon (host wakes service with FLAG_INCLUDE_STOPPED_PACKAGES). -->
+        <activity
+            android:name=".PluginInfoActivity"
+            android:exported="false" />
+
+        <service
+            android:name=".MagickPluginService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.techflyers.prism.plugin.action.MAGICK" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

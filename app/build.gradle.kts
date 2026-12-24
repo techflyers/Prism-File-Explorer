@@ -27,8 +27,8 @@ android {
         applicationId = "com.techflyers.compose.file.explorer"
         minSdk = 26
         targetSdk = 36
-        versionCode = 19
-        versionName = "2.7"
+        versionCode = 20800
+        versionName = "2.8"
         externalNativeBuild {
             cmake {
                 cFlags("-O2")
@@ -42,7 +42,61 @@ android {
     }
 
     buildFeatures {
+        buildConfig = true
         viewBinding = true
+    }
+
+    flavorDimensions += "distribution"
+    val githubPluginCerts = providers.gradleProperty("prism.pluginCerts.github").orNull.orEmpty()
+    val playPluginCerts = providers.gradleProperty("prism.pluginCerts.play").orNull.orEmpty()
+    val fdroidPluginCerts = providers.gradleProperty("prism.pluginCerts.fdroid").orNull.orEmpty()
+    productFlavors {
+        create("github") {
+            dimension = "distribution"
+            isDefault = true
+            buildConfigField("boolean", "HAS_BUILTIN_TERMINAL", "true")
+            buildConfigField("boolean", "SUPPORTS_RAR", "true")
+            buildConfigField("boolean", "ALLOW_RUNTIME_ENGINE_DOWNLOAD", "true")
+            buildConfigField("String", "DISTRIBUTION_FLAVOR", "\"github\"")
+            buildConfigField("String", "PLUGIN_TRUSTED_CERTS", "\"$githubPluginCerts\"")
+        }
+        create("play") {
+            dimension = "distribution"
+            applicationIdSuffix = ".play"
+            buildConfigField("boolean", "HAS_BUILTIN_TERMINAL", "false")
+            buildConfigField("boolean", "SUPPORTS_RAR", "true")
+            buildConfigField("boolean", "ALLOW_RUNTIME_ENGINE_DOWNLOAD", "false")
+            buildConfigField("String", "DISTRIBUTION_FLAVOR", "\"play\"")
+            buildConfigField("String", "PLUGIN_TRUSTED_CERTS", "\"$playPluginCerts\"")
+        }
+        create("fdroid") {
+            dimension = "distribution"
+            applicationIdSuffix = ".fdroid"
+            buildConfigField("boolean", "HAS_BUILTIN_TERMINAL", "true")
+            buildConfigField("boolean", "SUPPORTS_RAR", "false")
+            buildConfigField("boolean", "ALLOW_RUNTIME_ENGINE_DOWNLOAD", "false")
+            buildConfigField("String", "DISTRIBUTION_FLAVOR", "\"fdroid\"")
+            buildConfigField("String", "PLUGIN_TRUSTED_CERTS", "\"$fdroidPluginCerts\"")
+        }
+    }
+
+    sourceSets {
+        getByName("github") {
+            java.directories.add("src/rootfs/java")
+            kotlin.directories.add("src/rootfs/java")
+            assets.directories.add("src/rootfs/assets")
+            java.directories.add("src/mlkit/java")
+            kotlin.directories.add("src/mlkit/java")
+        }
+        getByName("play") {
+            java.directories.add("src/mlkit/java")
+            kotlin.directories.add("src/mlkit/java")
+        }
+        getByName("fdroid") {
+            java.directories.add("src/rootfs/java")
+            kotlin.directories.add("src/rootfs/java")
+            assets.directories.add("src/rootfs/assets")
+        }
     }
 
     androidResources {
@@ -114,22 +168,26 @@ android {
 
     packaging {
         jniLibs.useLegacyPackaging = true
-        // Keep 32-bit x86 out, and exclude on-demand LibVLC & Filament .so libraries so they
-        // add zero APK size until downloaded into noBackupFilesDir at runtime.
+        // Keep 32-bit x86 out, and exclude on-demand LibVLC .so libraries so they
+        // add zero APK size until downloaded into noBackupFilesDir at runtime (github only).
+        // Google Filament 3D (libfilament-jni, libgltfio-jni, libfilament-utils-jni) is bundled
+        // directly in all flavors (Maven Central AARs on github/play; source-built on fdroid).
         jniLibs.excludes += setOf(
             "**/x86/*.so",
             "**/libvlc.so",
             "**/libvlcjni.so",
-            "**/libc++_shared.so",
-            "**/libfilament-jni.so",
-            "**/libgltfio-jni.so",
-            "**/libfilament-utils-jni.so"
+            "**/libc++_shared.so"
         )
     }
 
+    val requestedTasks = gradle.startParameter.taskNames
+    val disableAbiSplits = providers.gradleProperty("prism.disableAbiSplits").orNull?.toBoolean() == true ||
+        (requestedTasks.isNotEmpty() && requestedTasks.all {
+            it.substringAfterLast(':').startsWith("bundle", ignoreCase = true)
+        })
     splits {
         abi {
-            isEnable = true
+            isEnable = !disableAbiSplits
             reset()
             // Local builds default to arm64-v8a only; CI or -Pabis=all builds every ABI + universal APK.
             val abisProp = providers.gradleProperty("abis").orNull
@@ -137,7 +195,7 @@ android {
             val abis = when {
                 // No 32-bit x86: lib7za.so (and on-demand libtectonic.so) have no x86 build
                 buildAllAbis -> listOf("armeabi-v7a", "arm64-v8a", "x86_64")
-                abisProp != null -> abisProp.split(",")
+                abisProp != null -> abisProp.split(",").map { it.trim() }.filter { it.isNotEmpty() }
                 else -> listOf("arm64-v8a")
             }
             include(*abis.toTypedArray())
@@ -163,15 +221,31 @@ dependencies {
     implementation(libs.androidx.profileinstaller)
     coreLibraryDesugaring(libs.desugar.jdk.libs)
 
-    // Terminal Emulator
-    implementation(project(":terminal-emulator"))
-    implementation(project(":terminal-view"))
-    implementation(project(":proot"))
-    implementation(project(":link2symlink"))
-    implementation(project(":usb-fs"))
+    // Terminal Emulator (github & fdroid only; play flavor is Termux-only)
+    "githubImplementation"(project(":terminal-emulator"))
+    "githubImplementation"(project(":terminal-view"))
+    "githubImplementation"(project(":proot"))
+    "githubImplementation"(project(":link2symlink"))
+    "fdroidImplementation"(project(":terminal-emulator"))
+    "fdroidImplementation"(project(":terminal-view"))
+    "fdroidImplementation"(project(":proot"))
+    "fdroidImplementation"(project(":link2symlink"))
 
-    // Local/File-based dependencies
-    implementation(files("libs/APKEditor.jar"))
+    // Source-built native modules
+    implementation(project(":usb-fs"))
+    implementation(project(":sevenzip"))
+
+    // Shared companion plugin IPC contract & signing verifier (split-ready toggle)
+    val usePublishedPluginApi = providers.gradleProperty("usePublishedPluginApi").orNull?.toBoolean() == true
+    val pluginApiVersion = providers.gradleProperty("pluginApiVersion").orNull ?: "0.1.0"
+    if (usePublishedPluginApi) {
+        implementation("com.techflyers.prism:plugin-api:$pluginApiVersion")
+    } else {
+        implementation(project(":plugin-api"))
+    }
+
+    // Local/File-based & source-built APK tools
+    implementation(project(":apk-editor"))
     implementation(files("libs/mupdf-fitz-slim.aar"))
 
     // AndroidX - Core & Lifecycle
@@ -204,10 +278,42 @@ dependencies {
         exclude(group = "androidx.legacy", module = "legacy-support-v4")
     }
 
-    // On-demand Google Filament 3D rendering Java bindings (native .so downloaded at runtime)
-    implementation(libs.filament.android)
-    implementation(libs.filament.gltfio)
-    implementation(libs.filament.utils)
+    // Bundled Google Filament 3D PBR rendering engine (Apache-2.0, 16 KB aligned).
+    // github & play always use official Maven Central 1.82.0 AARs.
+    // fdroid supports -Pprism.filamentAarDir=<dir> to inject source-built AARs from
+    // scripts/build-filament-android.sh (fails closed if any required AAR is missing).
+    "githubImplementation"(libs.filament.android)
+    "githubImplementation"(libs.filament.gltfio)
+    "githubImplementation"(libs.filament.utils)
+    "playImplementation"(libs.filament.android)
+    "playImplementation"(libs.filament.gltfio)
+    "playImplementation"(libs.filament.utils)
+    val filamentAarDir = providers.gradleProperty("prism.filamentAarDir").orNull
+    if (!filamentAarDir.isNullOrBlank()) {
+        val dirFile = file(filamentAarDir)
+        val requiredAars = listOf(
+            "filament-android-release.aar",
+            "gltfio-android-release.aar",
+            "filament-utils-android-release.aar"
+        )
+        val missingAars = requiredAars.filter { name -> !dirFile.resolve(name).isFile }
+        if (missingAars.isNotEmpty()) {
+            throw GradleException(
+                "prism.filamentAarDir is set to '$filamentAarDir', but missing AAR(s): " +
+                    missingAars.joinToString(", ") +
+                    ". Run scripts/build-filament-android.sh or unset prism.filamentAarDir."
+            )
+        }
+        requiredAars.forEach { name ->
+            "fdroidImplementation"(files(dirFile.resolve(name)))
+        }
+        // Transitive dependencies declared by the Filament 1.82.0 POMs.
+        "fdroidImplementation"("androidx.annotation:annotation:1.10.0")
+    } else {
+        "fdroidImplementation"(libs.filament.android)
+        "fdroidImplementation"(libs.filament.gltfio)
+        "fdroidImplementation"(libs.filament.utils)
+    }
 
     // Sora Code Editor
     implementation(libs.sora.editor)
@@ -275,8 +381,13 @@ dependencies {
     // QR Code Generation (offline)
     implementation("com.google.zxing:core:3.5.4")
 
-    // Google ML Kit — on-device OCR for images and scanned PDFs
-    implementation(libs.mlkit.text.recognition)
+    // Explicit dependency (previously pulled transitively by ML Kit)
+    implementation("androidx.exifinterface:exifinterface:1.4.2")
+
+    // On-device OCR: proprietary ML Kit on github/play; FLOSS Tesseract4Android on fdroid only.
+    "githubImplementation"(libs.mlkit.text.recognition)
+    "playImplementation"(libs.mlkit.text.recognition)
+    "fdroidImplementation"(libs.tesseract4android)
 
     // Shizuku (privileged file access)
     implementation("dev.rikka.shizuku:api:13.1.5")
@@ -340,8 +451,7 @@ abstract class NativeLoadRedirectVisitorFactory :
 
     override fun isInstrumentable(classData: ClassData): Boolean {
         val name = classData.className
-        return name.startsWith("org.videolan.libvlc.") ||
-            name.startsWith("com.google.android.filament.")
+        return name.startsWith("org.videolan.libvlc.")
     }
 }
 

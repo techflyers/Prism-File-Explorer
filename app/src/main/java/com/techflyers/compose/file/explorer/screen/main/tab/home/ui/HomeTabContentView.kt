@@ -28,6 +28,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material3.Surface
 import androidx.compose.material.icons.rounded.ArrowOutward
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -475,6 +478,17 @@ fun PinnedFilesSection(
             var showReorderDialog by remember { mutableStateOf(false) }
 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val prefsHeader = globalClass.preferencesManager
+                IconButton(
+                    onClick = { prefsHeader.pinnedFilesAsRows = !prefsHeader.pinnedFilesAsRows },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = if (prefsHeader.pinnedFilesAsRows) Icons.Rounded.GridView else Icons.AutoMirrored.Rounded.ViewList,
+                        contentDescription = if (prefsHeader.pinnedFilesAsRows) "Show as tiles" else "Show as rows",
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                    )
+                }
                 IconButton(onClick = { adding = true }, modifier = Modifier.size(28.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
@@ -518,48 +532,120 @@ fun PinnedFilesSection(
         val icons = prefs.pinnedFileIcons
         val colors = prefs.pinnedFileColors
         BoxWithConstraints(Modifier.animateContentSize().fillMaxWidth().padding(horizontal = 12.dp)) {
-            val cols = if (adaptive.isLargeScreenLandscape) {
-                (maxWidth.value / 115f).toInt().coerceIn(3, 5)
-            } else {
-                3
-            }
-            Column(Modifier.fillMaxWidth()) {
-                pinnedFiles.chunked(cols).forEach { rowItems ->
-                    Row(Modifier.fillMaxWidth()) {
-                        rowItems.forEach { item ->
-                            val accent = colors[item.uniquePath]?.toIntOrNull()?.let { Color(it) }
-                            val customIcon = icons[item.uniquePath]?.let { key -> TileIcons.firstOrNull { it.first == key }?.third }
-                            HomeTile(
-                                name = names[item.uniquePath] ?: item.displayName,
-                                modifier = Modifier.weight(1f),
-                                accent = accent,
-                                onLongClickLabel = stringResource(R.string.customize_pinned_item),
-                                onLongClick = { editTarget = item },
-                                onClick = {
-                                    if (item.isFile()) {
-                                        item.open(
-                                            context = context,
-                                            anonymous = false,
-                                            skipSupportedExtensions = !prefs.useBuiltInViewer,
-                                            customMimeType = null
+            if (prefs.pinnedFilesAsRows) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    pinnedFiles.forEach { item ->
+                        val accent = colors[item.uniquePath]?.toIntOrNull()?.let { Color(it) }
+                        val customIcon = icons[item.uniquePath]?.let { key -> TileIcons.firstOrNull { it.first == key }?.third }
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .combinedClickable(
+                                    onLongClickLabel = stringResource(R.string.customize_pinned_item),
+                                    onLongClick = { editTarget = item },
+                                    onClick = {
+                                        if (item.isFile()) {
+                                            item.open(
+                                                context = context,
+                                                anonymous = false,
+                                                skipSupportedExtensions = !prefs.useBuiltInViewer,
+                                                customMimeType = null
+                                            )
+                                        } else {
+                                            mainActivityManager.replaceCurrentTabWith(FilesTab(item), keepCurrentTabAsParent = true)
+                                        }
+                                    }
+                                ),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(modifier = Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                                    if (customIcon != null || accent != null) {
+                                        Icon(
+                                            imageVector = customIcon ?: if (item.isFile()) Icons.Rounded.Description else Icons.Rounded.Folder,
+                                            contentDescription = null,
+                                            tint = accent ?: LocalContentColor.current,
+                                            modifier = Modifier.size(24.dp)
                                         )
                                     } else {
-                                        mainActivityManager.replaceCurrentTabWith(FilesTab(item), keepCurrentTabAsParent = true)
+                                        FileContentIcon(item)
                                     }
                                 }
-                            ) {
-                                if (customIcon != null || accent != null) {
-                                    Icon(
-                                        imageVector = customIcon ?: if (item.isFile()) Icons.Rounded.Description else Icons.Rounded.Folder,
-                                        contentDescription = null,
-                                        tint = accent ?: LocalContentColor.current
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = names[item.uniquePath] ?: item.displayName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                } else {
-                                    FileContentIcon(item)
+                                    Text(
+                                        text = item.uniquePath,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
-                        repeat(cols - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            } else {
+                val cols = if (adaptive.isLargeScreenLandscape) {
+                    (maxWidth.value / 115f).toInt().coerceIn(3, 5)
+                } else {
+                    3
+                }
+                Column(Modifier.fillMaxWidth()) {
+                    pinnedFiles.chunked(cols).forEach { rowItems ->
+                        Row(Modifier.fillMaxWidth()) {
+                            rowItems.forEach { item ->
+                                val accent = colors[item.uniquePath]?.toIntOrNull()?.let { Color(it) }
+                                val customIcon = icons[item.uniquePath]?.let { key -> TileIcons.firstOrNull { it.first == key }?.third }
+                                HomeTile(
+                                    name = names[item.uniquePath] ?: item.displayName,
+                                    modifier = Modifier.weight(1f),
+                                    accent = accent,
+                                    onLongClickLabel = stringResource(R.string.customize_pinned_item),
+                                    onLongClick = { editTarget = item },
+                                    onClick = {
+                                        if (item.isFile()) {
+                                            item.open(
+                                                context = context,
+                                                anonymous = false,
+                                                skipSupportedExtensions = !prefs.useBuiltInViewer,
+                                                customMimeType = null
+                                            )
+                                        } else {
+                                            mainActivityManager.replaceCurrentTabWith(FilesTab(item), keepCurrentTabAsParent = true)
+                                        }
+                                    }
+                                ) {
+                                    if (customIcon != null || accent != null) {
+                                        Icon(
+                                            imageVector = customIcon ?: if (item.isFile()) Icons.Rounded.Description else Icons.Rounded.Folder,
+                                            contentDescription = null,
+                                            tint = accent ?: LocalContentColor.current
+                                        )
+                                    } else {
+                                        FileContentIcon(item)
+                                    }
+                                }
+                            }
+                            repeat(cols - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                        }
                     }
                 }
             }
@@ -725,12 +811,33 @@ private fun RecentFilesSection(
                         .clip(RoundedCornerShape(8.dp))
                         .combinedClickable(
                             onClick = {
-                                it.file.open(
-                                    context = context,
-                                    anonymous = false,
-                                    skipSupportedExtensions = !globalClass.preferencesManager.useBuiltInViewer,
-                                    customMimeType = null
-                                )
+                                val prefsHome = globalClass.preferencesManager
+                                val mqPair = if (prefsHome.useBuiltInViewer &&
+                                    com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager.classifyKind(it.file.extension) != null
+                                ) {
+                                    com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager
+                                        .buildSessionFromHolders(
+                                            context = context,
+                                            holders = tab.recentFiles.map { rf -> rf.file },
+                                            clickedItem = it.file,
+                                            originLabel = "Recent Files"
+                                        )
+                                } else null
+                                if (mqPair != null) {
+                                    com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager.openEntry(
+                                        context = context,
+                                        session = mqPair.first,
+                                        rawIndex = mqPair.second,
+                                        replaceCurrent = false
+                                    )
+                                } else {
+                                    it.file.open(
+                                        context = context,
+                                        anonymous = false,
+                                        skipSupportedExtensions = !prefsHome.useBuiltInViewer,
+                                        customMimeType = null
+                                    )
+                                }
                             },
                             onLongClick = {
                                 mainActivityManager.replaceCurrentTabWith(

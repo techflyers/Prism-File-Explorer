@@ -180,6 +180,7 @@ fun EnhancedPdfViewerContent(
     fileName: String,
     infoProperties: List<Pair<String, String>> = emptyList(),
     isOfficeConverted: Boolean = false,
+    renderedByLibreOffice: Boolean = false,
     originalSourceUri: Uri? = null,
     onBackPress: () -> Unit,
     modifier: Modifier = Modifier
@@ -193,6 +194,7 @@ fun EnhancedPdfViewerContent(
     var activeDocUri by remember(documentUri) { mutableStateOf(documentUri) }
     var activeFileName by remember(fileName) { mutableStateOf(fileName) }
     var activeIsOffice by remember(isOfficeConverted) { mutableStateOf(isOfficeConverted) }
+    var activeRenderedByLibreOffice by remember(renderedByLibreOffice) { mutableStateOf(renderedByLibreOffice) }
     var activeSourceUri by remember(originalSourceUri, documentUri) { mutableStateOf(originalSourceUri ?: documentUri) }
 
     LaunchedEffect(Unit) {
@@ -271,6 +273,7 @@ fun EnhancedPdfViewerContent(
         activeDocUri = renderedPdfUri
         activeFileName = name
         activeIsOffice = isOffice
+        activeRenderedByLibreOffice = false
         currentWorkingUri = renderedPdfUri
         workingPdfFile = null
         hasUnsavedChanges = false
@@ -1257,7 +1260,7 @@ fun EnhancedPdfViewerContent(
             title = activeFileName,
             pageCount = totalPages,
             currentPage = currentPage,
-            renderedByLibreOffice = activeIsOffice,
+            renderedByLibreOffice = activeRenderedByLibreOffice,
             isBookmarked = currentPage in bookmarkedPages,
             visible = !isLargeLandscape && showToolbars && !isAnnotating,
             hasUnsavedChanges = hasUnsavedChanges,

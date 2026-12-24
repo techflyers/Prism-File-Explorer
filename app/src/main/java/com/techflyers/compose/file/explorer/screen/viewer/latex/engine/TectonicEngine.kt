@@ -96,7 +96,9 @@ class TectonicEngineDownloadWorker(
             version = engineVersion,
             abi = abi,
             totalBytes = target.uncompressedSizeBytes,
-            libraries = listOf(target.outputFileName)
+            libraries = listOf(target.outputFileName),
+            fileSizes = mapOf(target.outputFileName to target.uncompressedSizeBytes),
+            fileSha256s = mapOf(target.outputFileName to target.expectedSha256)
         )
     }
 
@@ -130,9 +132,13 @@ object TectonicEngine : OnDemandEngineController(
         val extraEnv: Map<String, String>
     )
 
+    @Volatile
+    private var verifiedBinaryKey: String? = null
+
     fun resolveBinary(context: Context): File? {
         val appCtx = context.applicationContext
         val abi = AarAbiRangeExtractor.selectSupportedAbi() ?: return null
+        val target = TectonicEngineManifest.tarTargetForAbi(abi) ?: return null
         val store = OnDemandEngineStore(appCtx, "tectonic-engine")
         val dir = store.resolveInstalledDir(
             expectedVersion = TectonicEngineManifest.VERSION,
@@ -140,13 +146,23 @@ object TectonicEngine : OnDemandEngineController(
             requiredFileNames = TectonicEngineManifest.requiredFiles
         ) ?: return null
         val binary = File(dir, TectonicEngineManifest.BINARY_FILE_NAME)
-        if (!binary.isFile) return null
-        // PRoot checks access(path, X_OK) before loading via libloader.so.
-        if (!binary.canExecute()) {
-            runCatching { binary.setExecutable(true, true) }
+        if (!binary.isFile || binary.length() != target.uncompressedSizeBytes) return null
+
+        val key = "${binary.absolutePath}:${binary.length()}:${binary.lastModified()}"
+        if (verifiedBinaryKey != key) {
+            if (!AarAbiRangeExtractor.verifySha256(binary, target.expectedSha256)) {
+                verifiedBinaryKey = null
+                return null
+            }
+            verifiedBinaryKey = key
         }
-        if (binary.canWrite()) {
-            runCatching { binary.setWritable(false, false) }
+
+        // PRoot checks access(path, X_OK) before loading via libloader.so.
+        if (!binary.canExecute() && !binary.setExecutable(true, true)) {
+            return null
+        }
+        if (binary.canWrite() && !binary.setWritable(false, false)) {
+            return null
         }
         return binary
     }

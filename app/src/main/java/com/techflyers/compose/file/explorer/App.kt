@@ -70,6 +70,9 @@ class App : Application(), coil3.SingletonImageLoader.Factory {
     companion object {
         lateinit var appContext: Context
 
+        val isInitialized: Boolean
+            get() = ::appContext.isInitialized
+
         val globalClass
             get() = appContext as App
 

@@ -49,6 +49,8 @@ data class VideoPlayerState(
     val activeDecoderLabel: String = "Auto • HW (MediaCodec)",
     val usePlatformPlayerFallback: Boolean = false,
     val isUsingLibVlc: Boolean = false,
+    val isUsingVlcPlugin: Boolean = false,
+    val pendingVlcActivityFallback: Boolean = false,
     val hwDecoderFailed: Boolean = false,
     val showLibVlcDownloadDialog: Boolean = false,
     val libVlcHwErrorReason: String? = null,

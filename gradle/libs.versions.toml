@@ -37,6 +37,7 @@ okhttp = "5.5.1"
 onnxruntime = "1.23.2" # 1.24+ roughly doubles the native library (+9 MB APK) for little gain with the small MiniLM model
 sshj = "0.41.2"
 mlkit-text-recognition = "16.0.1"
+tesseract4android = "4.9.0"
 commonsCompress = "1.28.0"
 smbj = "0.15.0"
 smbj-rpc = "0.12.13"
@@ -45,6 +46,7 @@ rtfparserkit = "1.16.0"
 workRuntimeKtx = "2.12.0"
 libvlc = "3.7.8"
 filament = "1.82.0"
+arsclib = "1.4.0"
 
 [libraries]
 commonmark = { module = "org.commonmark:commonmark", version.ref = "commonmark" }
@@ -103,6 +105,7 @@ reorderable = { module = "sh.calvin.reorderable:reorderable", version.ref = "reo
 zoomable-image-coil3 = { module = "me.saket.telephoto:zoomable-image-coil3", version.ref = "zoomableImageCoil3" }
 sshj = { module = "com.hierynomus:sshj", version.ref = "sshj" }
 mlkit-text-recognition = { module = "com.google.mlkit:text-recognition", version.ref = "mlkit-text-recognition" }
+tesseract4android = { module = "cz.adaptech.tesseract4android:tesseract4android", version.ref = "tesseract4android" }
 commons-compress = { module = "org.apache.commons:commons-compress", version.ref = "commonsCompress" }
 smbj = { module = "com.hierynomus:smbj", version.ref = "smbj" }
 smbj-rpc = { module = "com.rapid7.client:dcerpc", version.ref = "smbj-rpc" }
@@ -112,6 +115,7 @@ libvlc-all = { module = "org.videolan.android:libvlc-all", version.ref = "libvlc
 filament-android = { module = "com.google.android.filament:filament-android", version.ref = "filament" }
 filament-gltfio = { module = "com.google.android.filament:gltfio-android", version.ref = "filament" }
 filament-utils = { module = "com.google.android.filament:filament-utils-android", version.ref = "filament" }
+reandroid-arsclib = { module = "io.github.reandroid:ARSCLib", version.ref = "arsclib" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

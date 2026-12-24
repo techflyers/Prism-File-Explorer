@@ -1,7 +1,9 @@
 package com.techflyers.compose.file.explorer.screen.main.tab.files.holder
 
 import android.content.Context
+import com.techflyers.compose.file.explorer.App
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
+import java.util.concurrent.atomic.AtomicInteger
 import com.techflyers.compose.file.explorer.R
 import com.techflyers.compose.file.explorer.common.emptyString
 import com.techflyers.compose.file.explorer.common.toFormattedDate
@@ -28,7 +30,7 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.sortTypeR
  * This class provides common properties and methods for managing content.
  */
 abstract class ContentHolder {
-    val uid = globalClass.generateUid()
+    val uid = if (App.isInitialized) globalClass.generateUid() else fallbackUid.getAndIncrement()
     abstract val uniquePath: String
 
     abstract val displayName: String
@@ -103,13 +105,16 @@ abstract class ContentHolder {
         val list = listContent()
 
         if (!globalClass.preferencesManager.showHiddenFiles) {
-            list.removeIf { it.isHidden() }
+            val manuallyHidden = globalClass.preferencesManager.manuallyHiddenPaths
+            list.removeIf { it.isHidden() || it.uniquePath in manuallyHidden }
         }
 
         return sortItemsWithPrefs(list, sortingPrefs)
     }
 
     companion object {
+        private val fallbackUid = AtomicInteger(1)
+
         fun sortItemsWithPrefs(
             items: List<ContentHolder>,
             sortingPrefs: com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileSortingPrefs

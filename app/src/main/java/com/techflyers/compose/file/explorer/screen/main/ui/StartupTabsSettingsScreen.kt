@@ -26,6 +26,8 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,6 +40,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -87,6 +90,7 @@ fun StartupTabsSettingsScreen(
     if (show) {
         val useDarkIcons = !isSystemInDarkTheme()
         val tabs = remember { mutableStateListOf<StartupTab>() }
+        var defaultFocusedIndex by remember { mutableIntStateOf(0) }
         var plusButtonOverride by remember { mutableStateOf(PlusButtonOverride.DEFAULT) }
         var plusButtonCustomPath by remember { mutableStateOf(emptyString) }
         var showFolderPicker by remember { mutableStateOf(false) }
@@ -98,11 +102,26 @@ fun StartupTabsSettingsScreen(
                     to.index,
                     tabs.removeAt(from.index)
                 )
+                defaultFocusedIndex = when {
+                    defaultFocusedIndex == from.index -> to.index
+                    from.index < defaultFocusedIndex && to.index >= defaultFocusedIndex -> defaultFocusedIndex - 1
+                    from.index > defaultFocusedIndex && to.index <= defaultFocusedIndex -> defaultFocusedIndex + 1
+                    else -> defaultFocusedIndex
+                }.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
             }
         )
 
         Dialog(
-            onDismissRequest = { onBackClick(StartupTabs(tabs, plusButtonOverride, plusButtonCustomPath)) },
+            onDismissRequest = {
+                onBackClick(
+                    StartupTabs(
+                        tabs = tabs,
+                        plusButtonOverride = plusButtonOverride,
+                        plusButtonCustomPath = plusButtonCustomPath,
+                        selectedTabIndex = defaultFocusedIndex.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
+                    )
+                )
+            },
             properties = DialogProperties(
                 dismissOnClickOutside = false,
                 decorFitsSystemWindows = false,
@@ -134,6 +153,7 @@ fun StartupTabsSettingsScreen(
                 }
 
                 tabs.addAll(config)
+                defaultFocusedIndex = startupTabsObj.selectedTabIndex.coerceIn(0, (config.size - 1).coerceAtLeast(0))
             }
 
             Scaffold(
@@ -147,7 +167,18 @@ fun StartupTabsSettingsScreen(
                             )
                         },
                         navigationIcon = {
-                            IconButton(onClick = { onBackClick(StartupTabs(tabs, plusButtonOverride, plusButtonCustomPath)) }) {
+                            IconButton(
+                                onClick = {
+                                    onBackClick(
+                                        StartupTabs(
+                                            tabs = tabs,
+                                            plusButtonOverride = plusButtonOverride,
+                                            plusButtonCustomPath = plusButtonCustomPath,
+                                            selectedTabIndex = defaultFocusedIndex.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
+                                        )
+                                    )
+                                }
+                            ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                     contentDescription = null
@@ -161,6 +192,7 @@ fun StartupTabsSettingsScreen(
                                     tabs.addAll(StartupTabs.default().tabs)
                                     plusButtonOverride = PlusButtonOverride.DEFAULT
                                     plusButtonCustomPath = emptyString
+                                    defaultFocusedIndex = 0
                                 }
                             ) {
                                 Icon(
@@ -443,6 +475,7 @@ fun StartupTabsSettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         items(tabs, key = { it.id }) { tab ->
+                            val itemIndex = tabs.indexOf(tab)
                             ReorderableItem(
                                 state = reorderableState,
                                 key = tab.id
@@ -451,10 +484,19 @@ fun StartupTabsSettingsScreen(
                                     reorderableScope = this,
                                     tab = tab,
                                     isDragging = isDragging,
+                                    isDefaultFocus = itemIndex == defaultFocusedIndex,
+                                    onSetDefaultFocus = {
+                                        if (itemIndex >= 0) defaultFocusedIndex = itemIndex
+                                    },
                                     canRemove = tabs.size > 1,
                                     onRemove = {
-                                        if (tabs.size > 1) {
-                                            tabs.remove(tab)
+                                        if (tabs.size > 1 && itemIndex >= 0) {
+                                            tabs.removeAt(itemIndex)
+                                            defaultFocusedIndex = when {
+                                                defaultFocusedIndex == itemIndex -> 0
+                                                defaultFocusedIndex > itemIndex -> defaultFocusedIndex - 1
+                                                else -> defaultFocusedIndex
+                                            }.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
                                         }
                                     }
                                 )
@@ -472,6 +514,8 @@ fun StartupTabItem(
     reorderableScope: ReorderableCollectionItemScope,
     tab: StartupTab,
     isDragging: Boolean,
+    isDefaultFocus: Boolean,
+    onSetDefaultFocus: () -> Unit,
     canRemove: Boolean,
     onRemove: () -> Unit
 ) {
@@ -537,6 +581,22 @@ fun StartupTabItem(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                if (isDefaultFocus) {
+                    Text(
+                        text = "Default focus on launch",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            IconButton(onClick = onSetDefaultFocus) {
+                Icon(
+                    imageVector = if (isDefaultFocus) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                    contentDescription = "Set as default focused tab",
+                    tint = if (isDefaultFocus) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             // Drag handle

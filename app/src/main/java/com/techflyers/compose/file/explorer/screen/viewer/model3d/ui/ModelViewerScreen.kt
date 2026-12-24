@@ -90,7 +90,6 @@ import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.R
 import com.techflyers.compose.file.explorer.screen.main.tab.files.ui.dialog.ExtendedMetadataSheet
 import com.techflyers.compose.file.explorer.screen.viewer.model3d.ModelViewerInstance
-import com.techflyers.compose.file.explorer.screen.viewer.model3d.engine.FilamentDownloadDialog
 import com.techflyers.compose.file.explorer.screen.viewer.model3d.model.BackdropPreset
 import com.techflyers.compose.file.explorer.screen.viewer.model3d.model.CameraPreset
 import com.techflyers.compose.file.explorer.screen.viewer.model3d.model.ModelViewerState
@@ -161,7 +160,7 @@ fun ModelViewerScreen(
         }
 
         // Error state
-        state.errorMessage?.takeIf { !state.showEngineDownloadDialog }?.let { err ->
+        state.errorMessage?.let { err ->
             Surface(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -279,7 +278,7 @@ fun ModelViewerScreen(
 
         // Immersive Bottom Controls Dock
         AnimatedVisibility(
-            visible = state.showChrome && !state.showEngineDownloadDialog,
+            visible = state.showChrome,
             enter = fadeIn() + slideInVertically { it },
             exit = fadeOut() + slideOutVertically { it },
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -392,19 +391,6 @@ fun ModelViewerScreen(
                     }
                 }
             }
-        }
-
-        // Engine On-Demand Download Prompt
-        if (state.showEngineDownloadDialog) {
-            FilamentDownloadDialog(
-                canOpenAsText = state.canOpenAsText,
-                onOpenAsText = { onOpenAsText(activeUri) },
-                onInstalledReady = { instance.onEngineInstalledReady(context) },
-                onDismiss = {
-                    instance.dismissDownloadDialog()
-                    if (!state.isLoaded) onBackPressed()
-                }
-            )
         }
 
         // Scene & Lighting Inspector Sheet

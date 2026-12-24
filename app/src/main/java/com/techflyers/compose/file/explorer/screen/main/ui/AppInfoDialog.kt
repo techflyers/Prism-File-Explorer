@@ -65,6 +65,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
 import coil3.compose.AsyncImage
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
+import com.techflyers.compose.file.explorer.BuildConfig
 import com.techflyers.compose.file.explorer.R
 import com.techflyers.compose.file.explorer.common.icons.Github
 import com.techflyers.compose.file.explorer.common.icons.PrismIcons
@@ -237,7 +238,7 @@ fun AppInfoDialog(
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                if (hasNewUpdate && newUpdate != null) {
+                                if (BuildConfig.DISTRIBUTION_FLAVOR == "github" && hasNewUpdate && newUpdate != null) {
                                     val downloadUrl = Build.SUPPORTED_ABIS
                                         .firstNotNullOfOrNull { abi ->
                                             newUpdate.assets.firstOrNull {

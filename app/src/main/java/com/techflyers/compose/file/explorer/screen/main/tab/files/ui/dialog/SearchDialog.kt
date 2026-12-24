@@ -646,14 +646,14 @@ private fun OptionSwitch(
                 imageVector = icon,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
-                tint = if (checked) MaterialTheme.colorScheme.onPrimaryContainer
+                tint = if (checked) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (checked) MaterialTheme.colorScheme.onPrimaryContainer
+                color = if (checked) MaterialTheme.colorScheme.onSurface
                 else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -850,7 +850,7 @@ private fun SearchResultsSection(
                 }
                 Space(6.dp)
                 Text(
-                    text = "${selectedSearchFiles.size} selected (📁 $foldersCount  📄 $filesCount)",
+                    text = "${selectedSearchFiles.size} selected ($foldersCount folders, $filesCount files)",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary

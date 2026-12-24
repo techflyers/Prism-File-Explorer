@@ -5,8 +5,9 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Update
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
@@ -20,38 +21,35 @@ val PrismIcons.SortNameAscending: ImageVector by lazy {
         viewportWidth = 24f,
         viewportHeight = 24f
     ).apply {
-        // "A" (left) and "Z" (right)
+        // Rounded downward arrow (left) + stacked rounded A over Z (right)
         path(
-            fill = SolidColor(Color.White),
-            pathFillType = PathFillType.EvenOdd
+            fill = null,
+            stroke = SolidColor(Color.White),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
         ) {
-            // Letter 'A' outer
-            moveTo(7.0f, 4.0f)
-            lineTo(2.5f, 19.5f)
-            lineTo(5.1f, 19.5f)
-            lineTo(6.2f, 15.6f)
-            lineTo(7.8f, 15.6f)
-            lineTo(8.9f, 19.5f)
-            lineTo(11.5f, 19.5f)
-            close()
-            // Letter 'A' inner cutout — apex lowered so counter is visible
-            moveTo(7.0f, 9.5f)
-            lineTo(8.35f, 13.5f)
-            lineTo(5.65f, 13.5f)
-            close()
+            // Arrow shaft (down)
+            moveTo(7f, 4f)
+            lineTo(7f, 20f)
+            // Arrow head (down)
+            moveTo(3.5f, 16.5f)
+            lineTo(7f, 20f)
+            lineTo(10.5f, 16.5f)
 
-            // Letter 'Z'
-            moveTo(12.5f, 5.0f)
-            lineTo(21.5f, 5.0f)
-            lineTo(21.5f, 7.3f)
-            lineTo(16.0f, 17.2f)
-            lineTo(21.5f, 17.2f)
-            lineTo(21.5f, 19.5f)
-            lineTo(12.5f, 19.5f)
-            lineTo(12.5f, 17.2f)
-            lineTo(18.0f, 7.3f)
-            lineTo(12.5f, 7.3f)
-            close()
+            // Rounded 'A' (top-right, y=4..10)
+            moveTo(15f, 10f)
+            lineTo(15f, 6.5f)
+            arcTo(2.5f, 2.5f, 0f, isMoreThanHalf = false, isPositiveArc = true, 20f, 6.5f)
+            lineTo(20f, 10f)
+            moveTo(15f, 8f)
+            lineTo(20f, 8f)
+
+            // Rounded 'Z' (bottom-right, y=14..20)
+            moveTo(15f, 14f)
+            lineTo(20f, 14f)
+            lineTo(15f, 20f)
+            lineTo(20f, 20f)
         }
     }.build()
 }
@@ -64,38 +62,35 @@ val PrismIcons.SortNameDescending: ImageVector by lazy {
         viewportWidth = 24f,
         viewportHeight = 24f
     ).apply {
-        // "Z" (left) and "A" (right)
+        // Rounded upward arrow (left) + stacked rounded Z over A (right)
         path(
-            fill = SolidColor(Color.White),
-            pathFillType = PathFillType.EvenOdd
+            fill = null,
+            stroke = SolidColor(Color.White),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
         ) {
-            // Letter 'Z'
-            moveTo(2.5f, 5.0f)
-            lineTo(11.5f, 5.0f)
-            lineTo(11.5f, 7.3f)
-            lineTo(6.0f, 17.2f)
-            lineTo(11.5f, 17.2f)
-            lineTo(11.5f, 19.5f)
-            lineTo(2.5f, 19.5f)
-            lineTo(2.5f, 17.2f)
-            lineTo(8.0f, 7.3f)
-            lineTo(2.5f, 7.3f)
-            close()
+            // Arrow shaft (up)
+            moveTo(7f, 20f)
+            lineTo(7f, 4f)
+            // Arrow head (up)
+            moveTo(3.5f, 7.5f)
+            lineTo(7f, 4f)
+            lineTo(10.5f, 7.5f)
 
-            // Letter 'A' outer
-            moveTo(17.0f, 4.0f)
-            lineTo(12.5f, 19.5f)
-            lineTo(15.1f, 19.5f)
-            lineTo(16.2f, 15.6f)
-            lineTo(17.8f, 15.6f)
-            lineTo(18.9f, 19.5f)
-            lineTo(21.5f, 19.5f)
-            close()
-            // Letter 'A' inner cutout — apex lowered so counter is visible
-            moveTo(17.0f, 9.5f)
-            lineTo(18.35f, 13.5f)
-            lineTo(15.65f, 13.5f)
-            close()
+            // Rounded 'Z' (top-right, y=4..10)
+            moveTo(15f, 4f)
+            lineTo(20f, 4f)
+            lineTo(15f, 10f)
+            lineTo(20f, 10f)
+
+            // Rounded 'A' (bottom-right, y=14..20)
+            moveTo(15f, 20f)
+            lineTo(15f, 16.5f)
+            arcTo(2.5f, 2.5f, 0f, isMoreThanHalf = false, isPositiveArc = true, 20f, 16.5f)
+            lineTo(20f, 20f)
+            moveTo(15f, 18f)
+            lineTo(20f, 18f)
         }
     }.build()
 }

@@ -68,6 +68,7 @@ fun AppearanceContainer() {
     var showEmptyAreaMenuDialog by remember { mutableStateOf(false) }
 
     Container(
+        sectionId = "appearance",
         title = stringResource(R.string.appearance),
         icon = Icons.Rounded.Palette
     ) {
@@ -324,22 +325,24 @@ fun AppearanceContainer() {
 
         PreferenceDivider()
 
+        val settingsVisible = "drawer_settings" !in prefs.drawerHiddenItems
         PreferenceItem(
             label = stringResource(R.string.show_settings_in_drawer),
             supportingText = stringResource(R.string.show_settings_in_drawer_desc),
             icon = Icons.Rounded.Settings,
-            switchState = prefs.showSettingsInDrawer,
-            onSwitchChange = { prefs.showSettingsInDrawer = it }
+            switchState = settingsVisible,
+            onSwitchChange = { prefs.setDrawerItemHidden("drawer_settings", !it) }
         )
 
         PreferenceDivider()
 
+        val aboutVisible = "drawer_about" !in prefs.drawerHiddenItems
         PreferenceItem(
             label = stringResource(R.string.show_about_in_drawer),
             supportingText = stringResource(R.string.show_about_in_drawer_desc),
             icon = Icons.Rounded.Info,
-            switchState = prefs.showAboutInDrawer,
-            onSwitchChange = { prefs.showAboutInDrawer = it }
+            switchState = aboutVisible,
+            onSwitchChange = { prefs.setDrawerItemHidden("drawer_about", !it) }
         )
 
         PreferenceDivider()
@@ -350,6 +353,16 @@ fun AppearanceContainer() {
             icon = Icons.Rounded.VerticalAlignTop,
             switchState = prefs.drawerAlwaysScrollToTop,
             onSwitchChange = { prefs.drawerAlwaysScrollToTop = it }
+        )
+
+        PreferenceDivider()
+
+        PreferenceItem(
+            label = "Show Home pinned items as rows",
+            supportingText = "Display pinned Home items as compact full-width rows instead of category tiles",
+            icon = Icons.Rounded.Dock,
+            switchState = prefs.pinnedFilesAsRows,
+            onSwitchChange = { prefs.pinnedFilesAsRows = it }
         )
 
         PreferenceDivider()

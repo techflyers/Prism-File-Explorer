@@ -120,13 +120,21 @@ object StorageProvider {
         }
 
         NetworkConnectionsService.getConnections(context).forEach { connection ->
+            val isLive = com.techflyers.compose.file.explorer.screen.main.tab.files.service.remote.RemoteConnectionPool
+                .isConnected(connection.id)
+            val subtitleText = if (isLive) {
+                "${connection.type} • Connected (${connection.host})"
+            } else {
+                "${connection.type} • ${connection.host}"
+            }
             storageDevices.add(
                 StorageDevice(
-                    RemoteFileHolder.rootHolder(connection),
-                    connection.name,
-                    0L,
-                    0L,
-                    REMOTE_STORAGE
+                    contentHolder = RemoteFileHolder.rootHolder(connection),
+                    title = connection.name,
+                    totalSize = 0L,
+                    usedSize = 0L,
+                    type = REMOTE_STORAGE,
+                    subtitle = subtitleText
                 )
             )
         }
@@ -330,7 +338,8 @@ object StorageProvider {
             SORT_BY_TYPE -> {
                 val direction = if (reverse) "DESC" else "ASC"
                 "CASE WHEN INSTR(${MediaStore.Files.FileColumns.DISPLAY_NAME}, '.') = 0 THEN 1 ELSE 0 END, " +
-                    "SUBSTR(${MediaStore.Files.FileColumns.DISPLAY_NAME}, INSTR(${MediaStore.Files.FileColumns.DISPLAY_NAME}, '.') + 1) $direction"
+                    "SUBSTR(${MediaStore.Files.FileColumns.DISPLAY_NAME}, INSTR(${MediaStore.Files.FileColumns.DISPLAY_NAME}, '.') + 1) COLLATE NOCASE $direction, " +
+                    "${MediaStore.Files.FileColumns.DISPLAY_NAME} COLLATE NOCASE ASC"
             }
             else -> "${MediaStore.Files.FileColumns.DATE_MODIFIED} DESC"
         }
@@ -968,15 +977,20 @@ object StorageProvider {
         showHiddenFiles: Boolean,
         excludeHiddenPaths: Boolean,
         hideTempAndDb: Boolean,
-        excludedPaths: Set<String>,
+        compiledExclusions: com.techflyers.compose.file.explorer.screen.main.tab.files.misc.RecentFilesExclusionMatcher.CompiledRules,
         recycleBinPath: String
     ): Boolean {
         if (path.isEmpty() || name.isEmpty()) return false
         if (recycleBinPath.isNotEmpty() && path.startsWith(recycleBinPath)) return false
         if (!showHiddenFiles && name.startsWith(".")) return false
         if (excludeHiddenPaths && (name.startsWith(".") || path.contains("/.", ignoreCase = false))) return false
-        for (excluded in excludedPaths) {
-            if (excluded.isNotEmpty() && path.startsWith(excluded)) return false
+        if (com.techflyers.compose.file.explorer.screen.main.tab.files.misc.RecentFilesExclusionMatcher.isExcluded(
+                path = path,
+                fileName = name,
+                compiled = compiledExclusions
+            )
+        ) {
+            return false
         }
         if (hideTempAndDb) {
             if (path.contains("/Android/data/") || path.contains("/Android/obb/")) return false
@@ -1009,6 +1023,7 @@ object StorageProvider {
         val excludeHiddenPaths = prefs.removeHiddenPathsFromRecentFiles
         val hideTempAndDb = prefs.hideTempAndDbFilesFromRecentFiles
         val excludedPaths = prefs.excludedPathsFromRecentFiles
+        val compiledExclusions = com.techflyers.compose.file.explorer.screen.main.tab.files.misc.RecentFilesExclusionMatcher.compile(excludedPaths)
         val recycleBinPath = runCatching { globalClass.recycleBinDir.file.absolutePath }.getOrDefault("")
 
         val resultMap = LinkedHashMap<String, RecentFile>(maxCount * 2)
@@ -1019,7 +1034,7 @@ object StorageProvider {
             val f = File(path)
             if (f.exists() && f.isFile) {
                 val name = f.name
-                if (shouldIncludePath(path, name, showHiddenFiles, excludeHiddenPaths, hideTempAndDb, excludedPaths, recycleBinPath)) {
+                if (shouldIncludePath(path, name, showHiddenFiles, excludeHiddenPaths, hideTempAndDb, compiledExclusions, recycleBinPath)) {
                     val mtime = maxOf(f.lastModified(), recordedTime)
                     val holder = LocalFileHolder(
                         file = f,
@@ -1047,7 +1062,7 @@ object StorageProvider {
         for (rec in records) {
             if (addedFromIndex >= maxCount) break
             if (resultMap.containsKey(rec.path)) continue
-            if (!shouldIncludePath(rec.path, rec.name, showHiddenFiles, excludeHiddenPaths, hideTempAndDb, excludedPaths, recycleBinPath)) {
+            if (!shouldIncludePath(rec.path, rec.name, showHiddenFiles, excludeHiddenPaths, hideTempAndDb, compiledExclusions, recycleBinPath)) {
                 continue
             }
             val f = File(rec.path)
@@ -1079,6 +1094,7 @@ object StorageProvider {
         val excludeHiddenPaths = prefs.removeHiddenPathsFromRecentFiles
         val hideTempAndDb = prefs.hideTempAndDbFilesFromRecentFiles
         val excludedPaths = prefs.excludedPathsFromRecentFiles
+        val compiledExclusions = com.techflyers.compose.file.explorer.screen.main.tab.files.misc.RecentFilesExclusionMatcher.compile(excludedPaths)
         val recycleBinPath = runCatching { globalClass.recycleBinDir.file.absolutePath }.getOrDefault("")
 
         ensurePersistentIndexLoaded()
@@ -1109,7 +1125,7 @@ object StorageProvider {
             val f = File(path)
             if (f.exists() && f.isFile) {
                 val name = f.name
-                if (shouldIncludePath(path, name, showHiddenFiles, excludeHiddenPaths, hideTempAndDb, excludedPaths, recycleBinPath)) {
+                if (shouldIncludePath(path, name, showHiddenFiles, excludeHiddenPaths, hideTempAndDb, compiledExclusions, recycleBinPath)) {
                     val mtime = maxOf(f.lastModified(), recordedTime)
                     val holder = LocalFileHolder(
                         file = f,
@@ -1139,7 +1155,7 @@ object StorageProvider {
         // `records` is already sorted from newest to oldest
         for (rec in records) {
             if (mutatedOverrides.containsKey(rec.path)) continue
-            if (!shouldIncludePath(rec.path, rec.name, showHiddenFiles, excludeHiddenPaths, hideTempAndDb, excludedPaths, recycleBinPath)) {
+            if (!shouldIncludePath(rec.path, rec.name, showHiddenFiles, excludeHiddenPaths, hideTempAndDb, compiledExclusions, recycleBinPath)) {
                 continue
             }
             val f = File(rec.path)
@@ -1212,8 +1228,9 @@ object StorageProvider {
             selectionClauses.add("${MediaStore.Files.FileColumns.DISPLAY_NAME} NOT LIKE '.%'")
         }
 
-        val excludedPaths = prefs.excludedPathsFromRecentFiles
-        excludedPaths.forEach { excludedPath ->
+        val excludedRules = prefs.excludedPathsFromRecentFiles
+        val compiledExclusions = com.techflyers.compose.file.explorer.screen.main.tab.files.misc.RecentFilesExclusionMatcher.compile(excludedRules)
+        compiledExclusions.pathPrefixes.forEach { excludedPath ->
             selectionClauses.add("${MediaStore.Files.FileColumns.DATA} NOT LIKE ?")
             selectionArgsList.add("$excludedPath%")
         }
@@ -1238,9 +1255,11 @@ object StorageProvider {
         val selection = selectionClauses.joinToString(" AND ")
         val selectionArgs = selectionArgsList.toTypedArray()
         val sortOrder = "${MediaStore.Files.FileColumns.DATE_MODIFIED} DESC"
+        val sqlLimit = com.techflyers.compose.file.explorer.screen.main.tab.files.misc.RecentFilesExclusionMatcher
+            .computeMediaStoreQueryLimit(effectiveLimit, compiledExclusions)
 
         val queryArgs = Bundle().apply {
-            putInt(ContentResolver.QUERY_ARG_LIMIT, effectiveLimit)
+            putInt(ContentResolver.QUERY_ARG_LIMIT, sqlLimit)
             putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
             putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs)
             putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(MediaStore.Files.FileColumns.DATE_MODIFIED))
@@ -1252,7 +1271,7 @@ object StorageProvider {
             cursor = contentResolver.query(uri, projection, queryArgs, null)
         } catch (_: Exception) {
             val queryUri = uri.buildUpon().apply {
-                appendQueryParameter("limit", effectiveLimit.toString())
+                appendQueryParameter("limit", sqlLimit.toString())
             }.build()
             try {
                 cursor = contentResolver.query(queryUri, projection, selection, selectionArgs, sortOrder)
@@ -1271,7 +1290,13 @@ object StorageProvider {
                 val lastModified = it.getLong(columnLastModified)
                 val size = if (columnSize >= 0) it.getLong(columnSize) else 0L
 
-                if (!filePath.isNullOrEmpty() && !name.isNullOrEmpty()) {
+                if (!filePath.isNullOrEmpty() && !name.isNullOrEmpty() &&
+                    !com.techflyers.compose.file.explorer.screen.main.tab.files.misc.RecentFilesExclusionMatcher.isExcluded(
+                        path = filePath,
+                        fileName = name,
+                        compiled = compiledExclusions
+                    )
+                ) {
                     val mtimeMs = lastModified * 1000L
                     val holder = LocalFileHolder(
                         file = File(filePath),

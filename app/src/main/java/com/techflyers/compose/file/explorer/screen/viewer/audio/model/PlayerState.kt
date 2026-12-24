@@ -19,6 +19,8 @@ data class PlayerState(
     val codecDiagnosticLog: String? = null,
     val hwDecoderFailed: Boolean = false,
     val isUsingLibVlc: Boolean = false,
+    val isUsingVlcPlugin: Boolean = false,
+    val pendingVlcActivityFallback: Boolean = false,
     val showLibVlcDownloadDialog: Boolean = false,
     val libVlcHwErrorReason: String? = null,
     val activeDecoderLabel: String = "Media3"

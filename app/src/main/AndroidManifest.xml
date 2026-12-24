@@ -12,13 +12,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
-    <!-- Required by TerminalSessionService which runs as android:foregroundServiceType="specialUse".
-         On Android 14+ (API 34+) the OS requires this permission when a foreground service
-         declares the specialUse type (used here for the built-in terminal emulator). -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"
-        tools:targetApi="34" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <uses-permission android:name="com.android.launcher.permission.INSTALL_SHORTCUT" />
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
@@ -34,8 +30,8 @@
          servers on the local network when using the Remote Connection Wizard. -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
-    <!-- Acquired by TerminalSessionService to keep terminal sessions alive
-         when the screen turns off (prevents the shell process from being killed). -->
+    <!-- Acquired during media playback (VlcPlaybackResources) and by TerminalSessionService
+         (github/fdroid flavors only) to keep active sessions alive when the screen turns off. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Required to bind to the Shizuku privileged binder API (rikka.shizuku.ShizukuProvider).
@@ -46,6 +42,12 @@
 
     <!-- Optional: Required to send commands to Termux via RUN_COMMAND Intent -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
+
+    <!-- Optional: Allows Image Viewer and Video Player brightness swipes to update
+         system brightness directly (when enabled in Preferences). -->
+    <uses-permission
+        android:name="android.permission.WRITE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
 
     <queries>
         <intent>
@@ -89,17 +91,6 @@
         android:theme="@style/Theme.FileExplorer"
         tools:targetApi="34" >
 
-        <!--
-            ML Kit (com.google.mlkit) is used exclusively for on-device AI Semantic Search
-            and OCR (MlKitOcrEngine). ML Kit does NOT send any data to Google servers when
-            called with on-device models.
-
-            The library auto-merges MlKitComponentDiscoveryService and MlKitInitProvider into
-            every app's manifest via its own AAR manifests. Since Prism calls the ML Kit API
-            explicitly (not through auto-init), these entries are redundant here.
-            We suppress them with tools:node="remove" so they don't appear in the merged
-            manifest and don't raise privacy concerns for users or downstream reviewers.
-        -->
         <service
             android:name=".screen.viewer.media.MediaPlaybackService"
             android:exported="false"
@@ -113,14 +104,6 @@
                 android:name="autoStoreLocales"
                 android:value="true" />
         </service>
-
-        <service
-            android:name="com.google.mlkit.common.internal.MlKitComponentDiscoveryService"
-            tools:node="remove" />
-        <provider
-            android:name="com.google.mlkit.common.internal.MlKitInitProvider"
-            android:authorities="${applicationId}.mlkitinitprovider"
-            tools:node="remove" />
 
         <activity
             android:name=".screen.textEditor.TextEditorActivity"
@@ -869,25 +852,6 @@
             android:name=".screen.viewer.image.magick.MagickSandboxService"
             android:exported="false"
             android:process=":magick" />
-
-        <!-- Terminal Emulator -->
-        <activity
-            android:name=".screen.terminal.TerminalActivity"
-            android:exported="false"
-            android:label="Terminal"
-            android:theme="@style/Theme.FileExplorer"
-            android:windowSoftInputMode="adjustResize|stateVisible"
-            android:launchMode="singleTask"
-            android:configChanges="orientation|screenSize|keyboardHidden" />
-
-        <service
-            android:name=".screen.terminal.TerminalSessionService"
-            android:foregroundServiceType="specialUse"
-            tools:targetApi="34">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="terminal" />
-        </service>
 
         <provider
             android:name="androidx.core.content.FileProvider"

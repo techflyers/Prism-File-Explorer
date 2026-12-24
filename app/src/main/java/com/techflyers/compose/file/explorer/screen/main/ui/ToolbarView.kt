@@ -31,6 +31,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
@@ -675,14 +678,45 @@ fun SingleRowTabsControl(
             }
         }
 
-        IconButton(
-            modifier = Modifier.size(28.dp),
-            onClick = { mainActivityManager.addDefaultOrOverriddenNewTab() }
+        val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+        var showResetTabsConfirmDialog by remember { mutableStateOf(false) }
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .combinedClickable(
+                    onClick = { mainActivityManager.addDefaultOrOverriddenNewTab() },
+                    onLongClick = {
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        showResetTabsConfirmDialog = true
+                    }
+                ),
+            contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Rounded.Add,
-                contentDescription = "New Tab",
+                contentDescription = "New Tab (long-press to reset)",
                 modifier = Modifier.size(16.dp)
+            )
+        }
+        if (showResetTabsConfirmDialog) {
+            AlertDialog(
+                onDismissRequest = { showResetTabsConfirmDialog = false },
+                title = { Text("Reset tabs to startup tabs?") },
+                text = { Text("This will close your current open tabs and restore your configured startup tabs.") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showResetTabsConfirmDialog = false
+                            mainActivityManager.resetTabsToStartupTabs()
+                        }
+                    ) { Text("Reset") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showResetTabsConfirmDialog = false }) {
+                        Text(stringResource(android.R.string.cancel))
+                    }
+                }
             )
         }
     }
@@ -848,6 +882,9 @@ fun MoreOptionsButton(modifier: Modifier = Modifier) {
 
                         TopToolbarOverflowItem.PASTE_HERE.id -> {
                             if (activeTab is FilesTab && mostRecentCopyTask != null) {
+                                val pendingCopyCount = remember(version) {
+                                    taskManager.pendingTasks.count { it is CopyTask }
+                                }
                                 DropdownMenuItem(
                                     text = {
                                         Text(
@@ -871,6 +908,22 @@ fun MoreOptionsButton(modifier: Modifier = Modifier) {
                                         )
                                     }
                                 )
+                                if (pendingCopyCount >= 2) {
+                                    DropdownMenuItem(
+                                        text = { Text("Paste / Move all ($pendingCopyCount queued)") },
+                                        onClick = {
+                                            taskManager.runAllCopyTasks(CopyTaskParameters(activeTab.activeFolder))
+                                            activeTab.unselectAllFiles()
+                                            showOptionsMenu = false
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ContentPaste,
+                                                contentDescription = null
+                                            )
+                                        }
+                                    )
+                                }
                             }
                         }
 
@@ -1047,6 +1100,41 @@ fun MoreOptionsButton(modifier: Modifier = Modifier) {
                         }
                     }
                 }
+                val activeRemoteSmb = (activeTab as? FilesTab)?.activeFolder as?
+                    com.techflyers.compose.file.explorer.screen.main.tab.files.holder.RemoteFileHolder
+                if (activeRemoteSmb != null && activeRemoteSmb.connection.type.equals("LAN/SMB", ignoreCase = true)) {
+                    val hideAdmin = activeRemoteSmb.connection.effectiveSmbHideAdminShares
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text("Hide admin ($) shares") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.VisibilityOff,
+                                contentDescription = null
+                            )
+                        },
+                        trailingIcon = {
+                            Icon(
+                                imageVector = if (hideAdmin) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            val updatedConn = activeRemoteSmb.connection.copy(smbHideAdminShares = !hideAdmin)
+                            com.techflyers.compose.file.explorer.screen.main.tab.files.service.remote.NetworkConnectionsService
+                                .saveConnection(context, updatedConn)
+                            activeTab.openFolder(
+                                com.techflyers.compose.file.explorer.screen.main.tab.files.holder.RemoteFileHolder(
+                                    connection = updatedConn,
+                                    remotePath = activeRemoteSmb.remotePath,
+                                    isConnectionRoot = activeRemoteSmb.isConnectionRoot
+                                ),
+                                rememberListState = false
+                            )
+                            showOptionsMenu = false
+                        }
+                    )
+                }
             }
         }
     } // end TooltipBox
@@ -1156,7 +1244,7 @@ fun QuickSortButton(tab: FilesTab, modifier: Modifier = Modifier) {
                                 prefs.defaultSortMethod = item.method
                                 prefs.reverse = item.reverse
                             }
-                            tab.applySortingChange(previousPrefs)
+                            tab.applySortingChange(previousPrefs, forceRefresh = true)
                             showMenu = false
                         },
                         leadingIcon = {
@@ -1197,7 +1285,7 @@ fun QuickSortButton(tab: FilesTab, modifier: Modifier = Modifier) {
                         } else {
                             prefs.showFoldersFirst = newFoldersFirst
                         }
-                        tab.applySortingChange(previousPrefs)
+                        tab.applySortingChange(previousPrefs, forceRefresh = true)
                     },
                     leadingIcon = {
                         Icon(imageVector = Icons.Rounded.Folder, contentDescription = null)
@@ -1227,7 +1315,7 @@ fun QuickSortButton(tab: FilesTab, modifier: Modifier = Modifier) {
                         } else {
                             prefs.deleteSortingPrefsFor(tab.activeFolder)
                         }
-                        tab.applySortingChange(previousPrefs)
+                        tab.applySortingChange(previousPrefs, forceRefresh = true)
                     },
                     leadingIcon = {
                         Icon(imageVector = Icons.Rounded.FolderSpecial, contentDescription = null)
@@ -1608,7 +1696,14 @@ fun InlineLandscapeTabBar(
                                             },
                                             onSwipeUp = {
                                                 mainActivityManager.removeTabAt(index)
-                                            }
+                                            },
+                                            threshold = with(androidx.compose.ui.platform.LocalDensity.current) {
+                                                com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity
+                                                    .scaledDistance(
+                                                        com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity.BASE_TAB_CLOSE_SWIPE_DP,
+                                                        globalClass.preferencesManager.gestureSensitivityPercent
+                                                    ).dp.toPx()
+                                            }.toInt()
                                         )
                                     } else Modifier
                                 ),

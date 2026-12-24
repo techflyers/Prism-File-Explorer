@@ -60,6 +60,7 @@ fun ShizukuContainer() {
     }
 
     Container(
+        sectionId = "shizuku",
         title = "Privileged Access",
         icon = Icons.Rounded.AdminPanelSettings
     ) {

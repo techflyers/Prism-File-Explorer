@@ -22,6 +22,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.UnfoldLess
+import androidx.compose.material.icons.rounded.UnfoldMore
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.snapshotFlow
+import com.techflyers.compose.file.explorer.App.Companion.globalClass
+import com.techflyers.compose.file.explorer.screen.preferences.ui.AboutContainer
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -106,10 +114,49 @@ class PreferencesActivity : BaseActivity() {
                 SafeSurface {
                     ProvideAdaptiveLayout {
                         val adaptive = LocalAdaptiveLayout.current
-                        val prefsListState = androidx.compose.foundation.lazy.rememberLazyListState()
+                        val prefs = globalClass.preferencesManager
+                        val allSectionIds = remember {
+                            setOf(
+                                "appearance",
+                                "file_list",
+                                "file_operation",
+                                "file_security",
+                                "behavior",
+                                "shizuku",
+                                "recent_files",
+                                "text_editor",
+                                "terminal",
+                                "app_info",
+                                "about"
+                            )
+                        }
+                        val prefsListState = androidx.compose.foundation.lazy.rememberLazyListState(
+                            initialFirstVisibleItemIndex = prefs.prefsLastScrollIndex.coerceAtLeast(0),
+                            initialFirstVisibleItemScrollOffset = prefs.prefsLastScrollOffset.coerceAtLeast(0)
+                        )
+                        LaunchedEffect(prefsListState) {
+                            snapshotFlow {
+                                prefsListState.firstVisibleItemIndex to prefsListState.firstVisibleItemScrollOffset
+                            }.distinctUntilChanged().collectLatest { (idx, offset) ->
+                                prefs.prefsLastScrollIndex = idx
+                                prefs.prefsLastScrollOffset = offset
+                            }
+                        }
+                        DisposableEffect(prefsListState) {
+                            onDispose {
+                                prefs.prefsLastScrollIndex = prefsListState.firstVisibleItemIndex
+                                prefs.prefsLastScrollOffset = prefsListState.firstVisibleItemScrollOffset
+                            }
+                        }
                         var isSearchOpen by rememberSaveable { mutableStateOf(false) }
                         var searchQuery by rememberSaveable { mutableStateOf("") }
-                        var selectedCategoryId by rememberSaveable { mutableStateOf("appearance") }
+                        var selectedCategoryId by rememberSaveable {
+                            mutableStateOf(prefs.prefsLastSelectedCategory.ifBlank { "appearance" })
+                        }
+                        LaunchedEffect(selectedCategoryId) {
+                            prefs.prefsLastSelectedCategory = selectedCategoryId
+                        }
+                        val anyExpanded = prefs.prefsExpandedSections.isNotEmpty()
 
                         BackHandler(enabled = isSearchOpen) {
                             isSearchOpen = false
@@ -189,6 +236,16 @@ class PreferencesActivity : BaseActivity() {
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    IconButton(
+                                        onClick = {
+                                            prefs.prefsExpandedSections = if (anyExpanded) emptySet() else allSectionIds
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (anyExpanded) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
+                                            contentDescription = if (anyExpanded) "Collapse all sections" else "Expand all sections"
+                                        )
+                                    }
                                     IconButton(onClick = { isSearchOpen = true }) {
                                         Icon(
                                             imageVector = Icons.Rounded.Search,
@@ -229,6 +286,7 @@ class PreferencesActivity : BaseActivity() {
                                         item(key = "text_editor") { TextEditorContainer() }
                                         item(key = "terminal") { TerminalContainer() }
                                         item(key = "app_info") { AppInfoContainer() }
+                                        item(key = "about") { AboutContainer() }
                                     }
                                 }
                             }
@@ -257,13 +315,36 @@ private fun LargeScreenPreferencesContent(
             PreferenceCategoryItem("recent_files", "Recent Files", Icons.Rounded.History),
             PreferenceCategoryItem("text_editor", "Text Editor", Icons.Rounded.Code),
             PreferenceCategoryItem("terminal", "Terminal", Icons.Rounded.Terminal),
-            PreferenceCategoryItem("app_info", "About & Backup", Icons.Rounded.Info)
+            PreferenceCategoryItem("app_info", "Backup & Restore", Icons.Rounded.Tune),
+            PreferenceCategoryItem("about", "About", Icons.Rounded.Info)
         )
     }
-    val detailListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val prefs = globalClass.preferencesManager
+    val detailListState = androidx.compose.foundation.lazy.rememberLazyListState(
+        initialFirstVisibleItemIndex = prefs.prefsLastScrollIndex.coerceAtLeast(0),
+        initialFirstVisibleItemScrollOffset = prefs.prefsLastScrollOffset.coerceAtLeast(0)
+    )
+    var lastCategory by rememberSaveable { mutableStateOf(selectedCategoryId) }
 
     LaunchedEffect(selectedCategoryId) {
-        detailListState.scrollToItem(0)
+        if (selectedCategoryId != lastCategory) {
+            lastCategory = selectedCategoryId
+            detailListState.scrollToItem(0)
+        }
+    }
+    LaunchedEffect(detailListState) {
+        snapshotFlow {
+            detailListState.firstVisibleItemIndex to detailListState.firstVisibleItemScrollOffset
+        }.distinctUntilChanged().collectLatest { (idx, offset) ->
+            prefs.prefsLastScrollIndex = idx
+            prefs.prefsLastScrollOffset = offset
+        }
+    }
+    DisposableEffect(detailListState) {
+        onDispose {
+            prefs.prefsLastScrollIndex = detailListState.firstVisibleItemIndex
+            prefs.prefsLastScrollOffset = detailListState.firstVisibleItemScrollOffset
+        }
     }
 
     Row(modifier = Modifier.fillMaxSize()) {
@@ -342,6 +423,7 @@ private fun LargeScreenPreferencesContent(
                 item(key = "text_editor") { TextEditorContainer() }
                 item(key = "terminal") { TerminalContainer() }
                 item(key = "app_info") { AppInfoContainer() }
+                item(key = "about") { AboutContainer() }
             } else {
                 item(key = selectedCategoryId) {
                     when (selectedCategoryId) {
@@ -354,6 +436,7 @@ private fun LargeScreenPreferencesContent(
                         "text_editor" -> TextEditorContainer()
                         "terminal" -> TerminalContainer()
                         "app_info" -> AppInfoContainer()
+                        "about" -> AboutContainer()
                         else -> AppearanceContainer()
                     }
                 }

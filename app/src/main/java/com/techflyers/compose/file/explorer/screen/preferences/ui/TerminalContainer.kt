@@ -45,9 +45,8 @@ import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.common.appJson
 import com.techflyers.compose.file.explorer.R
 import com.techflyers.compose.file.explorer.screen.preferences.constant.TerminalAppPreference
+import com.techflyers.compose.file.explorer.screen.terminal.BuiltinTerminalBridge
 import com.techflyers.compose.file.explorer.screen.terminal.TerminalLauncher
-import com.techflyers.compose.file.explorer.screen.terminal.isTerminalInstalled
-import com.techflyers.compose.file.explorer.screen.terminal.uninstallTerminal
 import kotlinx.coroutines.launch
 
 @Composable
@@ -62,19 +61,32 @@ fun TerminalContainer() {
     var installed by remember { mutableStateOf(false) }
     val prefs = globalClass.preferencesManager
 
-    val terminalAppChoices = listOf(
-        stringResource(R.string.terminal_app_builtin),
-        stringResource(R.string.terminal_app_termux),
-        stringResource(R.string.terminal_app_custom)
-    )
-    val currentTerminalApp = prefs.terminalApp.coerceIn(0, terminalAppChoices.size - 1)
+    val builtinAvailable = BuiltinTerminalBridge.isAvailable
+    val terminalOptions = remember(builtinAvailable) {
+        buildList {
+            if (builtinAvailable) add(TerminalAppPreference.BUILT_IN.ordinal)
+            add(TerminalAppPreference.TERMUX.ordinal)
+            add(TerminalAppPreference.CUSTOM.ordinal)
+        }
+    }
+    val terminalAppChoices = buildList {
+        if (builtinAvailable) add(stringResource(R.string.terminal_app_builtin))
+        add(stringResource(R.string.terminal_app_termux))
+        add(stringResource(R.string.terminal_app_custom))
+    }
+    val effectiveTerminalPref = if (!builtinAvailable && prefs.terminalApp == TerminalAppPreference.BUILT_IN.ordinal) {
+        TerminalAppPreference.TERMUX.ordinal
+    } else {
+        prefs.terminalApp
+    }
+    val currentTerminalChoiceIdx = terminalOptions.indexOf(effectiveTerminalPref).coerceAtLeast(0)
     var isTermuxInstalled by remember { mutableStateOf(false) }
     var hasTermuxPermission by remember { mutableStateOf(false) }
 
     androidx.compose.runtime.LaunchedEffect(Unit) {
         val (termInstalled, termuxInst, termuxPerm) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             Triple(
-                isTerminalInstalled(context),
+                BuiltinTerminalBridge.isInstalled(context),
                 TerminalLauncher.isPackageInstalled(context, TerminalLauncher.TERMUX_PACKAGE),
                 TerminalLauncher.hasTermuxPermission(context)
             )
@@ -110,22 +122,24 @@ fun TerminalContainer() {
     }
 
     Container(
+        sectionId = "terminal",
         title = stringResource(R.string.terminal),
         icon = Icons.Rounded.Terminal
     ) {
         PreferenceItem(
             label = stringResource(R.string.terminal_app),
-            supportingText = "Preferred terminal environment: ${terminalAppChoices[currentTerminalApp]}",
+            supportingText = "Preferred terminal environment: ${terminalAppChoices[currentTerminalChoiceIdx]}",
             icon = Icons.Rounded.Terminal,
             onClick = {
                 prefs.singleChoiceDialog.show(
                     title = globalClass.getString(R.string.terminal_app),
                     description = globalClass.getString(R.string.select_terminal_app_desc),
                     choices = terminalAppChoices,
-                    selectedChoice = currentTerminalApp,
-                    onSelect = {
-                        prefs.terminalApp = it
-                        if (it == TerminalAppPreference.TERMUX.ordinal &&
+                    selectedChoice = currentTerminalChoiceIdx,
+                    onSelect = { idx ->
+                        val selectedOrdinal = terminalOptions[idx]
+                        prefs.terminalApp = selectedOrdinal
+                        if (selectedOrdinal == TerminalAppPreference.TERMUX.ordinal &&
                             isTermuxInstalled &&
                             !TerminalLauncher.hasTermuxPermission(context)
                         ) {
@@ -140,7 +154,7 @@ fun TerminalContainer() {
             }
         )
 
-        if (prefs.terminalApp == TerminalAppPreference.TERMUX.ordinal) {
+        if (effectiveTerminalPref == TerminalAppPreference.TERMUX.ordinal) {
             PreferenceDivider()
 
             PreferenceItem(
@@ -231,17 +245,19 @@ fun TerminalContainer() {
             )
         }
 
-        PreferenceDivider()
+        if (builtinAvailable) {
+            PreferenceDivider()
 
-        PreferenceItem(
-            label = stringResource(R.string.terminal_status),
-            supportingText = if (installed) {
-                stringResource(R.string.terminal_installed)
-            } else {
-                stringResource(R.string.terminal_not_installed)
-            },
-            icon = Icons.Rounded.Dns
-        )
+            PreferenceItem(
+                label = stringResource(R.string.terminal_status),
+                supportingText = if (installed) {
+                    stringResource(R.string.terminal_installed)
+                } else {
+                    stringResource(R.string.terminal_not_installed)
+                },
+                icon = Icons.Rounded.Dns
+            )
+        }
 
         PreferenceDivider()
 
@@ -252,14 +268,16 @@ fun TerminalContainer() {
             onClick = { showCodeRunners = true }
         )
 
-        PreferenceDivider()
+        if (builtinAvailable) {
+            PreferenceDivider()
 
-        PreferenceItem(
-            label = stringResource(R.string.uninstall_terminal),
-            supportingText = stringResource(R.string.uninstall_terminal_desc),
-            icon = Icons.Rounded.DeleteForever,
-            onClick = { confirmUninstall = true }
-        )
+            PreferenceItem(
+                label = stringResource(R.string.uninstall_terminal),
+                supportingText = stringResource(R.string.uninstall_terminal_desc),
+                icon = Icons.Rounded.DeleteForever,
+                onClick = { confirmUninstall = true }
+            )
+        }
     }
 
     if (showCustomPackageDialog) {
@@ -382,7 +400,7 @@ fun TerminalContainer() {
             confirmButton = {
                 TextButton(onClick = {
                     confirmUninstall = false
-                    uninstallTerminal(context)
+                    BuiltinTerminalBridge.uninstall(context)
                     globalClass.showMsg(R.string.terminal_uninstalled)
                 }) { Text(stringResource(R.string.uninstall)) }
             },

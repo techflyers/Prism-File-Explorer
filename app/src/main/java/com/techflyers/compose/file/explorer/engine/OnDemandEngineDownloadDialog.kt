@@ -30,12 +30,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import java.util.Locale
+import com.techflyers.compose.file.explorer.common.toFormattedSize
 import kotlin.math.roundToInt
 
 /**
  * Reusable on-demand download & installation dialog following Prism's LibreOffice / Tectonic
- * engine UX for optional native engines (LibVLC, Google Filament 3D).
+ * engine UX for optional native engines (LibVLC, ImageMagick, Tectonic).
  */
 @Composable
 fun OnDemandEngineDownloadDialog(
@@ -315,14 +315,4 @@ fun OnDemandEngineDownloadDialog(
     )
 }
 
-internal fun formatBytesCompact(bytes: Long): String {
-    if (bytes <= 0L) return "0 B"
-    val kb = bytes / 1024.0
-    if (kb < 1024.0) return String.format(Locale.US, "%.0f KB", kb)
-    val mb = kb / 1024.0
-    return if (mb < 100.0) {
-        String.format(Locale.US, "%.1f MB", mb)
-    } else {
-        String.format(Locale.US, "%.0f MB", mb)
-    }
-}
+internal fun formatBytesCompact(bytes: Long): String = bytes.toFormattedSize()

@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.rounded.Add
@@ -266,6 +267,22 @@ fun BookmarksDialog(
                                         fileDetails = item.uniquePath.trimToLastTwoSegments(),
                                         ignoreSizePreferences = true
                                     )
+                                }
+                                if (item.isFolder) {
+                                    IconButton(
+                                        onClick = {
+                                            globalClass.mainActivityManager.addTabAndSelect(FilesTab(LocalFileHolder(item.file)))
+                                            onDismissRequest()
+                                        },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                            contentDescription = "Open in new tab",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
                                 IconButton(
                                     onClick = { bookmarkToRename = item },

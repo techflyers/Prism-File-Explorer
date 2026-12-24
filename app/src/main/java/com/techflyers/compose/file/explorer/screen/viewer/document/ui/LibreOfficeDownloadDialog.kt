@@ -1,6 +1,6 @@
 package com.techflyers.compose.file.explorer.screen.viewer.document.ui
 
-import android.text.format.Formatter
+import com.techflyers.compose.file.explorer.common.toFormattedSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,7 +42,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.techflyers.compose.file.explorer.BuildConfig
 import com.techflyers.compose.file.explorer.office.OfficeEngineState
+import com.techflyers.compose.file.explorer.plugin.PluginInstallDialog
+import com.techflyers.prism.plugin.api.PrismPlugin
 
 @Composable
 fun LibreOfficeDownloadDialog(
@@ -55,6 +58,16 @@ fun LibreOfficeDownloadDialog(
     onDismiss: () -> Unit
 ) {
     if (!visible) return
+    if (!BuildConfig.ALLOW_RUNTIME_ENGINE_DOWNLOAD) {
+        PluginInstallDialog(
+            plugin = PrismPlugin.OFFICE,
+            secondaryFallbackLabel = "View with Built-in Fallback",
+            onSecondaryFallback = onUseFallbackClick,
+            onPluginReady = onReloadWithEngine,
+            onDismiss = onDismiss
+        )
+        return
+    }
     val context = LocalContext.current
 
     LaunchedEffect(engineState) {
@@ -135,8 +148,8 @@ fun LibreOfficeDownloadDialog(
 
                 when (engineState) {
                     is OfficeEngineState.Downloading -> {
-                        val doneStr = Formatter.formatFileSize(context, engineState.downloaded)
-                        val totalStr = Formatter.formatFileSize(context, engineState.total)
+                        val doneStr = engineState.downloaded.toFormattedSize()
+                        val totalStr = engineState.total.toFormattedSize()
                         val progress = if (engineState.total > 0) {
                             (engineState.downloaded.toFloat() / engineState.total.toFloat()).coerceIn(0f, 1f)
                         } else 0f
@@ -249,7 +262,7 @@ fun LibreOfficeDownloadDialog(
                             }
 
                             Text(
-                                text = "Version: ${engineState.version} • Size: ${Formatter.formatFileSize(context, engineState.sizeBytes)}",
+                                text = "Version: ${engineState.version} • Size: ${engineState.sizeBytes.toFormattedSize()}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

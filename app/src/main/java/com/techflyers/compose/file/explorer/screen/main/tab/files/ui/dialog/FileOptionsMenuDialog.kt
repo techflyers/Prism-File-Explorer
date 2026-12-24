@@ -28,6 +28,8 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Merge
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Transform
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.OpenInNewOff
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -986,6 +988,30 @@ fun FileOptionsMenuDialog(
                     globalClass.preferencesManager.clearDefaultOpeningMethod(ext)
                     globalClass.showMsg(
                         context.getString(R.string.default_cleared_for, ext)
+                    )
+                    onDismissRequest()
+                }
+            }
+
+            if (targetFiles.isNotEmpty()) {
+                val hiddenPaths = globalClass.preferencesManager.manuallyHiddenPaths
+                val allHidden = targetFiles.all { it.uniquePath in hiddenPaths }
+                FileOption(
+                    if (allHidden) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                    if (allHidden) "Unhide" else "Hide"
+                ) {
+                    val updated = hiddenPaths.toMutableSet()
+                    if (allHidden) {
+                        targetFiles.forEach { updated.remove(it.uniquePath) }
+                    } else {
+                        targetFiles.forEach { updated.add(it.uniquePath) }
+                    }
+                    globalClass.preferencesManager.manuallyHiddenPaths = updated
+                    tab.updateContentSnapshot()
+                    tab.unselectAllFiles()
+                    globalClass.showMsg(
+                        if (allHidden) "Unhidden ${targetFiles.size} item(s)"
+                        else "Hidden ${targetFiles.size} item(s)"
                     )
                     onDismissRequest()
                 }

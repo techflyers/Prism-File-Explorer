@@ -5,6 +5,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 
 @Serializable
 data class InstalledEngineManifest(
@@ -13,7 +15,9 @@ data class InstalledEngineManifest(
     val abi: String,
     val totalBytes: Long,
     val libraries: List<String>,
-    val installedAtEpochMs: Long = System.currentTimeMillis()
+    val installedAtEpochMs: Long = System.currentTimeMillis(),
+    val fileSizes: Map<String, Long> = emptyMap(),
+    val fileSha256s: Map<String, String> = emptyMap()
 )
 
 /**
@@ -58,20 +62,34 @@ class OnDemandEngineStore(
     fun resolveInstalledDir(
         expectedVersion: String,
         expectedAbi: String,
-        requiredFileNames: List<String>
+        requiredFileNames: List<String>,
+        verifySha256: Boolean = false
     ): File? {
         val manifest = readManifest() ?: return null
         if (manifest.version != expectedVersion || manifest.abi != expectedAbi) return null
         val dir = activeDirFor(manifest.version, manifest.abi)
-        if (!areFilesComplete(dir, requiredFileNames)) return null
+        if (!areFilesComplete(dir, requiredFileNames, manifest.fileSizes, if (verifySha256) manifest.fileSha256s else emptyMap())) {
+            return null
+        }
         return dir
     }
 
-    fun areFilesComplete(dir: File, requiredFileNames: List<String>): Boolean {
+    fun areFilesComplete(
+        dir: File,
+        requiredFileNames: List<String>,
+        expectedSizes: Map<String, Long> = emptyMap(),
+        expectedSha256s: Map<String, String> = emptyMap()
+    ): Boolean {
         if (!dir.isDirectory) return false
         return requiredFileNames.all { name ->
+            if (name.contains('/') || name.contains('\\') || name == "." || name == "..") return@all false
             val f = File(dir, name)
-            f.isFile && f.length() > 0L
+            if (!f.isFile || f.length() <= 0L) return@all false
+            val expectedSize = expectedSizes[name]
+            if (expectedSize != null && f.length() != expectedSize) return@all false
+            val expectedSha = expectedSha256s[name]
+            if (expectedSha != null && !AarAbiRangeExtractor.verifySha256(f, expectedSha)) return@all false
+            true
         }
     }
 
@@ -80,8 +98,8 @@ class OnDemandEngineStore(
         manifest: InstalledEngineManifest,
         makeExecutable: Boolean = false
     ): File {
-        require(areFilesComplete(stagingDir, manifest.libraries)) {
-            "Staged libraries incomplete for ${manifest.engineId}"
+        require(areFilesComplete(stagingDir, manifest.libraries, manifest.fileSizes, manifest.fileSha256s)) {
+            "Staged libraries incomplete or failed integrity check for ${manifest.engineId}"
         }
 
         val targetDir = activeDirFor(manifest.version, manifest.abi)
@@ -93,7 +111,9 @@ class OnDemandEngineStore(
         pendingTarget.parentFile?.mkdirs()
 
         // Ensure downloaded binaries are non-writable (Android 14+ W^X), and executable when requested.
-        pendingTarget.mkdirs()
+        if (!pendingTarget.mkdirs() && !pendingTarget.isDirectory) {
+            throw IOException("Failed to create staging commit directory: ${pendingTarget.absolutePath}")
+        }
         manifest.libraries.forEach { fileName ->
             val src = File(stagingDir, fileName)
             val dst = File(pendingTarget, fileName)
@@ -101,28 +121,42 @@ class OnDemandEngineStore(
                 src.copyTo(dst, overwrite = true)
                 src.delete()
             }
-            dst.setReadable(true, true)
-            if (makeExecutable) {
-                dst.setExecutable(true, true)
+            if (!dst.setReadable(true, true)) {
+                throw IOException("Failed to mark ${dst.name} readable")
             }
-            dst.setWritable(false, false)
+            if (makeExecutable && !dst.setExecutable(true, true)) {
+                throw IOException("Failed to mark ${dst.name} executable")
+            }
+            if (!dst.setWritable(false, false)) {
+                throw IOException("Failed to mark ${dst.name} read-only")
+            }
         }
 
-        if (targetDir.exists()) {
-            targetDir.renameTo(backupTarget)
+        val hadExisting = targetDir.exists()
+        if (hadExisting && !targetDir.renameTo(backupTarget)) {
+            pendingTarget.deleteRecursively()
+            throw IOException("Failed to move existing engine directory out of the way: ${targetDir.absolutePath}")
         }
         if (!pendingTarget.renameTo(targetDir)) {
-            if (backupTarget.exists() && !targetDir.exists()) {
+            if (hadExisting && backupTarget.exists() && !targetDir.exists()) {
                 backupTarget.renameTo(targetDir)
             }
+            pendingTarget.deleteRecursively()
             error("Failed to commit staged engine directory to ${targetDir.absolutePath}")
         }
         backupTarget.deleteRecursively()
 
         val tempManifest = File(rootDir, "manifest.json.tmp")
-        tempManifest.writeText(json.encodeToString(manifest))
+        val manifestBytes = json.encodeToString(manifest).toByteArray(Charsets.UTF_8)
+        FileOutputStream(tempManifest).use { out ->
+            out.write(manifestBytes)
+            out.fd.sync()
+        }
         if (!tempManifest.renameTo(manifestFile)) {
-            manifestFile.writeText(tempManifest.readText())
+            FileOutputStream(manifestFile).use { out ->
+                out.write(manifestBytes)
+                out.fd.sync()
+            }
             tempManifest.delete()
         }
 

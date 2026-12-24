@@ -147,13 +147,13 @@ class TerminalActivity : AppCompatActivity() {
                 val abi = Build.SUPPORTED_ABIS
                 val filesToDownload = mutableListOf<DownloadFile>()
                 if (!isTerminalInstalled(context)) {
-                    val url = when {
+                    val spec = when {
                         abi.contains("x86_64")     -> ROOTFS_X64
                         abi.contains("arm64-v8a")  -> ROOTFS_ARM64
                         abi.contains("armeabi-v7a") -> ROOTFS_ARM
                         else -> throw RuntimeException("Unsupported CPU: ${abi.joinToString()}")
                     }
-                    filesToDownload.add(DownloadFile(url, File(getTempDir(context), "sandbox.tar.gz")))
+                    filesToDownload.add(DownloadFile(spec, File(getTempDir(context), "sandbox.tar.gz")))
                 }
                 needsDownload = filesToDownload.any { !it.outputFile.exists() }
 
@@ -222,7 +222,7 @@ class TerminalActivity : AppCompatActivity() {
         }
     }
 
-    data class DownloadFile(val url: String, val outputFile: File)
+    data class DownloadFile(val spec: RootfsSpec, val outputFile: File)
 
     private suspend fun setupEnvironment(
         filesToDownload: List<DownloadFile>,
@@ -236,12 +236,16 @@ class TerminalActivity : AppCompatActivity() {
                 filesToDownload.forEach { df ->
                     currentFile = df.outputFile
                     df.outputFile.parentFile?.mkdirs()
-                    if (!df.outputFile.exists()) {
-                        downloadFile(df.url, df.outputFile) { dl, total -> onProgress(df.outputFile.name, dl, total) }
+                    val validCache = df.outputFile.isFile &&
+                        df.outputFile.length() == df.spec.sizeBytes &&
+                        com.techflyers.compose.file.explorer.engine.AarAbiRangeExtractor
+                            .verifySha256(df.outputFile, df.spec.sha256)
+                    if (!validCache) {
+                        df.outputFile.delete()
+                        downloadFile(df.spec, df.outputFile) { dl, total -> onProgress(df.outputFile.name, dl, total) }
                     } else {
                         onProgress(df.outputFile.name, df.outputFile.length(), df.outputFile.length())
                     }
-                    runCatching { df.outputFile.setExecutable(true) }
                 }
                 val stage = getNextStage(this@TerminalActivity)
                 onComplete(stage)
@@ -253,29 +257,57 @@ class TerminalActivity : AppCompatActivity() {
         }
     }
 
-    private suspend fun downloadFile(url: String, outputFile: File, onProgress: (Long, Long) -> Unit) {
+    private suspend fun downloadFile(spec: RootfsSpec, outputFile: File, onProgress: (Long, Long) -> Unit) {
         withContext(Dispatchers.IO) {
+            require(spec.url.startsWith("https://", ignoreCase = true)) { "Refusing non-HTTPS rootfs URL" }
             val client = OkHttpClient.Builder()
                 .connectTimeout(1, TimeUnit.MINUTES)
                 .readTimeout(1, TimeUnit.MINUTES)
                 .callTimeout(10, TimeUnit.MINUTES)
+                .followRedirects(true)
+                .followSslRedirects(false)
                 .build()
-            client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
-                if (!resp.isSuccessful) throw Exception("HTTP ${resp.code}")
-                val body = resp.body ?: throw Exception("Empty response body")
-                val total = body.contentLength()
-                var downloaded = 0L
-                outputFile.outputStream().use { out ->
-                    body.byteStream().use { inp ->
-                        val buf = ByteArray(8 * 1024)
-                        var n: Int
-                        while (inp.read(buf).also { n = it } != -1) {
-                            out.write(buf, 0, n)
-                            downloaded += n
-                            withContext(Dispatchers.Main) { onProgress(downloaded, total) }
+            val partFile = File(outputFile.parentFile, "${outputFile.name}.part")
+            partFile.delete()
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            try {
+                client.newCall(Request.Builder().url(spec.url).build()).execute().use { resp ->
+                    if (!resp.isSuccessful) throw Exception("HTTP ${resp.code}")
+                    val body = resp.body ?: throw Exception("Empty response body")
+                    var downloaded = 0L
+                    java.io.FileOutputStream(partFile).use { out ->
+                        body.byteStream().use { inp ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                val n = inp.read(buf)
+                                if (n == -1) break
+                                if (downloaded + n > spec.sizeBytes) {
+                                    throw java.io.IOException("Rootfs exceeded expected size (${spec.sizeBytes} bytes)")
+                                }
+                                out.write(buf, 0, n)
+                                digest.update(buf, 0, n)
+                                downloaded += n
+                                withContext(Dispatchers.Main) { onProgress(downloaded, spec.sizeBytes) }
+                            }
+                            out.fd.sync()
                         }
                     }
+                    if (downloaded != spec.sizeBytes) {
+                        throw java.io.IOException("Rootfs size mismatch: got $downloaded expected ${spec.sizeBytes}")
+                    }
+                    val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (!actualSha.equals(spec.sha256, ignoreCase = true)) {
+                        throw java.io.IOException("Rootfs SHA-256 mismatch: $actualSha")
+                    }
                 }
+                outputFile.delete()
+                if (!partFile.renameTo(outputFile)) {
+                    partFile.copyTo(outputFile, overwrite = true)
+                    partFile.delete()
+                }
+            } catch (t: Throwable) {
+                partFile.delete()
+                throw t
             }
         }
     }

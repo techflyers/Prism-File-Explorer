@@ -2,6 +2,7 @@ package com.techflyers.compose.file.explorer.engine
 
 import android.content.Context
 import android.os.Build
+import com.techflyers.compose.file.explorer.BuildConfig
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -79,6 +80,14 @@ open class OnDemandEngineController(
 
     fun refreshState(context: Context) {
         val appCtx = context.applicationContext
+        if (!BuildConfig.ALLOW_RUNTIME_ENGINE_DOWNLOAD) {
+            updateInstalledCache(false)
+            _state.value = OnDemandEngineState.Unsupported(
+                abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown",
+                reason = "$engineTitle runtime downloads are disabled in this store build."
+            )
+            return
+        }
         val abi = AarAbiRangeExtractor.selectSupportedAbi()
         if (abi == null) {
             updateInstalledCache(false)
@@ -93,7 +102,7 @@ open class OnDemandEngineController(
         val installedDir = store.resolveInstalledDir(version, abi, requiredLibraryFiles)
         if (installedDir != null) {
             updateInstalledCache(true)
-            DynamicNativeLoader.registerDirectory(installedDir)
+            DynamicNativeLoader.registerDirectory(installedDir, requiredLibraryFiles)
             _state.value = OnDemandEngineState.Installed(
                 version = version,
                 abi = abi,
@@ -114,13 +123,17 @@ open class OnDemandEngineController(
         val appCtx = context.applicationContext
         val abi = AarAbiRangeExtractor.selectSupportedAbi() ?: return null
         val store = OnDemandEngineStore(appCtx, dirName)
-        val dir = store.resolveInstalledDir(version, abi, requiredLibraryFiles) ?: return null
-        DynamicNativeLoader.registerDirectory(dir)
+        val dir = store.resolveInstalledDir(version, abi, requiredLibraryFiles, verifySha256 = true) ?: return null
+        DynamicNativeLoader.registerDirectory(dir, requiredLibraryFiles)
         return dir
     }
 
     fun install(context: Context) {
         val appCtx = context.applicationContext
+        if (!BuildConfig.ALLOW_RUNTIME_ENGINE_DOWNLOAD) {
+            refreshState(appCtx)
+            return
+        }
         val abi = AarAbiRangeExtractor.selectSupportedAbi()
         if (abi == null) {
             refreshState(appCtx)

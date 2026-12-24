@@ -19,14 +19,16 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeT
 import com.techflyers.compose.file.explorer.screen.main.tab.files.search.ai.AiSearchResult
 import com.techflyers.compose.file.explorer.screen.main.tab.files.search.ai.FileIndexer
 import com.techflyers.compose.file.explorer.screen.main.tab.files.search.ai.FileSearchIndex
-import com.techflyers.compose.file.explorer.screen.main.tab.files.search.ai.MlKitOcrEngine
+import com.techflyers.compose.file.explorer.screen.main.tab.files.search.ai.OcrEngineProvider
 import com.techflyers.compose.file.explorer.screen.main.tab.files.search.ai.ModelDownloadManager
 import com.techflyers.compose.file.explorer.screen.main.tab.files.search.ai.SemanticSearchEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -141,11 +143,16 @@ class SearchManager {
         aiSearchJob?.cancel()
         aiSearchJob = tab.scope.launch {
             isIndexing = true
+            val ocrEngine = if (globalClass.preferencesManager.ocrInContentSearch) {
+                OcrEngineProvider.create(globalClass)
+            } else {
+                null
+            }
             try {
                 fileIndex = FileIndexer.buildIndex(
                     rootPath = folderPath,
                     engine = engine,
-                    ocrEngine = MlKitOcrEngine(),
+                    ocrEngine = ocrEngine,
                     onProgress = { phase, current, total ->
                         indexingPhase = phase
                         indexingCurrent = current
@@ -162,6 +169,7 @@ class SearchManager {
                     globalClass.showMsg("Indexing failed: ${e.message}")
                 }
             } finally {
+                ocrEngine?.close()
                 isIndexing = false
             }
         }
@@ -534,9 +542,14 @@ class SearchManager {
         }
 
         if (searchOptions.searchInFileContent && searchQuery.isNotEmpty() && item.isFile()) {
+            val ext = item.extension.lowercase()
             if (isEditableFile(item)) {
                 searchInFileContent(item, searchPattern)
-            } else if (item is LocalFileHolder && item.extension.lowercase() in FileMimeType.documentFileType) {
+            } else if (item is LocalFileHolder && (
+                    ext in FileMimeType.documentFileType ||
+                        (globalClass.preferencesManager.ocrInContentSearch && ext in FileMimeType.imageFileType)
+                    )
+            ) {
                 searchInDocumentContent(item, searchPattern)
             }
         }
@@ -556,7 +569,18 @@ class SearchManager {
             val isPdf = file.extension.equals(FileMimeType.pdfFileType, ignoreCase = true)
             if (isPdf && withContext(Dispatchers.IO) { searchPdfByPage(file, searchPattern) }) return
             val text = withContext(Dispatchers.IO) {
-                contentTextCache.getOrPut(file.file) { DocumentTextExtractor.extract(it) }
+                val cached = contentTextCache.read(file.file)?.takeIf { it.complete }?.text
+                if (cached != null) {
+                    cached
+                } else {
+                    val extracted = DocumentTextExtractor.extract(file.file)
+                    currentCoroutineContext().ensureActive()
+                    val allowCache = !isPdf || globalClass.preferencesManager.ocrInContentSearch || extracted.trim().length >= 50
+                    if (allowCache) {
+                        contentTextCache.write(file.file, extracted, complete = true)
+                    }
+                    extracted
+                }
             }
             if (!isSearching) return
             val (matches, count) = findContentMatches(text, byPage = isPdf) { matchesQuery(it, searchPattern) }
@@ -598,8 +622,10 @@ class SearchManager {
                     }
                 }
             } finally {
-                // Only whole pages are in [pages], so this is safe to keep even if the search was stopped.
-                if (pages.isNotEmpty()) contentTextCache.write(file.file, pages.joinToString("\u000C"), complete)
+                // Only whole pages are in [pages], and skip caching when OCR was disabled so enabling it later re-reads scans.
+                if (pages.isNotEmpty() && !reader.skippedOcr) {
+                    contentTextCache.write(file.file, pages.joinToString("\u000C"), complete)
+                }
             }
         }
         return true

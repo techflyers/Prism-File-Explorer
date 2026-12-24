@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Zero storage permissions: all .tex, sibling assets, and PDF outputs travel as ParcelFileDescriptors.
+         INTERNET is used only for Tectonic package bundle fetching (HTTPS or host localhost relay). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:allowBackup="false"
+        android:label="Prism LaTeX Plugin"
+        android:theme="@style/Theme.PrismPlugin">
+
+        <!-- Non-openable dependency plugin: no LAUNCHER icon (host wakes service with FLAG_INCLUDE_STOPPED_PACKAGES). -->
+        <activity
+            android:name=".PluginInfoActivity"
+            android:exported="false" />
+
+        <service
+            android:name=".TectonicPluginService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.techflyers.prism.plugin.action.TECTONIC" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

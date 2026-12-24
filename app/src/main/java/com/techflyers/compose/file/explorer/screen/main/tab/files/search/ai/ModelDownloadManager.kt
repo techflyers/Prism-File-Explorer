@@ -44,13 +44,23 @@ import java.util.concurrent.TimeUnit
  */
 object ModelDownloadManager {
 
-    // HuggingFace model URLs
+    // Pinned HuggingFace commit & SHA-256 digests for all-MiniLM-L6-v2
+    private const val HF_REVISION = "751bff37182d3f1213fa05d7196b954e230abad9"
     private const val FULL_MODEL_URL =
-        "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/main/onnx/model.onnx"
+        "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/$HF_REVISION/onnx/model.onnx"
+    private const val FULL_MODEL_SIZE = 90_387_606L
+    private const val FULL_MODEL_SHA256 =
+        "759c3cd2b7fe7e93933ad23c4c9181b7396442a2ed746ec7c1d46192c469c46e"
     private const val QUANTIZED_MODEL_URL =
-        "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/main/onnx/model_quantized.onnx"
+        "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/$HF_REVISION/onnx/model_quantized.onnx"
+    private const val QUANTIZED_MODEL_SIZE = 22_972_370L
+    private const val QUANTIZED_MODEL_SHA256 =
+        "afdb6f1a0e45b715d0bb9b11772f032c399babd23bfc31fed1c170afc848bdb1"
     private const val TOKENIZER_URL =
-        "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/main/tokenizer.json"
+        "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/$HF_REVISION/tokenizer.json"
+    private const val TOKENIZER_SIZE = 711_661L
+    private const val TOKENIZER_SHA256 =
+        "da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0"
 
 
     var showModelChoiceDialog by mutableStateOf(false)
@@ -66,6 +76,8 @@ object ModelDownloadManager {
     private val client = OkHttpClient.Builder()
         .connectTimeout(60, TimeUnit.SECONDS)
         .readTimeout(300, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(false)
         .build()
 
     fun getModelDir(context: Context): File {
@@ -104,12 +116,16 @@ object ModelDownloadManager {
             modelDir.mkdirs()
 
             val modelUrl = if (variant == "quantized") QUANTIZED_MODEL_URL else FULL_MODEL_URL
+            val modelSize = if (variant == "quantized") QUANTIZED_MODEL_SIZE else FULL_MODEL_SIZE
+            val modelSha256 = if (variant == "quantized") QUANTIZED_MODEL_SHA256 else FULL_MODEL_SHA256
             val modelFileName = if (variant == "quantized") "model_quantized.onnx" else "model.onnx"
 
             downloadStatus = "Downloading model…"
             downloadFile(
                 url = modelUrl,
                 destination = File(modelDir, modelFileName),
+                expectedSize = modelSize,
+                expectedSha256 = modelSha256,
                 onProgress = { progress ->
                     downloadProgress = progress * 0.9f
                 }
@@ -120,6 +136,8 @@ object ModelDownloadManager {
             downloadFile(
                 url = TOKENIZER_URL,
                 destination = File(modelDir, "tokenizer.json"),
+                expectedSize = TOKENIZER_SIZE,
+                expectedSha256 = TOKENIZER_SHA256,
                 onProgress = { progress ->
                     downloadProgress = 0.9f + progress * 0.1f
                 }
@@ -145,31 +163,56 @@ object ModelDownloadManager {
     private suspend fun downloadFile(
         url: String,
         destination: File,
+        expectedSize: Long,
+        expectedSha256: String,
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.IO) {
-        val request = Request.Builder().url(url).build()
-        val response = client.newCall(request).execute()
+        require(url.startsWith("https://", ignoreCase = true)) { "Refusing non-HTTPS model URL" }
+        val partFile = File(destination.parentFile, "${destination.name}.part")
+        partFile.delete()
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        try {
+            val request = Request.Builder().url(url).build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw Exception("Download failed: HTTP ${response.code}")
+                }
+                val body = response.body ?: throw Exception("Empty response body")
+                var bytesRead = 0L
 
-        if (!response.isSuccessful) {
-            throw Exception("Download failed: HTTP ${response.code}")
-        }
-
-        val body = response.body ?: throw Exception("Empty response body")
-        val contentLength = body.contentLength()
-        var bytesRead = 0L
-
-        body.byteStream().use { input ->
-            FileOutputStream(destination).use { output ->
-                val buffer = ByteArray(8192)
-                var len: Int
-                while (input.read(buffer).also { len = it } > 0) {
-                    output.write(buffer, 0, len)
-                    bytesRead += len
-                    if (contentLength > 0) {
-                        onProgress(bytesRead.toFloat() / contentLength)
+                body.byteStream().use { input ->
+                    FileOutputStream(partFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val len = input.read(buffer)
+                            if (len <= 0) break
+                            if (bytesRead + len > expectedSize) {
+                                throw java.io.IOException("Model exceeded expected size ($expectedSize bytes)")
+                            }
+                            output.write(buffer, 0, len)
+                            digest.update(buffer, 0, len)
+                            bytesRead += len
+                            onProgress(bytesRead.toFloat() / expectedSize.toFloat())
+                        }
+                        output.fd.sync()
                     }
                 }
+                if (bytesRead != expectedSize) {
+                    throw java.io.IOException("Model size mismatch: got $bytesRead expected $expectedSize")
+                }
+                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                if (!actualSha.equals(expectedSha256, ignoreCase = true)) {
+                    throw java.io.IOException("Model SHA-256 mismatch: $actualSha")
+                }
             }
+            destination.delete()
+            if (!partFile.renameTo(destination)) {
+                partFile.copyTo(destination, overwrite = true)
+                partFile.delete()
+            }
+        } catch (t: Throwable) {
+            partFile.delete()
+            throw t
         }
     }
 

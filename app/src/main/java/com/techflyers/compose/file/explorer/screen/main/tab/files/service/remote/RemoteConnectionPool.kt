@@ -46,6 +46,12 @@ object RemoteConnectionPool {
     fun thumbnailClientFor(connection: NetworkConnectionModel): RemoteClient =
         clientFor(connection.copy(id = connection.id + THUMBNAIL_SUFFIX))
 
+    fun isConnected(connectionId: String): Boolean {
+        synchronized(lock) {
+            return sessions[connectionId]?.isConnected == true
+        }
+    }
+
     fun release(connectionId: String) {
         if (!connectionId.endsWith(THUMBNAIL_SUFFIX)) release(connectionId + THUMBNAIL_SUFFIX)
         val removed = synchronized(lock) {
@@ -64,7 +70,10 @@ object RemoteConnectionPool {
         private var inner: RemoteClient
     ) : RemoteClient {
         @Volatile
-        private var connected: Boolean = false
+        var connected: Boolean = false
+            private set
+
+        val isConnected: Boolean get() = connected
 
         fun matchesConfig(other: NetworkConnectionModel): Boolean {
             return connection.copy(id = other.id) == other
@@ -146,10 +155,15 @@ object RemoteConnectionPool {
 
         private fun <T> withReconnect(block: RemoteClient.() -> T): T {
             if (!connected) {
-                // Fresh connection: don't immediately retry a failed connect() or operation.
-                inner.connect()
-                connected = true
-                return inner.block()
+                try {
+                    inner.connect()
+                    connected = true
+                    return inner.block()
+                } catch (e: Exception) {
+                    connected = false
+                    runCatching { inner.disconnect() }
+                    throw e
+                }
             }
             return try {
                 inner.block()
@@ -159,6 +173,7 @@ object RemoteConnectionPool {
                     reconnect()
                     inner.block()
                 } catch (second: Exception) {
+                    connected = false
                     throw second
                 }
             }

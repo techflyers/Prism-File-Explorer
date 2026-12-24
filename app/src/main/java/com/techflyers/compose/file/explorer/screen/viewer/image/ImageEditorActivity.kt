@@ -34,6 +34,7 @@ import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.toBitmap
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
+import com.techflyers.compose.file.explorer.BuildConfig
 import com.techflyers.compose.file.explorer.R
 import com.techflyers.compose.file.explorer.coil.image.MagickImageDecoder
 import com.techflyers.compose.file.explorer.common.name
@@ -145,7 +146,7 @@ class ImageEditorActivity : ViewerActivity() {
                     }
 
                     if (shouldTryMagickFirst) {
-                        if (MagickEngine.isInstalled(this@ImageEditorActivity)) {
+                        if (MagickEngine.isEngineAvailable(this@ImageEditorActivity)) {
                             val magickBmp = MagickEngine.decodeToBitmap(
                                 context = this@ImageEditorActivity,
                                 uri = uri,
@@ -181,7 +182,7 @@ class ImageEditorActivity : ViewerActivity() {
                     }
 
                     if (imageDecoderMode != ImageDecoderMode.BUILTIN) {
-                        if (MagickEngine.isInstalled(this@ImageEditorActivity) && magickFallbackPolicy != 2) {
+                        if (MagickEngine.isEngineAvailable(this@ImageEditorActivity) && magickFallbackPolicy != 2) {
                             val fallbackBmp = MagickEngine.decodeToBitmap(
                                 context = this@ImageEditorActivity,
                                 uri = uri,
@@ -238,7 +239,7 @@ class ImageEditorActivity : ViewerActivity() {
                 val shouldPrompt = ImageErrorPolicy.shouldPromptMagickDownload(
                     extension = sourceExtension,
                     isEmptyFile = detectedEmpty,
-                    isMagickInstalled = MagickEngine.isInstalled(this@ImageEditorActivity),
+                    isMagickInstalled = MagickEngine.isEngineAvailable(this@ImageEditorActivity),
                     magickFallbackPolicy = magickFallbackPolicy,
                     explicitMagickRequested = false
                 )
@@ -314,10 +315,14 @@ class ImageEditorActivity : ViewerActivity() {
                                 formatExt.lowercase(Locale.ROOT).ifBlank { sourceExtension.ifBlank { "jpg" } }
                             }
                             if (MagickEngine.requiresMagickForSaving(effectiveExt) &&
-                                !MagickEngine.isInstalled(this@ImageEditorActivity)
+                                !MagickEngine.isEngineAvailable(this@ImageEditorActivity)
                             ) {
                                 pendingSave = PendingSaveRequest(editedBitmap, overwrite, filename, effectiveExt)
-                                magickDialogReason = "Encoding .$effectiveExt requires the on-demand ImageMagick engine."
+                                magickDialogReason = if (BuildConfig.ALLOW_RUNTIME_ENGINE_DOWNLOAD) {
+                                    "Encoding .$effectiveExt requires the on-demand ImageMagick engine."
+                                } else {
+                                    "Encoding .$effectiveExt requires the ImageMagick companion plugin."
+                                }
                                 magickDownloadCallback = {
                                     pendingSave?.let { req ->
                                         pendingSave = null
@@ -537,7 +542,7 @@ class ImageEditorActivity : ViewerActivity() {
             val ext = file.extension.lowercase(Locale.ROOT)
             val nativeFormat = nativeCompressFormatFor(ext)
 
-            if (nativeFormat != null && (!preferMagick || !MagickEngine.isInstalled(context))) {
+            if (nativeFormat != null && (!preferMagick || !MagickEngine.isEngineAvailable(context))) {
                 val toCompress = if (nativeFormat == Bitmap.CompressFormat.JPEG) flattenAlphaToWhite(bitmap) else bitmap
                 val compressed = try {
                     FileOutputStream(file).use { out -> toCompress.compress(nativeFormat, 95, out) }
@@ -551,7 +556,7 @@ class ImageEditorActivity : ViewerActivity() {
                 }
             }
 
-            if (MagickEngine.isInstalled(context)) {
+            if (MagickEngine.isEngineAvailable(context)) {
                 val res = MagickEngine.encodeBitmapToFile(
                     context = context,
                     bitmap = bitmap,
@@ -605,7 +610,7 @@ class ImageEditorActivity : ViewerActivity() {
                 }
             }
             val nativeFormat = nativeCompressFormatFor(ext)
-            if (nativeFormat != null && (!preferMagick || !MagickEngine.isInstalled(context))) {
+            if (nativeFormat != null && (!preferMagick || !MagickEngine.isEngineAvailable(context))) {
                 val toCompress = if (nativeFormat == Bitmap.CompressFormat.JPEG) flattenAlphaToWhite(bitmap) else bitmap
                 val out = context.contentResolver.openOutputStream(uri, "wt")
                     ?: return Pair(false, "Could not open output stream for URI")
@@ -616,7 +621,7 @@ class ImageEditorActivity : ViewerActivity() {
                 }
                 if (compressed) return Pair(true, ext)
             }
-            if (MagickEngine.isInstalled(context)) {
+            if (MagickEngine.isEngineAvailable(context)) {
                 val res = MagickEngine.encodeBitmapToUri(context, bitmap, uri, ext, quality = 95)
                 if (res.success) return Pair(true, ext)
                 return Pair(false, res.error ?: "ImageMagick URI write failed")
@@ -659,7 +664,7 @@ class ImageEditorActivity : ViewerActivity() {
             }
 
             val nativeFormat = nativeCompressFormatFor(ext)
-            if (nativeFormat != null && (!preferMagick || !MagickEngine.isInstalled(context))) {
+            if (nativeFormat != null && (!preferMagick || !MagickEngine.isEngineAvailable(context))) {
                 val toCompress = if (nativeFormat == Bitmap.CompressFormat.JPEG) flattenAlphaToWhite(bitmap) else bitmap
                 val compressed = try {
                     FileOutputStream(targetFile).use { out -> toCompress.compress(nativeFormat, 95, out) }
@@ -673,7 +678,7 @@ class ImageEditorActivity : ViewerActivity() {
                 }
             }
 
-            if (MagickEngine.isInstalled(context)) {
+            if (MagickEngine.isEngineAvailable(context)) {
                 val res = MagickEngine.encodeBitmapToFile(
                     context = context,
                     bitmap = bitmap,

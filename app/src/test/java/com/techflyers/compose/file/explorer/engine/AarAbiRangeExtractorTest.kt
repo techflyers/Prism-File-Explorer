@@ -57,14 +57,24 @@ class AarAbiRangeExtractorTest {
         return baos.toByteArray()
     }
 
+    private fun zipEntryCompressedSize(aar: ByteArray, entryPath: String): Long {
+        val tmp = tempFolder.newFile("probe_${System.nanoTime()}.aar")
+        tmp.writeBytes(aar)
+        return java.util.zip.ZipFile(tmp).use { zf ->
+            zf.getEntry(entryPath)?.compressedSize ?: error("Missing $entryPath in test AAR")
+        }
+    }
+
     private fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     private class FakeRangeTransport(
         private val bytes: ByteArray,
-        private val supportRange: Boolean
+        private val supportRange: Boolean,
+        private val badContentRange: Boolean = false
     ) : AarAbiRangeExtractor.HttpTransport {
         var totalTransferredBytes = 0L
+        var fullFallbackCalls = 0
 
         override fun head(url: String): AarAbiRangeExtractor.ProbeResult {
             return AarAbiRangeExtractor.ProbeResult(
@@ -75,6 +85,7 @@ class AarAbiRangeExtractorTest {
 
         override fun openGet(url: String, rangeHeader: String?): AarAbiRangeExtractor.GetResponse {
             if (!supportRange || rangeHeader == null || !rangeHeader.startsWith("bytes=")) {
+                fullFallbackCalls++
                 totalTransferredBytes += bytes.size
                 return AarAbiRangeExtractor.GetResponse(
                     statusCode = 200,
@@ -89,10 +100,15 @@ class AarAbiRangeExtractorTest {
             val end = endStr.toInt().coerceAtMost(bytes.lastIndex)
             val slice = bytes.copyOfRange(start, end + 1)
             totalTransferredBytes += slice.size
+            val contentRangeHeader = if (badContentRange) {
+                "bytes ${start + 1}-$end/${bytes.size}"
+            } else {
+                "bytes $start-$end/${bytes.size}"
+            }
             return AarAbiRangeExtractor.GetResponse(
                 statusCode = 206,
                 contentLength = slice.size.toLong(),
-                contentRange = "bytes $start-$end/${bytes.size}",
+                contentRange = contentRangeHeader,
                 inputStream = ByteArrayInputStream(slice),
                 closeAction = {}
             )
@@ -111,7 +127,7 @@ class AarAbiRangeExtractorTest {
                 archiveSizeBytes = aar.size.toLong(),
                 entryPath = "jni/arm64-v8a/libalpha.so",
                 outputFileName = "libalpha.so",
-                compressedSizeBytes = 100L,
+                compressedSizeBytes = zipEntryCompressedSize(aar, "jni/arm64-v8a/libalpha.so"),
                 uncompressedSizeBytes = alphaBytes.size.toLong(),
                 expectedSha256 = sha256Hex(alphaBytes)
             ),
@@ -120,7 +136,7 @@ class AarAbiRangeExtractorTest {
                 archiveSizeBytes = aar.size.toLong(),
                 entryPath = "jni/arm64-v8a/libbeta.so",
                 outputFileName = "libbeta.so",
-                compressedSizeBytes = betaBytes.size.toLong(),
+                compressedSizeBytes = zipEntryCompressedSize(aar, "jni/arm64-v8a/libbeta.so"),
                 uncompressedSizeBytes = betaBytes.size.toLong(),
                 expectedSha256 = sha256Hex(betaBytes)
             )
@@ -137,6 +153,7 @@ class AarAbiRangeExtractorTest {
         assertArrayEquals(alphaBytes, alphaOut.readBytes())
         assertArrayEquals(betaBytes, betaOut.readBytes())
         assertEquals(alphaOut.length(), alphaBytes.size.toLong())
+        assertEquals(0, transport.fullFallbackCalls)
     }
 
     @Test
@@ -151,7 +168,7 @@ class AarAbiRangeExtractorTest {
                 archiveSizeBytes = aar.size.toLong(),
                 entryPath = "jni/arm64-v8a/libalpha.so",
                 outputFileName = "libalpha.so",
-                compressedSizeBytes = 100L,
+                compressedSizeBytes = zipEntryCompressedSize(aar, "jni/arm64-v8a/libalpha.so"),
                 uncompressedSizeBytes = alphaBytes.size.toLong(),
                 expectedSha256 = sha256Hex(alphaBytes)
             )
@@ -162,6 +179,71 @@ class AarAbiRangeExtractorTest {
         AarAbiRangeExtractor.extractAll(targets, staging, transport = transport)
 
         assertArrayEquals(alphaBytes, File(staging, "libalpha.so").readBytes())
+        assertEquals(1, transport.fullFallbackCalls)
+    }
+
+    @Test
+    fun fallsBackWhenContentRangeStartMismatches() {
+        val alphaBytes = "RANGE_MISMATCH_PAYLOAD_".repeat(120).toByteArray()
+        val aar = buildSampleAar(alphaBytes, ByteArray(16))
+
+        val targets = listOf(
+            AarAbiRangeExtractor.ArchiveTarget(
+                aarUrl = "https://example.test/lib.aar",
+                archiveSizeBytes = aar.size.toLong(),
+                entryPath = "jni/arm64-v8a/libalpha.so",
+                outputFileName = "libalpha.so",
+                compressedSizeBytes = zipEntryCompressedSize(aar, "jni/arm64-v8a/libalpha.so"),
+                uncompressedSizeBytes = alphaBytes.size.toLong(),
+                expectedSha256 = sha256Hex(alphaBytes)
+            )
+        )
+
+        val staging = tempFolder.newFolder("staging_bad_range")
+        val transport = FakeRangeTransport(aar, supportRange = true, badContentRange = true)
+        AarAbiRangeExtractor.extractAll(targets, staging, transport = transport)
+
+        assertArrayEquals(alphaBytes, File(staging, "libalpha.so").readBytes())
+        assertEquals(1, transport.fullFallbackCalls)
+    }
+
+    @Test
+    fun rejectsOversizedDecompressionAndCleansPartFile() {
+        val alphaBytes = ByteArray(2048) { 0x41 }
+        val aar = buildSampleAar(alphaBytes, ByteArray(16))
+
+        val targets = listOf(
+            AarAbiRangeExtractor.ArchiveTarget(
+                aarUrl = "https://example.test/lib.aar",
+                archiveSizeBytes = aar.size.toLong(),
+                entryPath = "jni/arm64-v8a/libalpha.so",
+                outputFileName = "libalpha.so",
+                compressedSizeBytes = zipEntryCompressedSize(aar, "jni/arm64-v8a/libalpha.so"),
+                uncompressedSizeBytes = 512L,
+                expectedSha256 = sha256Hex(alphaBytes)
+            )
+        )
+
+        val stagingRange = tempFolder.newFolder("staging_bomb_range")
+        assertThrows(IOException::class.java) {
+            AarAbiRangeExtractor.extractAll(targets, stagingRange, transport = FakeRangeTransport(aar, supportRange = true))
+        }
+        assertFalse(File(stagingRange, "libalpha.so").exists())
+        assertFalse(File(stagingRange, "libalpha.so.part").exists())
+
+        val stagingFull = tempFolder.newFolder("staging_bomb_full")
+        assertThrows(IOException::class.java) {
+            AarAbiRangeExtractor.extractAll(targets, stagingFull, transport = FakeRangeTransport(aar, supportRange = false))
+        }
+        assertFalse(File(stagingFull, "libalpha.so").exists())
+        assertFalse(File(stagingFull, "libalpha.so.part").exists())
+    }
+
+    @Test
+    fun rejectsNonHttpsUrlInDefaultTransport() {
+        assertThrows(IOException::class.java) {
+            AarAbiRangeExtractor.DefaultHttpTransport.openGet("http://example.test/lib.aar", null)
+        }
     }
 
     @Test
@@ -175,7 +257,7 @@ class AarAbiRangeExtractorTest {
                 archiveSizeBytes = aar.size.toLong(),
                 entryPath = "jni/arm64-v8a/libalpha.so",
                 outputFileName = "libalpha.so",
-                compressedSizeBytes = 64L,
+                compressedSizeBytes = zipEntryCompressedSize(aar, "jni/arm64-v8a/libalpha.so"),
                 uncompressedSizeBytes = alphaBytes.size.toLong(),
                 expectedSha256 = "0".repeat(64)
             )

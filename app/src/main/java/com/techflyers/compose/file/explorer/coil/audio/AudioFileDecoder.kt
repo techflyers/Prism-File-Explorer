@@ -10,18 +10,17 @@ import coil3.fetch.SourceFetchResult
 import coil3.request.Options
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType.audioFileType
 import java.io.File
+import java.util.Locale
 
 class AudioFileDecoder(
     private val source: File,
 ) : Decoder {
     override suspend fun decode(): DecodeResult? {
+        val metadata = MediaMetadataRetriever()
         return try {
-            val metadata = MediaMetadataRetriever()
             metadata.setDataSource(source.absolutePath)
 
             val albumArt = metadata.embeddedPicture
-            metadata.release()
-
             if (albumArt != null) {
                 val bitmap = decodeByteArray(albumArt, 0, albumArt.size)
                 if (bitmap != null) {
@@ -33,6 +32,11 @@ class AudioFileDecoder(
             } else null
         } catch (_: Exception) {
             null
+        } finally {
+            try {
+                metadata.release()
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -42,8 +46,8 @@ class AudioFileDecoder(
             options: Options,
             imageLoader: ImageLoader
         ): Decoder? {
-            val file = result.source.file().toFile()
-            if (file.exists() && audioFileType.contains(file.extension)) {
+            val file = runCatching { result.source.fileOrNull()?.toFile() }.getOrNull() ?: return null
+            if (file.exists() && audioFileType.contains(file.extension.lowercase(Locale.ROOT))) {
                 return AudioFileDecoder(file)
             }
             return null

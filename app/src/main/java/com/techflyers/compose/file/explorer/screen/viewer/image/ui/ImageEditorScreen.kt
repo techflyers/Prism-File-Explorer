@@ -1,5 +1,6 @@
 package com.techflyers.compose.file.explorer.screen.viewer.image.ui
 
+import com.techflyers.compose.file.explorer.BuildConfig
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
@@ -161,7 +162,7 @@ fun ImageEditorScreen(
     val redoStack = remember { mutableStateListOf<Bitmap>() }
 
     var useMagickEngine by remember {
-        mutableStateOf(initialUseMagickEngine && MagickEngine.isInstalled(context))
+        mutableStateOf(initialUseMagickEngine && MagickEngine.isEngineAvailable(context))
     }
     var isProcessingOp by remember { mutableStateOf(false) }
     var showResizeDialog by remember { mutableStateOf(false) }
@@ -193,12 +194,16 @@ fun ImageEditorScreen(
     fun runEditOperation(
         preferSw: Boolean = useMagickEngine,
         requireMagick: Boolean = false,
-        magickReason: String = "This operation uses the on-demand ImageMagick (libMagickWand) software engine.",
+        magickReason: String = if (BuildConfig.ALLOW_RUNTIME_ENGINE_DOWNLOAD) {
+            "This operation uses the on-demand ImageMagick (libMagickWand) software engine."
+        } else {
+            "This operation uses the ImageMagick companion plugin."
+        },
         magickOp: suspend (Bitmap) -> Bitmap?,
         builtInOp: (() -> Bitmap?)? = null
     ) {
         if (isProcessingOp) return
-        if (requireMagick && !MagickEngine.isInstalled(context)) {
+        if (requireMagick && !MagickEngine.isEngineAvailable(context)) {
             onRequestMagickDownload?.invoke(magickReason) {
                 useMagickEngine = true
                 runEditOperation(
@@ -216,7 +221,7 @@ fun ImageEditorScreen(
             isProcessingOp = true
             try {
                 val result: Bitmap? = withContext(Dispatchers.IO) {
-                    val tryMagickFirst = (preferSw || requireMagick) && MagickEngine.isInstalled(context)
+                    val tryMagickFirst = (preferSw || requireMagick) && MagickEngine.isEngineAvailable(context)
                     if (tryMagickFirst) {
                         val swRes = runCatching { magickOp(currentBitmap) }.getOrNull()
                         if (swRes != null) return@withContext swRes
@@ -227,14 +232,14 @@ fun ImageEditorScreen(
                     }
                     if (builtInRes != null) return@withContext builtInRes
 
-                    if (!tryMagickFirst && MagickEngine.isInstalled(context)) {
+                    if (!tryMagickFirst && MagickEngine.isEngineAvailable(context)) {
                         runCatching { magickOp(currentBitmap) }.getOrNull()
                     } else null
                 }
 
                 if (result != null) {
                     commitState(result)
-                } else if (!MagickEngine.isInstalled(context) && onRequestMagickDownload != null) {
+                } else if (!MagickEngine.isEngineAvailable(context) && onRequestMagickDownload != null) {
                     onRequestMagickDownload("Built-in image processing failed; download ImageMagick SW fallback?") {
                         useMagickEngine = true
                         runEditOperation(
@@ -302,7 +307,7 @@ fun ImageEditorScreen(
             return@LaunchedEffect
         }
         val filter = MagickSwFilter.entries.getOrNull(selectedFilterIndex)
-        if (filter == null || !filter.requiresMagick || !MagickEngine.isInstalled(context)) {
+        if (filter == null || !filter.requiresMagick || !MagickEngine.isEngineAvailable(context)) {
             swFilterPreviewBitmap = null
             return@LaunchedEffect
         }
@@ -353,7 +358,7 @@ fun ImageEditorScreen(
             onToggleMagickEngine = {
                 if (useMagickEngine) {
                     useMagickEngine = false
-                } else if (MagickEngine.isInstalled(context)) {
+                } else if (MagickEngine.isEngineAvailable(context)) {
                     useMagickEngine = true
                 } else {
                     onRequestMagickDownload?.invoke(
@@ -1802,7 +1807,11 @@ fun SaveChooserDialog(
                 val targetExt = if (overwrite) initialExt else selectedFormat
                 if (MagickEngine.requiresMagickForSaving(targetExt)) {
                     Text(
-                        text = "${targetExt.uppercase()} encoding uses the on-demand ImageMagick SW engine (falls back to PNG if declined).",
+                        text = if (BuildConfig.ALLOW_RUNTIME_ENGINE_DOWNLOAD) {
+                            "${targetExt.uppercase()} encoding uses the on-demand ImageMagick SW engine (falls back to PNG if declined)."
+                        } else {
+                            "${targetExt.uppercase()} encoding uses the ImageMagick companion plugin (falls back to PNG if unavailable)."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = colorScheme.primary
                     )

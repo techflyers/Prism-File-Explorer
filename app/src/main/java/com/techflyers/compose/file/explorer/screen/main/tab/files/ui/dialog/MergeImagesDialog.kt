@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.techflyers.compose.file.explorer.BuildConfig
 import com.techflyers.compose.file.explorer.common.ui.FilenameExtensionInput
 import com.techflyers.compose.file.explorer.screen.main.tab.files.FilesTab
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.ContentHolder
@@ -79,10 +80,14 @@ fun MergeImagesDialog(
                 val outExt = finalOutputName.substringAfterLast('.', "jpg").lowercase(Locale.ROOT)
                 val outputFile = File(parentDir, finalOutputName)
 
-                if (outExt !in nativeExts && !MagickEngine.isInstalled(context)) {
+                if (outExt !in nativeExts && !MagickEngine.isEngineAvailable(context)) {
                     withContext(Dispatchers.Main) {
                         isProcessing = false
-                        magickPromptReason = "Saving merged image as ${outExt.uppercase()} requires the on-demand ImageMagick SW engine."
+                        magickPromptReason = if (BuildConfig.ALLOW_RUNTIME_ENGINE_DOWNLOAD) {
+                            "Saving merged image as ${outExt.uppercase()} requires the on-demand ImageMagick SW engine."
+                        } else {
+                            "Saving merged image as ${outExt.uppercase()} requires the ImageMagick companion plugin."
+                        }
                         showMagickDialog = true
                     }
                     return@launch
@@ -94,7 +99,7 @@ fun MergeImagesDialog(
                         for (file in localPaths) {
                             val bmp = PdfOperations.decodeBitmap(context, Uri.fromFile(file))
                             if (bmp == null) {
-                                if (!MagickEngine.isInstalled(context)) {
+                                if (!MagickEngine.isEngineAvailable(context)) {
                                     return@withContext "ImageMagick SW engine is required to decode ${file.name}."
                                 }
                                 throw Exception("Could not decode image: ${file.name}")

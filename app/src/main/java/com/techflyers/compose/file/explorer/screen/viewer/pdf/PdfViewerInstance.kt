@@ -1,12 +1,12 @@
 package com.techflyers.compose.file.explorer.screen.viewer.pdf
 
 import android.net.Uri
-import android.text.format.Formatter
 import com.anggrayudi.storage.extension.toDocumentFile
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.R
 import com.techflyers.compose.file.explorer.common.name
 import com.techflyers.compose.file.explorer.common.toFormattedDate
+import com.techflyers.compose.file.explorer.common.toFormattedSize
 import com.techflyers.compose.file.explorer.screen.viewer.ViewerInstance
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.misc.PdfMetadata
 
@@ -34,7 +34,7 @@ class PdfViewerInstance(
 
     fun getInfo(): List<Pair<String, String>> = listOf(
         globalClass.getString(R.string.name) to metadata.name,
-        globalClass.getString(R.string.size) to Formatter.formatFileSize(globalClass, metadata.size),
+        globalClass.getString(R.string.size) to metadata.size.toFormattedSize(),
         globalClass.getString(R.string.path) to metadata.path,
         globalClass.getString(R.string.last_modified) to metadata.lastModified.toFormattedDate()
     )

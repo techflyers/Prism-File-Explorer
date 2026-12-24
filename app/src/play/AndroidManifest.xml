@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Explicit package visibility for Play companion plugins (no QUERY_ALL_PACKAGES needed). -->
+    <queries>
+        <package android:name="com.techflyers.prism.plugin.latex.play" />
+        <package android:name="com.techflyers.prism.plugin.magick.play" />
+        <package android:name="com.techflyers.prism.plugin.vlc.play" />
+        <package android:name="com.techflyers.prism.plugin.office.play" />
+    </queries>
+
+    <application>
+        <!--
+            ML Kit (com.google.mlkit) is initialized explicitly via MlKitInitializer for
+            on-device OCR only (no data leaves the device). Remove auto-merged discovery
+            and init components so they do not appear in the merged manifest.
+        -->
+        <service
+            android:name="com.google.mlkit.common.internal.MlKitComponentDiscoveryService"
+            tools:node="remove" />
+        <provider
+            android:name="com.google.mlkit.common.internal.MlKitInitProvider"
+            android:authorities="${applicationId}.mlkitinitprovider"
+            tools:node="remove" />
+    </application>
+</manifest>

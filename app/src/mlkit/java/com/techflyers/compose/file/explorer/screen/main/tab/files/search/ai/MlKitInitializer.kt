@@ -1,6 +1,7 @@
 package com.techflyers.compose.file.explorer.screen.main.tab.files.search.ai
 
 import android.content.Context
+import android.util.Log
 import com.google.firebase.components.ComponentRegistrar
 import com.google.mlkit.common.internal.CommonComponentRegistrar
 import com.google.mlkit.common.sdkinternal.MlKitContext
@@ -35,8 +36,8 @@ object MlKitInitializer {
                 )
                 MlKitContext.initializeIfNeeded(context.applicationContext, registrars)
                 initialized = true
-            } catch (e: Exception) {
-                // If already initialized or failed, prevent crashes
+            } catch (e: Throwable) {
+                Log.e("MlKitInitializer", "Failed to initialize MlKitContext", e)
             }
         }
     }

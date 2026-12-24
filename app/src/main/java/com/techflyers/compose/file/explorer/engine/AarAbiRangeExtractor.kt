@@ -69,6 +69,9 @@ object AarAbiRangeExtractor {
             method: String,
             rangeHeader: String?
         ): HttpURLConnection {
+            if (!initialUrl.startsWith("https://", ignoreCase = true)) {
+                throw IOException("Refusing non-HTTPS download URL: $initialUrl")
+            }
             var currentUrl = initialUrl
             for (hop in 0..MAX_REDIRECTS) {
                 val parsed = URL(currentUrl)
@@ -264,17 +267,27 @@ object AarAbiRangeExtractor {
         onProgress: (Long, Long, String) -> Unit,
         transport: HttpTransport
     ): Boolean {
-        val tailStart = (archiveSize - 65_557L).coerceAtLeast(0L)
+        val tailStart = (archiveSize - MAX_EOCD_SEARCH_BYTES).coerceAtLeast(0L)
         val tailEnd = archiveSize - 1L
+        val expectedTailLen = tailEnd - tailStart + 1L
 
         val tailBytes = transport.openGet(aarUrl, "bytes=$tailStart-$tailEnd").use { resp ->
-            if (resp.statusCode != HttpURLConnection.HTTP_PARTIAL) {
+            if (resp.statusCode != HttpURLConnection.HTTP_PARTIAL ||
+                !isContentRangeStartingAt(resp.contentRange, tailStart)
+            ) {
                 return false
             }
-            resp.inputStream.readBytes()
+            readBoundedBytes(resp.inputStream, expectedTailLen + 16_384L)
         }
 
         val eocd = findEocd(tailBytes) ?: return false
+        if (eocd.centralDirOffset < 0L ||
+            eocd.centralDirSize < 0L ||
+            eocd.centralDirSize > MAX_CENTRAL_DIR_BYTES ||
+            eocd.centralDirOffset > archiveSize - eocd.centralDirSize
+        ) {
+            return false
+        }
         val cdEnd = eocd.centralDirOffset + eocd.centralDirSize
         val cdBytes = if (eocd.centralDirOffset >= tailStart && cdEnd <= archiveSize) {
             val localStart = (eocd.centralDirOffset - tailStart).toInt()
@@ -284,10 +297,12 @@ object AarAbiRangeExtractor {
                 aarUrl,
                 "bytes=${eocd.centralDirOffset}-${cdEnd - 1L}"
             ).use { resp ->
-                if (resp.statusCode != HttpURLConnection.HTTP_PARTIAL) {
+                if (resp.statusCode != HttpURLConnection.HTTP_PARTIAL ||
+                    !isContentRangeStartingAt(resp.contentRange, eocd.centralDirOffset)
+                ) {
                     return false
                 }
-                resp.inputStream.readBytes()
+                readBoundedBytes(resp.inputStream, eocd.centralDirSize + 16_384L)
             }
         }
 
@@ -299,14 +314,26 @@ object AarAbiRangeExtractor {
             if (isCancelled()) throw CancellationException("Cancelled")
             val rec = records[target.entryPath]
                 ?: throw IOException("Missing expected entry ${target.entryPath} in $aarUrl")
+            if (rec.compressedSize < 0L ||
+                rec.compressedSize > target.compressedSizeBytes ||
+                rec.uncompressedSize != target.uncompressedSizeBytes ||
+                rec.localHeaderOffset < 0L ||
+                rec.localHeaderOffset >= archiveSize
+            ) {
+                throw IOException("Unexpected ZIP metadata for ${target.entryPath} in $aarUrl")
+            }
 
             // Local header + name + possible extra padding + compressed data (+4 KB headroom for differing extra lengths).
-            val requestEnd = minOf(
-                archiveSize - 1L,
-                rec.localHeaderOffset + 30L + rec.nameLength + maxOf(rec.extraLength, 1024) + rec.compressedSize + 4096L
-            )
+            val headerOverhead = 30L + rec.nameLength + maxOf(rec.extraLength, 1024) + 4096L
+            val requestEnd = if (archiveSize - 1L - rec.localHeaderOffset <= headerOverhead + rec.compressedSize) {
+                archiveSize - 1L
+            } else {
+                rec.localHeaderOffset + headerOverhead + rec.compressedSize
+            }
             transport.openGet(aarUrl, "bytes=${rec.localHeaderOffset}-$requestEnd").use { resp ->
-                if (resp.statusCode != HttpURLConnection.HTTP_PARTIAL) {
+                if (resp.statusCode != HttpURLConnection.HTTP_PARTIAL ||
+                    !isContentRangeStartingAt(resp.contentRange, rec.localHeaderOffset)
+                ) {
                     return false
                 }
                 extractSingleRangedEntry(
@@ -366,6 +393,11 @@ object AarAbiRangeExtractor {
                     if (isCancelled()) throw CancellationException("Cancelled")
                     val read = payloadStream.read(buf)
                     if (read == -1) break
+                    if (written + read > target.uncompressedSizeBytes) {
+                        throw IOException(
+                            "Decompressed size exceeds limit for ${target.outputFileName}: expected ${target.uncompressedSizeBytes}"
+                        )
+                    }
                     out.write(buf, 0, read)
                     crc.update(buf, 0, read)
                     digest.update(buf, 0, read)
@@ -440,6 +472,11 @@ object AarAbiRangeExtractor {
                                 if (isCancelled()) throw CancellationException("Cancelled")
                                 val read = zis.read(buf)
                                 if (read == -1) break
+                                if (written + read > target.uncompressedSizeBytes) {
+                                    throw IOException(
+                                        "Decompressed size exceeds limit for ${target.outputFileName}: expected ${target.uncompressedSizeBytes}"
+                                    )
+                                }
                                 out.write(buf, 0, read)
                                 digest.update(buf, 0, read)
                                 written += read
@@ -461,6 +498,13 @@ object AarAbiRangeExtractor {
                         throw t
                     } finally {
                         zis.closeEntry()
+                    }
+
+                    if (written != target.uncompressedSizeBytes) {
+                        partFile.delete()
+                        throw IOException(
+                            "Size mismatch for ${target.outputFileName}: got $written expected ${target.uncompressedSizeBytes}"
+                        )
                     }
 
                     val actualSha = digest.digest().toHexString()
@@ -600,12 +644,25 @@ object AarAbiRangeExtractor {
         }
     }
 
-    private fun InputStream.readBytes(): ByteArray {
+    private const val MAX_EOCD_SEARCH_BYTES = 65_557L
+    private const val MAX_CENTRAL_DIR_BYTES = 2L * 1024L * 1024L
+
+    internal fun isContentRangeStartingAt(contentRange: String?, expectedStart: Long): Boolean {
+        if (contentRange.isNullOrBlank()) return false
+        return contentRange.trim().startsWith("bytes $expectedStart-", ignoreCase = true)
+    }
+
+    private fun readBoundedBytes(stream: InputStream, maxBytes: Long): ByteArray {
         val baos = ByteArrayOutputStream()
         val buf = ByteArray(8192)
+        var total = 0L
         while (true) {
-            val r = read(buf)
+            val r = stream.read(buf)
             if (r == -1) break
+            total += r
+            if (total > maxBytes) {
+                throw IOException("HTTP range response exceeded safety limit ($maxBytes bytes)")
+            }
             baos.write(buf, 0, r)
         }
         return baos.toByteArray()

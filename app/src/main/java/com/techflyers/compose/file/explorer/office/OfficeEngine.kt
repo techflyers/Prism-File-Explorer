@@ -9,6 +9,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import com.techflyers.compose.file.explorer.BuildConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -85,9 +86,11 @@ object OfficeEngine {
             .apply()
     }
 
-    fun isActive(context: Context): Boolean = useForOfficeFiles(context) && OfficeEngineStore.isInstalled(context)
+    fun isActive(context: Context): Boolean = useForOfficeFiles(context) && isInstalled(context)
 
-    fun isInstalled(context: Context): Boolean = OfficeEngineStore.isInstalled(context)
+    fun isInstalled(context: Context): Boolean =
+        com.techflyers.compose.file.explorer.plugin.OfficePluginClient.isTrustedPluginAvailable(context) ||
+            OfficeEngineStore.isInstalled(context)
 
     /**
      * Converts through LibreOffice when installed and enabled; returns null if absent, disabled or failed.
@@ -212,6 +215,10 @@ private class DownloadOfficeEngineInstaller(private val context: Context) : Offi
     }
 
     override fun install() {
+        if (!BuildConfig.ALLOW_RUNTIME_ENGINE_DOWNLOAD) {
+            _state.value = OfficeEngineState.Failed("LibreOffice runtime downloads are disabled in this store build.")
+            return
+        }
         if (!OfficeEngine.isSupported()) return
         startedHere = true
         val request = OneTimeWorkRequestBuilder<OfficeEngineDownloadWorker>()

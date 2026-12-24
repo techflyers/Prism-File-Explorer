@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import com.artifex.mupdf.fitz.Font
 import com.artifex.mupdf.fitz.Image
 import com.artifex.mupdf.fitz.Matrix
@@ -12,7 +13,7 @@ import com.artifex.mupdf.fitz.Quad
 import com.artifex.mupdf.fitz.Rect
 import com.artifex.mupdf.fitz.StructuredText
 import com.artifex.mupdf.fitz.StructuredTextWalker
-import com.techflyers.compose.file.explorer.screen.main.tab.files.search.ai.MlKitOcrEngine
+import com.techflyers.compose.file.explorer.screen.main.tab.files.search.ai.OcrEngineProvider
 import com.techflyers.compose.file.explorer.screen.viewer.document.core.PdfSecurityService
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.core.MuPdfEngine
 import kotlinx.coroutines.CancellationException
@@ -76,7 +77,7 @@ object PdfToMarkdown {
     private class ScanReader(context: Context, uri: Uri) {
         private val pfd: ParcelFileDescriptor? = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
         private val renderer = pfd?.let { runCatching { PdfRenderer(it) }.getOrNull() }
-        private val ocr = MlKitOcrEngine()
+        private val ocr = OcrEngineProvider.create(context)
 
         suspend fun blocks(index: Int): List<String>? {
             val renderer = renderer ?: return null
@@ -84,7 +85,8 @@ object PdfToMarkdown {
                 renderer.openPage(index).use { ocr.recognizePageBlocks(it) }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.e("PdfToMarkdown", "OCR failed on page $index", e)
                 null
             }
         }

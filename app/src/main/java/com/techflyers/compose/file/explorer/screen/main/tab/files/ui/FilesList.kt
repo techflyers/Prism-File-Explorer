@@ -10,8 +10,10 @@ import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.animateScrollBy
+import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.GalleryBadgeMetadata
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.DisposableEffect
 import kotlinx.coroutines.delay
@@ -198,7 +200,14 @@ fun ColumnScope.FilesList(tab: FilesTab) {
     val parentFolderResolved = true
 
     val areaSwipeDensity = LocalDensity.current
-    val areaSwipeThresholdPx = with(areaSwipeDensity) { 56.dp.toPx() }
+    val gestureSensitivity = preferencesManager.gestureSensitivityPercent
+    val areaSwipeThresholdPx = with(areaSwipeDensity) {
+        com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity
+            .scaledDistance(
+                com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity.BASE_AREA_SWIPE_DP,
+                gestureSensitivity
+            ).dp.toPx()
+    }
     val areaSwipeTouchSlop = LocalViewConfiguration.current.touchSlop
     val middleZonePercent = preferencesManager.middleSwipeZoneWidthPercent
 
@@ -252,7 +261,8 @@ fun ColumnScope.FilesList(tab: FilesTab) {
                         tab.showCategories,
                         tab.categories.size,
                         tab.selectedCategory,
-                        middleZonePercent
+                        middleZonePercent,
+                        gestureSensitivity
                     ) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -418,8 +428,8 @@ fun ColumnScope.FilesList(tab: FilesTab) {
         FilesFastScrollbar(
             items = tab.contentSnapshot,
             sortMethod = tab.sortingPrefs.sortMethod,
-            listState = if (tab.viewConfig.viewType == ViewType.LIST) tab.activeColumnListState else null,
-            gridState = if (tab.viewConfig.viewType == ViewType.GRID) tab.activeListState else null,
+            listState = if (!tab.viewConfig.isGridOrGallery()) tab.activeColumnListState else null,
+            gridState = if (tab.viewConfig.isGridOrGallery()) tab.activeListState else null,
             modifier = Modifier.align(Alignment.CenterEnd)
         )
 
@@ -797,32 +807,49 @@ fun ColumnScope.FilesList(tab: FilesTab) {
                         }
                     }
 
-                    // Main Paste / Move Here FAB
-                    ExtendedFloatingActionButton(
-                        onClick = {
-                            taskManager.runTask(
-                                mostRecentCopyTask.id,
-                                CopyTaskParameters(tab.activeFolder)
-                            )
-                        },
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    // Main Paste / Move Here FAB (tap = run top queued task, long-press = run all queued copy/move tasks)
+                    val fabHaptic = LocalHapticFeedback.current
+                    val fabShape = androidx.compose.material3.FloatingActionButtonDefaults.extendedFabShape
+                    Surface(
+                        shape = fabShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        icon = {
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .height(56.dp)
+                            .clip(fabShape)
+                            .combinedClickable(
+                                onClick = {
+                                    taskManager.runTask(
+                                        mostRecentCopyTask.id,
+                                        CopyTaskParameters(tab.activeFolder)
+                                    )
+                                },
+                                onLongClick = {
+                                    fabHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    taskManager.runAllCopyTasks(CopyTaskParameters(tab.activeFolder))
+                                }
+                            )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.ContentPaste,
                                 contentDescription = null
                             )
-                        },
-                        text = {
                             Text(
                                 text = if (mostRecentCopyTask.deleteSourceFiles) {
                                     stringResource(R.string.move_here)
                                 } else {
                                     stringResource(R.string.paste_here)
-                                }
+                                },
+                                style = MaterialTheme.typography.labelLarge
                             )
                         }
-                    )
+                    }
                 }
             }
         }
@@ -1051,9 +1078,359 @@ private fun FilesListContent(
     parentFolderResolved: Boolean,
     onEmptyAreaLongPress: ((Offset) -> Unit)? = null
 ) {
-    when (tab.viewConfig.viewType) {
-        ViewType.LIST -> FilesListColumns(tab, parentFolder, parentFolderResolved, onEmptyAreaLongPress)
-        ViewType.GRID -> FilesListGrid(tab, parentFolder, parentFolderResolved, onEmptyAreaLongPress)
+    val haptic = LocalHapticFeedback.current
+    val prefs = globalClass.preferencesManager
+    val currentViewConfig = tab.viewConfig
+    val effectiveViewType = currentViewConfig.effectiveViewType()
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(tab.activeFolder.uniquePath, effectiveViewType) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    var cumulativeZoom = 1f
+                    var pinchActive = false
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val pressedCount = event.changes.count { it.pressed }
+                        if (pressedCount == 0) break
+                        if (pressedCount >= 2) {
+                            pinchActive = true
+                            val zoom = event.calculateZoom()
+                            if (zoom != 1f && zoom.isFinite()) {
+                                cumulativeZoom *= zoom
+                                event.changes.forEach { it.consume() }
+                                val cfg = tab.viewConfig
+                                val mode = cfg.effectiveViewType()
+                                if (cumulativeZoom >= 1.22f) {
+                                    // Standard Android Photos direction: spread apart -> larger items / fewer columns
+                                    cumulativeZoom = 1f
+                                    val updated = if (mode == ViewType.GRID || mode == ViewType.GALLERY) {
+                                        val nextCols = (cfg.effectiveColumnCount() - 1).coerceIn(1, 8)
+                                        cfg.withColumnCountForCurrentMode(nextCols)
+                                    } else {
+                                        val nextSize = (cfg.itemSize + 1).coerceIn(0, 4)
+                                        cfg.copy(itemSize = nextSize)
+                                    }
+                                    if (updated != cfg) {
+                                        tab.viewConfig = updated
+                                        val hasPerFolder = prefs.hasCustomViewConfigPrefsFor(tab.activeFolder)
+                                        if (hasPerFolder) {
+                                            prefs.setViewConfigPrefsFor(tab.activeFolder, updated)
+                                        } else {
+                                            prefs.itemSize = updated.itemSize
+                                            prefs.setDefaultViewConfigPrefs(updated)
+                                        }
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                } else if (cumulativeZoom <= 0.82f) {
+                                    // Pinch together -> smaller items / more columns
+                                    cumulativeZoom = 1f
+                                    val updated = if (mode == ViewType.GRID || mode == ViewType.GALLERY) {
+                                        val nextCols = (cfg.effectiveColumnCount() + 1).coerceIn(1, 8)
+                                        cfg.withColumnCountForCurrentMode(nextCols)
+                                    } else {
+                                        val nextSize = (cfg.itemSize - 1).coerceIn(0, 4)
+                                        cfg.copy(itemSize = nextSize)
+                                    }
+                                    if (updated != cfg) {
+                                        tab.viewConfig = updated
+                                        val hasPerFolder = prefs.hasCustomViewConfigPrefsFor(tab.activeFolder)
+                                        if (hasPerFolder) {
+                                            prefs.setViewConfigPrefsFor(tab.activeFolder, updated)
+                                        } else {
+                                            prefs.itemSize = updated.itemSize
+                                            prefs.setDefaultViewConfigPrefs(updated)
+                                        }
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+                            }
+                        } else if (pinchActive) {
+                            break
+                        }
+                    }
+                }
+            }
+    ) {
+        when (effectiveViewType) {
+            ViewType.LIST -> FilesListColumns(tab, parentFolder, parentFolderResolved, onEmptyAreaLongPress)
+            ViewType.GRID, ViewType.GALLERY -> FilesListGrid(tab, parentFolder, parentFolderResolved, onEmptyAreaLongPress)
+            ViewType.DETAILED -> FilesListDetailed(tab, parentFolder, parentFolderResolved, onEmptyAreaLongPress)
+        }
+    }
+}
+
+@Composable
+private fun FilesListDetailed(
+    tab: FilesTab,
+    parentFolder: ContentHolder?,
+    parentFolderResolved: Boolean,
+    onEmptyAreaLongPress: ((Offset) -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val highlightColor = colorScheme.surfaceContainerHigh
+    val selectionHighlightColor = colorScheme.primary.copy(alpha = 0.25f)
+    val snapshot = tab.contentSnapshot
+    val viewConfigs = tab.viewConfig
+    val listState = tab.activeColumnListState
+    val bottomContentPadding = if (tab.selectedFiles.isNotEmpty()) 136.dp else 80.dp
+
+    val cols = viewConfigs.effectiveColumnCount().coerceIn(1, 3)
+    val rows = remember(snapshot, cols) { snapshot.chunked(cols) }
+
+    LazyColumn(
+        state = listState,
+        contentPadding = PaddingValues(bottom = bottomContentPadding),
+        modifier = Modifier
+            .fillMaxSize()
+            .then(
+                if (onEmptyAreaLongPress != null) {
+                    Modifier.pointerInput(onEmptyAreaLongPress) {
+                        detectTapGestures(
+                            onLongPress = { offset -> onEmptyAreaLongPress(offset) }
+                        )
+                    }
+                } else Modifier
+            )
+    ) {
+        if (parentFolder != null) {
+            item(key = "parent_directory_item") {
+                ParentDirectoryItem(tab = tab, parentFolder = parentFolder)
+            }
+        }
+        itemsIndexed(
+            items = rows,
+            key = { _, rowItems -> rowItems.first().uniquePath },
+            contentType = { _, _ -> "detailed_row_$cols" }
+        ) { rowIndex, rowItems ->
+            Row(modifier = Modifier.fillMaxWidth()) {
+                rowItems.forEachIndexed { colIndex, item ->
+                    val globalIndex = rowIndex * cols + colIndex
+                    Box(modifier = Modifier.weight(1f)) {
+                        DetailedFileItem(
+                            item = item,
+                            index = globalIndex,
+                            tab = tab,
+                            selectionHighlightColor = selectionHighlightColor,
+                            context = context,
+                            viewConfigs = viewConfigs
+                        )
+                    }
+                }
+                repeat(cols - rowItems.size) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+            if (globalClass.preferencesManager.showFileListDivider) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = colorScheme.outlineVariant.copy(alpha = 0.4f)
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DetailedFileItem(
+    item: ContentHolder,
+    index: Int,
+    tab: FilesTab,
+    selectionHighlightColor: Color,
+    context: Context,
+    viewConfigs: ViewConfigs
+) {
+    val itemPath = item.uniquePath
+    val isSelected = tab.dragSelectionVersion >= 0 && tab.selectedFiles.containsKey(itemPath)
+    val isHighlighted = tab.highlightedFiles.contains(itemPath)
+    val previewSizeDp = (38 + viewConfigs.itemSize * 6).dp
+    var firstLineSnippet by remember(itemPath, item.lastModified, item.size) { mutableStateOf<String?>(null) }
+    var metaDetails by remember(itemPath, item.lastModified, item.size, globalClass.preferencesManager.showFolderContentCount) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(itemPath, item.lastModified, item.size, globalClass.preferencesManager.showFolderContentCount) {
+        if (GalleryBadgeMetadata.isTextOrCodeFile(item)) {
+            firstLineSnippet = GalleryBadgeMetadata.getTextFirstLine(item)
+        }
+        metaDetails = GalleryBadgeMetadata.getMetaBadge(item)
+    }
+
+    fun toggleSelection() {
+        if (isSelected) {
+            tab.selectedFiles.remove(itemPath)
+            tab.lastSelectedFileIndex = -1
+        } else {
+            tab.selectedFiles[itemPath] = item
+            tab.lastSelectedFileIndex = index
+        }
+        tab.dragSelectionVersion++
+        tab.selectedFilesCount = tab.selectedFiles.size
+        tab.onSelectionChange()
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                when {
+                    isSelected -> selectionHighlightColor
+                    isHighlighted -> colorScheme.primary.copy(alpha = 0.08f)
+                    else -> Color.Transparent
+                }
+            )
+            .combinedClickable(
+                onClick = {
+                    if (tab.selectedFiles.isNotEmpty()) {
+                        toggleSelection()
+                    } else if (item.isSymbolicLink && item.isSymbolicLinkBroken) {
+                        showMsg(globalClass.getString(R.string.symbolic_link_broken))
+                    } else if (item.isFile()) {
+                        tab.openFile(context, item)
+                    } else {
+                        tab.openFolder(item)
+                    }
+                },
+                onLongClick = {
+                    toggleSelection()
+                }
+            )
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(previewSizeDp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(colorScheme.surfaceContainerLow),
+            contentAlignment = Alignment.Center
+        ) {
+            FileIcon(
+                item = item,
+                size = previewSizeDp,
+                viewConfigs = viewConfigs.copy(viewType = ViewType.LIST, galleryMode = false),
+                onClick = {
+                    if (tab.selectedFiles.isNotEmpty()) {
+                        toggleSelection()
+                    } else if (item.isFile()) {
+                        tab.openFile(context, item)
+                    } else {
+                        tab.openFolder(item)
+                    }
+                },
+                isLastVisited = isHighlighted && !isSelected
+            )
+            if (isSelected) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(colorScheme.surface.copy(alpha = 0.5f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        tint = colorScheme.primary,
+                        contentDescription = null
+                    )
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (tab.isPinned(item)) {
+                    Icon(
+                        imageVector = Icons.Rounded.PushPin,
+                        contentDescription = "Pinned",
+                        tint = colorScheme.primary,
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            .size(13.dp)
+                    )
+                }
+                MiddleEllipsisText(
+                    text = item.displayName,
+                    isFolder = item.isFolder,
+                    isSelected = isSelected,
+                    fontSize = FileItemSizeMap.getFontSize(viewConfigs.itemSize).sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontStyle = FontStyle.Normal,
+                    maxLines = viewConfigs.filenameMaxLines.coerceAtLeast(2),
+                    textAlign = TextAlign.Start,
+                    color = if (isSelected || isHighlighted) colorScheme.primary else colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (!firstLineSnippet.isNullOrBlank()) {
+                Text(
+                    text = firstLineSnippet!!,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontStyle = FontStyle.Italic,
+                    color = colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val dateLabel = if (item.lastModified > 0L) {
+                    com.techflyers.compose.file.explorer.common.formatRelativeTime(
+                        timestampMs = item.lastModified,
+                        futureOrFallback = { item.lastModified.toFormattedDate() }
+                    )
+                } else ""
+                val sizeLabel = if (item.isFolder) {
+                    formatFolderItemCount(metaDetails)
+                } else {
+                    item.size.toFormattedSize()
+                }
+                Text(
+                    text = listOf(sizeLabel, dateLabel).filter { it.isNotEmpty() }.joinToString(" • "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                val rightMetaBadge = if (!item.isFolder) {
+                    metaDetails?.takeIf { it.isNotBlank() }
+                        ?: item.extension.takeIf { it.isNotEmpty() }?.uppercase()
+                } else null
+                if (rightMetaBadge != null) {
+                    Surface(
+                        color = colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = rightMetaBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                if (item.uniquePath in globalClass.preferencesManager.manuallyHiddenPaths) {
+                    Icon(
+                        imageVector = Icons.Rounded.VisibilityOff,
+                        contentDescription = "Manually hidden",
+                        tint = colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1598,11 +1975,11 @@ fun FilesListGrid(
         val effectiveGridColumns = if (adaptive.isLargeScreenLandscape) {
             adaptive.adaptiveGridColumns(
                 paneWidthDp = maxWidth,
-                baseColumns = tab.viewConfig.columnCount,
+                baseColumns = tab.viewConfig.effectiveColumnCount(),
                 itemSizeOrdinal = tab.viewConfig.itemSize
             )
         } else {
-            tab.viewConfig.columnCount
+            tab.viewConfig.effectiveColumnCount()
         }
 
     LazyVerticalGrid(
@@ -1884,12 +2261,23 @@ private fun GridFileItem(
         }
     }
 
+    val isGalleryView = viewConfigs.isGallery()
+    val effectiveCols = viewConfigs.effectiveColumnCount()
+    val topBadgeText = remember(itemPath, item.lastModified, item.size, isGalleryView, globalClass.preferencesManager.showFolderContentCount) {
+        mutableStateOf<String?>(null)
+    }
+    LaunchedEffect(itemPath, item.lastModified, item.size, isGalleryView, globalClass.preferencesManager.showFolderContentCount) {
+        if (isGalleryView) {
+            topBadgeText.value = GalleryBadgeMetadata.getMetaBadge(item)
+        }
+    }
+
     val sizeTintEnabled = globalClass.preferencesManager.sizeTintEnabled
     val tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (viewConfigs.galleryMode) Modifier.aspectRatio(1f) else Modifier)
+            .then(if (isGalleryView) Modifier.aspectRatio(1f) else Modifier)
             .then(
                 if (item.isFolder) {
                     Modifier.onGloballyPositioned { coords ->
@@ -1936,18 +2324,39 @@ private fun GridFileItem(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(if (viewConfigs.galleryMode) 1.dp else 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(if (isGalleryView) 1.dp else 6.dp),
+            horizontalAlignment = if (!isGalleryView && effectiveCols == 1) Alignment.Start else Alignment.CenterHorizontally
         ) {
-            Box(
-                modifier = if (viewConfigs.galleryMode) Modifier
+            BoxWithConstraints(
+                modifier = if (isGalleryView) Modifier
                     .fillMaxWidth()
                     .weight(1f)
                 else Modifier
             ) {
+                val showSplitGalleryBadges = isGalleryView &&
+                    GalleryBadgeMetadata.shouldShowGallerySplitBadges(maxWidth.value)
+                val topLeftBadge = topBadgeText.value?.takeIf { it.isNotBlank() }
+                    ?: if (showSplitGalleryBadges && item.isFile() && item.extension.isNotEmpty()) {
+                        item.extension.uppercase()
+                    } else null
+                val gallerySizeBadge = if (showSplitGalleryBadges && item.isFile()) {
+                    item.size.toFormattedSize()
+                } else null
+                val badgeFontSize = if (effectiveCols >= 5) 8.sp else 10.sp
+                val galleryDisplayName = if (showSplitGalleryBadges && topLeftBadge != null) {
+                    GalleryBadgeMetadata.stripExtensionForGalleryBadge(
+                        displayName = item.displayName,
+                        extension = item.extension,
+                        isFolder = item.isFolder,
+                        badgeShowsExtension = true
+                    )
+                } else {
+                    item.displayName
+                }
+
                 FileIcon(
                     item = item,
-                    size = (FileItemSizeMap.getIconSize(viewConfigs.itemSize) * 1.5).dp,
+                    size = (FileItemSizeMap.getIconSize(viewConfigs.itemSize) * if (effectiveCols == 1) 2.1 else 1.5).dp,
                     onClick = {
                         if (tab.selectedFiles.isNotEmpty()) {
                             toggleSelection()
@@ -1965,6 +2374,52 @@ private fun GridFileItem(
                     sourceInfo = sourceInfo,
                     isLastVisited = isHighlighted && !isSelected
                 )
+                if (isGalleryView && (topLeftBadge != null || gallerySizeBadge != null)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (topLeftBadge != null) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.62f),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.weight(1f, fill = false)
+                            ) {
+                                Text(
+                                    text = topLeftBadge,
+                                    color = Color.White,
+                                    fontSize = badgeFontSize,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                )
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.width(0.dp))
+                        }
+                        if (gallerySizeBadge != null) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.62f),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = gallerySizeBadge,
+                                    color = Color.White,
+                                    fontSize = badgeFontSize,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
                 if (isSelected) {
                     Box(
                         modifier = Modifier
@@ -1979,7 +2434,7 @@ private fun GridFileItem(
                         )
                     }
                 }
-                if (viewConfigs.galleryMode && (item.isFolder || (item.isFile() && ((!videoFileType.contains(
+                if (isGalleryView && (item.isFolder || (item.isFile() && ((!videoFileType.contains(
                         item.extension
                     ) && !imageFileType.contains(item.extension)) || !viewConfigs.hideMediaNames)))
                 ) {
@@ -2006,8 +2461,8 @@ private fun GridFileItem(
                         }
                         val fontSize = FileItemSizeMap.getFontSize(viewConfigs.itemSize) * 0.8
                         MiddleEllipsisText(
-                            text = item.displayName,
-                            isFolder = item.isFolder,
+                            text = galleryDisplayName,
+                            isFolder = item.isFolder || (showSplitGalleryBadges && topLeftBadge != null),
                             isSelected = isSelected,
                             fontSize = fontSize.sp,
                             fontWeight = if (isHighlighted && !isSelected) FontWeight.SemiBold else FontWeight.Normal,
@@ -2025,12 +2480,12 @@ private fun GridFileItem(
                     }
                 }
             }
-            if (!viewConfigs.galleryMode) {
+            if (!isGalleryView) {
                 Space(size = 4.dp)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
+                    horizontalArrangement = if (effectiveCols == 1) Arrangement.Start else Arrangement.Center
                 ) {
                     if (tab.isPinned(item)) {
                         Icon(
@@ -2046,11 +2501,11 @@ private fun GridFileItem(
                         text = item.displayName,
                         isFolder = item.isFolder,
                         isSelected = isSelected,
-                        fontSize = (FileItemSizeMap.getFontSize(viewConfigs.itemSize) - 3).sp,
+                        fontSize = (FileItemSizeMap.getFontSize(viewConfigs.itemSize) - if (effectiveCols >= 5) 4 else 2).sp,
                         fontWeight = if (isHighlighted && !isSelected) FontWeight.SemiBold else null,
                         fontStyle = FontStyle.Normal,
                         maxLines = viewConfigs.filenameMaxLines,
-                        textAlign = TextAlign.Center,
+                        textAlign = if (effectiveCols == 1) TextAlign.Start else TextAlign.Center,
                         color = if (isSelected || isHighlighted) {
                             colorScheme.primary
                         } else {
@@ -2078,7 +2533,8 @@ private fun FileIcon(
     sourceInfo: SourceFolderInfo? = null,
     isLastVisited: Boolean = false
 ) {
-    val sizeModifier = if (viewConfigs.viewType == ViewType.GRID && viewConfigs.galleryMode) {
+    val isGalleryIcon = viewConfigs.isGallery()
+    val sizeModifier = if (isGalleryIcon) {
         Modifier.fillMaxSize()
     } else {
         Modifier.size(size)
@@ -2099,11 +2555,11 @@ private fun FileIcon(
             }
 
             if (useCoil) {
-                val isGallery = viewConfigs.viewType == ViewType.GRID && viewConfigs.galleryMode
-                val thumbPx = if (isGallery) {
-                    512
+                val cap = globalClass.preferencesManager.thumbnailDecodePxCap.coerceIn(128, 1024)
+                val thumbPx = if (isGalleryIcon) {
+                    cap
                 } else {
-                    with(LocalDensity.current) { size.toPx().roundToInt() }.coerceIn(128, 512)
+                    with(LocalDensity.current) { size.toPx().roundToInt() }.coerceIn(128, cap)
                 }
                 AsyncImage(
                     modifier = sizeModifier,
@@ -2118,7 +2574,7 @@ private fun FileIcon(
             }
 
             if (sourceInfo != null) {
-                val isGallery = viewConfigs.viewType == ViewType.GRID && viewConfigs.galleryMode
+                val isGallery = isGalleryIcon
                 val badgeSize = if (isGallery) 22.dp else (size.value * 0.42f).coerceIn(14f, 22f).dp
                 val badgeIconSize = if (isGallery) 15.dp else (badgeSize.value * 0.72f).dp
                 SourceFolderBadge(
@@ -2132,7 +2588,7 @@ private fun FileIcon(
             }
 
             if (item.isSymbolicLink) {
-                val isGallery = viewConfigs.viewType == ViewType.GRID && viewConfigs.galleryMode
+                val isGallery = isGalleryIcon
                 val badgeSize = if (isGallery) 22.dp else (size.value * 0.42f).coerceIn(14f, 22f).dp
                 val badgeIconSize = if (isGallery) 15.dp else (badgeSize.value * 0.72f).dp
                 SymbolicLinkBadge(
@@ -2171,7 +2627,7 @@ private fun FileIcon(
                     modifier = Modifier
                         .size(14.dp)
                         .align(if (sourceInfo != null) Alignment.TopEnd else Alignment.BottomEnd)
-                        .alpha(if (item.isHidden()) 0.4f else 1f),
+                        .alpha(if (item.isHidden() || item.uniquePath in globalClass.preferencesManager.manuallyHiddenPaths) 0.4f else 1f),
                     imageVector = Icons.Rounded.Lock,
                     tint = MaterialTheme.colorScheme.primary,
                     contentDescription = null
@@ -2179,6 +2635,12 @@ private fun FileIcon(
             }
         }
     }
+}
+
+internal fun formatFolderItemCount(countText: String?): String = when {
+    countText.isNullOrBlank() -> "Folder"
+    countText.trim() == "1" -> "1 item"
+    else -> "${countText.trim()} items"
 }
 
 @Composable
@@ -2190,26 +2652,29 @@ private fun FileDetails(
     sourceInfo: SourceFolderInfo? = null,
     scannedFolderSize: Long? = null
 ) {
-    val detailsKey = "${item.uniquePath}_${item.lastModified}_${item.size}"
-    val initialDetails = remember(detailsKey) {
-        if (item is LocalFileHolder && item.details.isNotEmpty()) {
-            item.details
-        } else if (item is LocalFileHolder) {
+    val prefs = globalClass.preferencesManager
+    val detailsKey = "${item.uniquePath}_${item.lastModified}_${item.size}_${prefs.useDecimalFileSizes}_${prefs.hideFileExtensions}_${prefs.dateTimeFormat}_${prefs.use12HourFormat}_${prefs.deepEmptyFolderCheck}_${prefs.showVideoDuration}"
+    val cachedDetails: String? = remember(detailsKey) {
+        if (item is LocalFileHolder) {
             LocalFileHolder.getCachedDetails(item.file, item.lastModified, item.size)
-                ?: if (item.isFile()) {
-                    "${item.size.toFormattedSize()}\t${item.lastModified.toFormattedDate()}"
-                } else {
-                    "\t${item.lastModified.toFormattedDate()}"
-                }
         } else {
-            emptyString
+            null
         }
+    }
+    val initialDetails = cachedDetails ?: if (item is LocalFileHolder) {
+        if (item.isFile()) {
+            "${item.size.toFormattedSize()}\t${item.lastModified.toFormattedDate()}"
+        } else {
+            "\t${item.lastModified.toFormattedDate()}"
+        }
+    } else {
+        emptyString
     }
 
     var details by remember(detailsKey) { mutableStateOf(initialDetails) }
 
     LaunchedEffect(detailsKey) {
-        if (details.isEmpty() || (item.isFolder && details.startsWith("\t"))) {
+        if (cachedDetails == null) {
             val det = withContext(IO) {
                 item.getDetails()
             }
@@ -2428,21 +2893,20 @@ private fun FileDetailsCompact(
     isHighlighted: Boolean
 ) {
     Isolate {
-        val detailsKey = "${item.uniquePath}_${item.lastModified}_${item.size}"
-        val initialDetails = remember(detailsKey) {
-            if (item is LocalFileHolder && item.details.isNotEmpty()) {
-                item.details
-            } else if (item is LocalFileHolder) {
-                LocalFileHolder.getCachedDetails(item.file, item.lastModified, item.size).orEmpty()
+        val prefs = globalClass.preferencesManager
+        val detailsKey = "${item.uniquePath}_${item.lastModified}_${item.size}_${prefs.useDecimalFileSizes}_${prefs.hideFileExtensions}_${prefs.dateTimeFormat}_${prefs.use12HourFormat}_${prefs.deepEmptyFolderCheck}_${prefs.showVideoDuration}"
+        val cachedDetails: String? = remember(detailsKey) {
+            if (item is LocalFileHolder) {
+                LocalFileHolder.getCachedDetails(item.file, item.lastModified, item.size)
             } else {
-                emptyString
+                null
             }
         }
 
-        var details by remember(detailsKey) { mutableStateOf(initialDetails) }
+        var details by remember(detailsKey) { mutableStateOf(cachedDetails.orEmpty()) }
 
         LaunchedEffect(detailsKey) {
-            if (details.isEmpty()) {
+            if (cachedDetails == null) {
                 val det = withContext(IO) {
                     item.getDetails()
                 }
@@ -2450,7 +2914,8 @@ private fun FileDetailsCompact(
             }
         }
 
-        val displayDetails = details.ifEmpty { if (item.isFile()) item.size.toFormattedSize() else " " }
+        val leftDetails = details.substringBefore("\t").trim()
+        val displayDetails = leftDetails.ifEmpty { if (item.isFile()) item.size.toFormattedSize() else " " }
         FileDetailsText(
             modifier = Modifier
                 .heightIn(min = 14.dp)

@@ -5,8 +5,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
@@ -27,9 +30,12 @@ import androidx.compose.material.icons.rounded.SubdirectoryArrowLeft
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.VerticalAlignBottom
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -56,6 +62,65 @@ fun FileListContainer() {
 
     var showEndCharsDialog by remember { mutableStateOf(false) }
     var showFilterCustomizeDialog by remember { mutableStateOf(false) }
+    var showManuallyHiddenDialog by remember { mutableStateOf(false) }
+
+    if (showManuallyHiddenDialog) {
+        val hiddenList = prefs.manuallyHiddenPaths.toList().sorted()
+        AlertDialog(
+            onDismissRequest = { showManuallyHiddenDialog = false },
+            title = { Text("Manually Hidden Items") },
+            text = {
+                if (hiddenList.isEmpty()) {
+                    Text(
+                        text = "No files or folders have been manually hidden.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                        items(hiddenList, key = { it }) { path ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = path,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = {
+                                        prefs.manuallyHiddenPaths = prefs.manuallyHiddenPaths - path
+                                        globalClass.mainActivityManager.refreshAllTabs()
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Visibility,
+                                        contentDescription = "Unhide"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (hiddenList.isNotEmpty()) {
+                    TextButton(
+                        onClick = {
+                            prefs.manuallyHiddenPaths = emptySet()
+                            globalClass.mainActivityManager.refreshAllTabs()
+                            showManuallyHiddenDialog = false
+                        }
+                    ) { Text("Unhide All") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showManuallyHiddenDialog = false }) { Text("Close") }
+            }
+        )
+    }
 
     if (showFilterCustomizeDialog) {
         FilterCustomizationDialog(
@@ -129,6 +194,7 @@ fun FileListContainer() {
     }
 
     Container(
+        sectionId = "file_list",
         title = stringResource(R.string.file_list),
         icon = Icons.AutoMirrored.Rounded.FormatListBulleted
     ) {
@@ -250,6 +316,19 @@ fun FileListContainer() {
             icon = Icons.Rounded.TextFields,
             switchState = prefs.hideFileExtensions,
             onSwitchChange = { prefs.hideFileExtensions = it }
+        )
+
+        PreferenceDivider()
+
+        PreferenceItem(
+            label = "Use decimal file sizes (KB/MB/GB)",
+            supportingText = "Show file sizes using base-1000 (KB, MB, GB) instead of base-1024 (KiB, MiB, GiB)",
+            icon = Icons.Rounded.FormatSize,
+            switchState = prefs.useDecimalFileSizes,
+            onSwitchChange = {
+                prefs.useDecimalFileSizes = it
+                globalClass.mainActivityManager.refreshAllTabs()
+            }
         )
 
         PreferenceDivider()
@@ -383,6 +462,16 @@ fun FileListContainer() {
             icon = Icons.Rounded.SwapVert,
             switchState = prefs.disableAutoScrollOnBottomSelection,
             onSwitchChange = { prefs.disableAutoScrollOnBottomSelection = it }
+        )
+
+        PreferenceDivider()
+
+        val hiddenCount = prefs.manuallyHiddenPaths.size
+        PreferenceItem(
+            label = "Manually hidden items",
+            supportingText = if (hiddenCount == 0) "No items manually hidden" else "$hiddenCount item(s) hidden • Tap to manage or unhide",
+            icon = Icons.Rounded.VisibilityOff,
+            onClick = { showManuallyHiddenDialog = true }
         )
     }
 }

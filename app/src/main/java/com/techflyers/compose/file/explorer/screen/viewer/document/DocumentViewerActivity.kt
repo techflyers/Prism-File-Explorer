@@ -123,6 +123,7 @@ class DocumentViewerActivity : ViewerActivity() {
                                     documentUri = state.activePdfUri!!,
                                     fileName = state.fileName,
                                     isOfficeConverted = state.isOfficeDocument,
+                                    renderedByLibreOffice = state.renderedByLibreOffice,
                                     originalSourceUri = state.originalUri,
                                     onBackPress = { finish() }
                                 )

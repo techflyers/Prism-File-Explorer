@@ -18,6 +18,28 @@ class AudioPlayerActivity : ViewerActivity() {
         uri: Uri,
         uid: String
     ): ViewerInstance {
+        val mediaQueueSession = com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager.getSession(
+            intent.getStringExtra(com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager.EXTRA_MEDIA_QUEUE_ID)
+        )
+        if (mediaQueueSession != null && mediaQueueSession.entries.isNotEmpty()) {
+            val audioEntries = mediaQueueSession.entries.filter {
+                it.kind == com.techflyers.compose.file.explorer.screen.viewer.media.MediaKind.AUDIO
+            }
+            val currentIdx = intent.getIntExtra(
+                com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager.EXTRA_MEDIA_QUEUE_INDEX,
+                0
+            ).coerceIn(0, mediaQueueSession.entries.lastIndex)
+            val currentEntry = mediaQueueSession.entries[currentIdx]
+            val playlist = if (audioEntries.isNotEmpty()) audioEntries.map { it.uri } else listOf(currentEntry.uri)
+            return AudioPlayerInstance(
+                uri = currentEntry.uri,
+                id = uid,
+                playlist = playlist,
+                isFromMediaQueue = true,
+                mediaQueueSize = mediaQueueSession.entries.size
+            )
+        }
+
         val archiveSession = ArchiveMediaQueueManager.getOrCreateSession(intent)
         if (archiveSession != null && archiveSession.items.isNotEmpty()) {
             val playlist = archiveSession.items.map { Uri.fromFile(File(it.destinationPath)) }
@@ -40,12 +62,32 @@ class AudioPlayerActivity : ViewerActivity() {
     }
 
     override fun onReady(instance: ViewerInstance) {
+        val exitOrReturnToQueue: () -> Unit = {
+            val mq = com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager.getSession(
+                intent.getStringExtra(com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager.EXTRA_MEDIA_QUEUE_ID)
+            )
+            val fallbackIdx = intent.getIntExtra(
+                com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager.EXTRA_MEDIA_QUEUE_INDEX,
+                0
+            )
+            val activeIdx = mq?.lastActiveIndex?.takeIf { it >= 0 } ?: fallbackIdx
+            if (!com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager.returnToQueueIfNeeded(this, activeIdx)) {
+                finish()
+            }
+        }
+
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                exitOrReturnToQueue()
+            }
+        })
+
         setContent {
             FileExplorerTheme {
                 com.techflyers.compose.file.explorer.common.ui.ProvideAdaptiveLayout {
                     MusicPlayerScreen(
                         audioPlayerInstance = instance as AudioPlayerInstance,
-                        onClosed = { onBackPressedDispatcher.onBackPressed() },
+                        onClosed = exitOrReturnToQueue,
                         onDelete = { uri ->
                             val path = resolveFilePath(this, uri, intent.getStringExtra("extra_file_path"))
                             val deleted = if (path != null) {
