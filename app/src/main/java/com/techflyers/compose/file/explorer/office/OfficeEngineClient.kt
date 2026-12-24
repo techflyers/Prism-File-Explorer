@@ -74,7 +74,12 @@ object OfficeEngineClient {
                     }
                 }
             } ?: return Result(null, "Cannot open file")
-            digest.update("$ext|$format|${OfficeEngineStore.installedVersion(app)}|fonts2".toByteArray())
+            val engineVersion = if (hasPlugin) {
+                OfficePluginClient.installedCacheVersion(app)
+            } else {
+                OfficeEngineStore.installedVersion(app)
+            }
+            digest.update("$ext|$format|$engineVersion|fonts2".toByteArray())
             val key = digest.digest().joinToString("") { "%02x".format(it) }.take(40)
             val cached = File(cacheDir, "$key.$format")
             if (password == null && cached.isFile && cached.length() > 0) {

@@ -39,12 +39,14 @@ object UniversalDocumentConverter {
         return getFileName(context, uri).endsWith(".pdf", ignoreCase = true)
     }
 
-    fun convertToPdf(context: Context, sourceUri: Uri): Uri {
+    fun convertToPdf(context: Context, sourceUri: Uri, tryLibreOffice: Boolean = true): Uri {
         val mimeType = context.contentResolver.getType(sourceUri) ?: ""
         val name = getFileName(context, sourceUri).lowercase()
         // Optional Office engine (powered by LibreOffice): used first when installed and enabled.
         // Any failure returns null and the built-in renderers below take over, unchanged.
-        com.techflyers.compose.file.explorer.office.OfficeEngine.tryConvert(context, sourceUri, name)?.let { return Uri.fromFile(it) }
+        if (tryLibreOffice) {
+            com.techflyers.compose.file.explorer.office.OfficeEngine.tryConvert(context, sourceUri, name)?.let { return Uri.fromFile(it) }
+        }
         return when {
             mimeType.startsWith("image/") || name.endsWithAny(".png", ".jpg", ".jpeg", ".webp", ".bmp", ".heic", ".heif", ".avif", ".jxl") ->
                 convertImageToPdf(context, sourceUri)

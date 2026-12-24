@@ -153,7 +153,7 @@ jobs:
             app/build/outputs/apk/fdroid/preRelease/app-fdroid-*-preRelease.apk \
             plugins/latex/build/outputs/apk/github/release/latex-github-release.apk \
             plugins/magick/build/outputs/apk/github/release/magick-github-release.apk \
-            plugins/office/build/outputs/apk/github/release/office-github-release.apk
+            plugins/office/build/outputs/apk/github/release/office-github-*-release.apk
           ALLOW_CPPSHARED=1 ALLOW_LIBVLC=1 scripts/verify-elf-hygiene.sh \
             plugins/vlc/build/outputs/apk/github/release/vlc-github-release.apk
 

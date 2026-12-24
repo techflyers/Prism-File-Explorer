@@ -8,8 +8,8 @@
 #     + LaTeX + VLC land, targeting `arm64-v8a`-only (`LibreOfficeAndroidAarch64`) with
 #     `timeout: 14400` and pre-staged external tarballs (do NOT bundle 3 ABIs in one
 #     F-Droid LibreOffice build; `armeabi-v7a` and `x86_64` are intentionally deferred).
-#   - Requires adding `fdroid/srclibs/libreoffice.yml` (repo: https://github.com/LibreOffice/core.git)
-#     to `fdroiddata/srclibs/` (or reusing upstream's LibreOffice build tooling).
+#   - `fdroid/srclibs/libreoffice.yml` is defined locally in this repo; copy it to
+#     `fdroiddata/srclibs/` (or reuse upstream's LibreOffice build tooling) for MR #3.
 
 Categories:
   - Office
@@ -47,7 +47,7 @@ Builds:
     ndk: 28.2.13676358
     timeout: 14400
     srclibs:
-      # LibreOffice core 26.8.4.1 (MPL-2.0)
+      # Defined in fdroid/srclibs/libreoffice.yml (LibreOffice core 26.8.4.1, MPL-2.0)
       - libreoffice@5c56e20be6e87f32decd2f2b2a1193561a2fb49b
     rm:
       # Unrelated host AAR in monorepo; remove so fdroid scanner passes on plugin builds too.

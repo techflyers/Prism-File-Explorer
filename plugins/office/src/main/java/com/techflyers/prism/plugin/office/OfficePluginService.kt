@@ -30,7 +30,6 @@ import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -116,9 +115,21 @@ class OfficePluginService : Service() {
     }
 
     private fun scheduleIdleKillIfIdle() {
-        if (activeCalls.get() == 0) {
-            mainHandler.removeCallbacks(idleKill)
-            mainHandler.postDelayed(idleKill, IDLE_KILL_MS)
+        synchronized(idleLock) {
+            if (activeCalls == 0 && !shuttingDown) {
+                mainHandler.removeCallbacks(idleKill)
+                mainHandler.postDelayed(idleKill, IDLE_KILL_MS)
+            }
+        }
+    }
+
+    private fun onCallFinished() {
+        synchronized(idleLock) {
+            activeCalls = (activeCalls - 1).coerceAtLeast(0)
+            if (activeCalls == 0 && !shuttingDown) {
+                mainHandler.removeCallbacks(idleKill)
+                mainHandler.postDelayed(idleKill, IDLE_KILL_MS)
+            }
         }
     }
 
@@ -172,12 +183,28 @@ class OfficePluginService : Service() {
             }
 
             val ext = PluginServiceKeys.sanitizeExtension(fileExt).ifEmpty { "docx" }
-            val outFormat = format?.lowercase()?.takeIf { it in PluginServiceKeys.ALLOWED_OFFICE_FORMATS } ?: "pdf"
+            val normalizedFormat = format?.trim()?.lowercase()
+            val outFormat = when {
+                normalizedFormat.isNullOrEmpty() -> "pdf"
+                normalizedFormat in PluginServiceKeys.ALLOWED_OFFICE_FORMATS -> normalizedFormat
+                else -> {
+                    closeQuietly(input)
+                    closeQuietly(output)
+                    return failBundle("Unsupported export format: $format")
+                }
+            }
             val resultRef = AtomicReference<Bundle?>()
             val latch = CountDownLatch(1)
 
-            mainHandler.removeCallbacks(idleKill)
-            activeCalls.incrementAndGet()
+            synchronized(idleLock) {
+                if (shuttingDown) {
+                    closeQuietly(input)
+                    closeQuietly(output)
+                    return failBundle("Office plugin process is shutting down")
+                }
+                mainHandler.removeCallbacks(idleKill)
+                activeCalls++
+            }
 
             val posted = workerHandler.post {
                 val workDir = File(cacheDir, "office_work_${System.nanoTime()}").apply { mkdirs() }
@@ -206,9 +233,7 @@ class OfficePluginService : Service() {
                     outFile.delete()
                     inFile.delete()
                     workDir.deleteRecursively()
-                    if (activeCalls.decrementAndGet() == 0) {
-                        scheduleIdleKillIfIdle()
-                    }
+                    onCallFinished()
                 }
                 resultRef.set(result)
                 latch.countDown()
@@ -217,14 +242,19 @@ class OfficePluginService : Service() {
             if (!posted) {
                 closeQuietly(input)
                 closeQuietly(output)
-                if (activeCalls.decrementAndGet() == 0) {
-                    scheduleIdleKillIfIdle()
-                }
+                onCallFinished()
                 return failBundle("Office plugin worker thread is shutting down")
             }
 
             return try {
                 if (!latch.await(CONVERSION_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                    // Cross-UID killProcess() from host fails with EPERM; self-terminate after
+                    // flushing the Binder reply so lokLock does not stay permanently wedged.
+                    synchronized(idleLock) {
+                        shuttingDown = true
+                        mainHandler.removeCallbacks(idleKill)
+                        mainHandler.postDelayed(forceKill, TIMEOUT_KILL_GRACE_MS)
+                    }
                     failBundle("LibreOffice conversion timed out")
                 } else {
                     resultRef.get() ?: failBundle("Office plugin produced no result")
@@ -251,6 +281,7 @@ class OfficePluginService : Service() {
     companion object {
         private const val IDLE_KILL_MS = 60_000L
         private const val CONVERSION_TIMEOUT_MS = 120_000L
+        private const val TIMEOUT_KILL_GRACE_MS = 200L
         private const val FUNDAMENTAL_RC_ASSET = "program/fundamentalrc"
         private const val VERSION_RC_ASSET = "program/versionrc"
         private const val UNPACK_ROOT_ASSET = "unpack"
@@ -265,9 +296,22 @@ class OfficePluginService : Service() {
         )
 
         private val mainHandler = Handler(Looper.getMainLooper())
-        private val activeCalls = AtomicInteger(0)
+        private val idleLock = Any()
+        private var activeCalls = 0
+        private var shuttingDown = false
+        private val forceKill = Runnable {
+            Process.killProcess(Process.myPid())
+        }
         private val idleKill = Runnable {
-            if (activeCalls.get() == 0) {
+            val shouldKill = synchronized(idleLock) {
+                if (activeCalls == 0) {
+                    shuttingDown = true
+                    true
+                } else {
+                    false
+                }
+            }
+            if (shouldKill) {
                 Process.killProcess(Process.myPid())
             }
         }
@@ -276,6 +320,9 @@ class OfficePluginService : Service() {
 
         @Volatile
         private var nativeLoaded = false
+
+        @Volatile
+        private var nativeInitialized = false
 
         @Volatile
         private var officeInstance: Office? = null
@@ -292,11 +339,19 @@ class OfficePluginService : Service() {
             val outUrl = Uri.fromFile(outFile).toString()
 
             var requestedPassword = false
+            var passwordAttempted = false
             office.setOptionalFeatures(Office.FEATURE_DOCUMENT_PASSWORD)
-            office.callback = { type, _ ->
+            office.callback = { type, payload ->
                 if (type == Office.LOK_CALLBACK_DOCUMENT_PASSWORD) {
                     requestedPassword = true
-                    office.setDocumentPassword(inUrl, password)
+                    val url = payload?.takeIf { it.isNotBlank() } ?: inUrl
+                    val reply = if (!passwordAttempted && !password.isNullOrEmpty()) {
+                        passwordAttempted = true
+                        password
+                    } else {
+                        null
+                    }
+                    office.setDocumentPassword(url, reply)
                 }
             }
             val doc = try {
@@ -373,15 +428,18 @@ class OfficePluginService : Service() {
                 LibreOfficeKit.putenv("$k=$v")
             }
 
-            LibreOfficeKit.redirectStdio(true)
-            val ok = LibreOfficeKit.initializeNative(
-                dataDir.absolutePath,
-                tmpDir.absolutePath,
-                app.packageResourcePath,
-                app.assets
-            )
-            if (!ok) {
-                throw ConversionException("LibreOfficeKit failed to initialize")
+            if (!nativeInitialized) {
+                LibreOfficeKit.redirectStdio(true)
+                val ok = LibreOfficeKit.initializeNative(
+                    dataDir.absolutePath,
+                    tmpDir.absolutePath,
+                    app.packageResourcePath,
+                    app.assets
+                )
+                if (!ok) {
+                    throw ConversionException("LibreOfficeKit failed to initialize")
+                }
+                nativeInitialized = true
             }
             val handle = LibreOfficeKit.getLibreOfficeKitHandle()
                 ?: throw ConversionException("LibreOfficeKit returned a null handle")

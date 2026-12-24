@@ -641,10 +641,16 @@ EOF
     (
       cd "$instdir/share/config"
       find . -type f \( \
-        -name 'images_*.zip' \
+        -name 'images_colibre.zip' \
         -o -path '*/simpress/*.xml' \
+        -o -path './soffice.cfg/sfx/ui/*.ui' \
+        -o -path './soffice.cfg/svt/ui/*.ui' \
+        -o -path './soffice.cfg/modules/scalc/ui/*.ui' \
+        -o -path './soffice.cfg/modules/swriter/ui/*.ui' \
+        -o -path './soffice.cfg/modules/simpress/ui/*.ui' \
         -o -name 'annotation.ui' \
         -o -name 'hfmenubutton.ui' \
+        -o -name 'infobar.ui' \
         -o -name 'inforeadonlydialog.ui' \
         -o -name 'inputbar.ui' \
         -o -name 'pbmenubutton.ui' \
@@ -671,7 +677,10 @@ EOF
     "$assets/unpack/program/sofficerc" \
     "$assets/unpack/program/udkapi.rdb" \
     "$assets/unpack/program/offapi.rdb" \
-    "$assets/share/registry/main.xcd"; do
+    "$assets/share/registry/main.xcd" \
+    "$assets/share/config/soffice.cfg/sfx/ui/infobar.ui" \
+    "$assets/share/config/soffice.cfg/modules/scalc/ui/posbox.ui" \
+    "$assets/share/config/soffice.cfg/modules/scalc/ui/inputbar.ui"; do
     if [ ! -s "$req" ]; then
       echo "ERROR: required Android runtime asset missing or empty: $req" >&2
       exit 1

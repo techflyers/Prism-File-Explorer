@@ -92,13 +92,40 @@ object OfficeEngine {
         com.techflyers.compose.file.explorer.plugin.OfficePluginClient.isTrustedPluginAvailable(context) ||
             OfficeEngineStore.isInstalled(context)
 
+    sealed class ConversionOutcome {
+        data object Unavailable : ConversionOutcome()
+        data class Success(val file: File) : ConversionOutcome()
+        data class PasswordRequired(val error: String?) : ConversionOutcome()
+        data class Failed(val error: String) : ConversionOutcome()
+    }
+
+    internal fun classifyConversionResult(result: OfficeEngineClient.Result?): ConversionOutcome = when {
+        result == null -> ConversionOutcome.Unavailable
+        result.pdf != null -> ConversionOutcome.Success(result.pdf)
+        result.needsPassword -> ConversionOutcome.PasswordRequired(result.error)
+        !result.error.isNullOrBlank() -> ConversionOutcome.Failed(result.error)
+        else -> ConversionOutcome.Unavailable
+    }
+
+    /**
+     * Converts through LibreOffice when installed and enabled, preserving password/error details.
+     * Returns null when the file is not an Office document or LibreOffice is inactive.
+     */
+    fun tryConvertResult(
+        context: Context,
+        source: Uri,
+        fileName: String,
+        password: String? = null
+    ): OfficeEngineClient.Result? {
+        if (!isOfficeFile(fileName) || !isActive(context)) return null
+        return OfficeEngineClient.convertBlocking(context, source, fileName, password = password)
+    }
+
     /**
      * Converts through LibreOffice when installed and enabled; returns null if absent, disabled or failed.
      */
-    fun tryConvert(context: Context, source: Uri, fileName: String): File? {
-        if (!isOfficeFile(fileName) || !isActive(context)) return null
-        return OfficeEngineClient.convertBlocking(context, source, fileName).pdf
-    }
+    fun tryConvert(context: Context, source: Uri, fileName: String): File? =
+        tryConvertResult(context, source, fileName)?.pdf
 
     /** Converts an old .xls to .xlsx through LibreOffice so the spreadsheet viewer can open it; null if unavailable. */
     fun tryConvertToXlsx(context: Context, source: Uri, fileName: String): File? {
@@ -107,7 +134,7 @@ object OfficeEngine {
     }
 
     fun shouldOfferHint(context: Context, fileName: String): Boolean =
-        isOfficeFile(fileName) && isSupported() && !OfficeEngineStore.isInstalled(context) &&
+        isOfficeFile(fileName) && isSupported() && !isInstalled(context) &&
             getEngineMode(context) != OfficeEngineMode.BUILTIN &&
             !prefs(context).getBoolean(KEY_HINT_DISMISSED, false)
 

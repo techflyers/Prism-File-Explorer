@@ -48,6 +48,17 @@ object OfficePluginClient {
     fun isTrustedPluginAvailable(context: Context): Boolean =
         HostPluginRegistry.inspect(context, PrismPlugin.OFFICE) is HostPluginRegistry.PluginInstallState.InstalledTrusted
 
+    fun installedCacheVersion(context: Context): String? {
+        val state = HostPluginRegistry.inspect(context, PrismPlugin.OFFICE)
+            as? HostPluginRegistry.PluginInstallState.InstalledTrusted ?: return null
+        val versionCode = runCatching {
+            androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(
+                context.applicationContext.packageManager.getPackageInfo(state.packageName, 0)
+            )
+        }.getOrDefault(-1L)
+        return "plugin:${state.packageName}:$versionCode:${state.versionName}"
+    }
+
     fun convertBlocking(
         context: Context,
         inputFile: File,

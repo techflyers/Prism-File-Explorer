@@ -39,6 +39,11 @@ overall_fail=0
 
 for artifact in "$@"; do
   echo "=== Checking: $artifact ==="
+  if [ ! -f "$artifact" ]; then
+    echo "  [FAIL MISSING] Artifact not found: $artifact" >&2
+    overall_fail=1
+    continue
+  fi
   extract_dir="$TMP_DIR/$(basename "$artifact").d"
   mkdir -p "$extract_dir"
   unzip -q -o "$artifact" 'lib/*.so' 'base/lib/*.so' -d "$extract_dir" 2>/dev/null || true

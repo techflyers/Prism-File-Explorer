@@ -7,7 +7,7 @@ This directory holds staged `fdroiddata`-format metadata recipes and the complia
 
 ## Strict Submission Order
 
-All custom `srclibs:` referenced below have matching definitions under [`srclibs/`](srclibs/) (`mupdf-android-fitz.yml`, `filament.yml`, `tectonic.yml`, `vlc-android.yml`) — copy them into `fdroiddata/srclibs/` when opening the MR.
+All custom `srclibs:` referenced below have matching definitions under [`srclibs/`](srclibs/) (`mupdf-android-fitz.yml`, `filament.yml`, `tectonic.yml`, `vlc-android.yml`, plus `libreoffice.yml` for the MR #3 office draft) — copy them into `fdroiddata/srclibs/` when opening the MR.
 
 1. **Host app** — [`metadata/com.techflyers.compose.file.explorer.fdroid.yml`](metadata/com.techflyers.compose.file.explorer.fdroid.yml)
    - Rebuilds `app/libs/mupdf-fitz-slim.aar` from `ArtifexSoftware/mupdf-android-fitz@1.28.5` (`2f0328165b08fd9c91720d95702cbef3a3d35706`) via `scripts/build-mupdf-slim.sh` after deleting the checked-in AAR in `rm:`.

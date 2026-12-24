@@ -83,7 +83,7 @@ concurrency:
 
 env:
   APP_NAME: Prism-File-Explorer
-  BUILD_TOOLS: "36.0.0"
+  BUILD_TOOLS: "37.0.0"
 
 jobs:
   # --------------------------------------------------------------------------
@@ -180,8 +180,8 @@ jobs:
         uses: android-actions/setup-android@v4
         with:
           packages: >-
-            platforms;android-36
-            build-tools;36.0.0
+            platforms;android-37.1
+            build-tools;37.0.0
             ndk;28.2.13676358
 
       - name: Grant execute permission for Gradle wrapper
@@ -338,7 +338,7 @@ jobs:
               exit 1
             fi
             local cert
-            cert="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$certs" | head -n1)"
+            cert="$(sed -n 's/^.*certificate SHA-256 digest: //p' <<<"$certs" | head -n1)"
             if [ -z "$cert" ]; then
               echo "::error::Could not read signing certificate of $apk"
               exit 1
