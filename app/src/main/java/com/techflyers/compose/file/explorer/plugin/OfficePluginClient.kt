@@ -81,12 +81,22 @@ object OfficePluginClient {
             val res = client.callGuarded(appCtx, fp, timeoutMs = timeoutMs) { ready ->
                 val svc = IOfficeService.Stub.asInterface(ready.binder)
                     ?: throw IllegalStateException("Null IOfficeService binder")
-                if (!svc.isNativeEngineReady) return@callGuarded null
+                if (!svc.isNativeEngineReady) {
+                    return@callGuarded android.os.Bundle().apply {
+                        putBoolean(PluginServiceKeys.KEY_OK, false)
+                        putBoolean(PluginServiceKeys.KEY_BINARY_MISSING, true)
+                        putString(
+                            PluginServiceKeys.KEY_ERROR,
+                            "LibreOffice native runtime or assets are not bundled in this plugin build."
+                        )
+                    }
+                }
                 svc.convert(inPfd, fileExt, format, password, outPfd)
             }
             val bundle = res.getOrElse { t ->
                 outputFile.delete()
-                return ConvertOutcome(success = false, error = t.message ?: "Office plugin error")
+                val detail = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                return ConvertOutcome(success = false, error = "Office plugin error: $detail")
             } ?: return null
 
             val ok = bundle.getBoolean(PluginServiceKeys.KEY_OK, false)

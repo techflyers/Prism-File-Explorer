@@ -74,11 +74,10 @@ object OfficeEngineClient {
                     }
                 }
             } ?: return Result(null, "Cannot open file")
-            val engineVersion = if (hasPlugin) {
-                OfficePluginClient.installedCacheVersion(app)
-            } else {
-                OfficeEngineStore.installedVersion(app)
-            }
+            val engineVersion = buildList {
+                if (hasPlugin) OfficePluginClient.installedCacheVersion(app)?.let(::add)
+                OfficeEngineStore.installedVersion(app)?.let { add("store:$it") }
+            }.joinToString("|")
             digest.update("$ext|$format|$engineVersion|fonts2".toByteArray())
             val key = digest.digest().joinToString("") { "%02x".format(it) }.take(40)
             val cached = File(cacheDir, "$key.$format")
@@ -102,7 +101,12 @@ object OfficeEngineClient {
                 else Result(null, pluginOutcome.error, pluginOutcome.needsPassword)
             } else {
                 if (!OfficeEngineStore.isInstalled(app)) {
-                    Result(null, pluginOutcome?.error ?: "Office engine is not installed")
+                    val fallbackError = pluginOutcome?.error ?: if (hasPlugin) {
+                        "Office plugin could not open document streams"
+                    } else {
+                        "Office engine is not installed"
+                    }
+                    Result(null, fallbackError)
                 } else {
                     synchronized(lock) { runInService(app, input, partial, password, timeoutMs, format) }
                 }
@@ -111,7 +115,10 @@ object OfficeEngineClient {
                 partial.delete()
                 return result
             }
-            if (!partial.renameTo(output)) return Result(null, "Cannot store converted PDF")
+            if (!partial.renameTo(output)) {
+                partial.delete()
+                return Result(null, "Cannot store converted ${format.uppercase()}")
+            }
             trimCache(cacheDir)
             return Result(output)
         } catch (e: InterruptedException) {

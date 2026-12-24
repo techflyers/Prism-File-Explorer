@@ -678,6 +678,7 @@ EOF
     "$assets/unpack/program/udkapi.rdb" \
     "$assets/unpack/program/offapi.rdb" \
     "$assets/share/registry/main.xcd" \
+    "$assets/share/config/images_colibre.zip" \
     "$assets/share/config/soffice.cfg/sfx/ui/infobar.ui" \
     "$assets/share/config/soffice.cfg/modules/scalc/ui/posbox.ui" \
     "$assets/share/config/soffice.cfg/modules/scalc/ui/inputbar.ui"; do

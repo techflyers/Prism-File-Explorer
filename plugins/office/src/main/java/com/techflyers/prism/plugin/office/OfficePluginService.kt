@@ -65,7 +65,9 @@ class OfficePluginService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        mainHandler.removeCallbacks(idleKill)
+        synchronized(idleLock) {
+            mainHandler.removeCallbacks(idleKill)
+        }
         worker = HandlerThread("office-lok-worker").apply { start() }
         workerHandler = Handler(worker.looper)
     }
@@ -112,15 +114,6 @@ class OfficePluginService : Service() {
         putString(PluginServiceKeys.KEY_ERROR, error)
         if (binaryMissing) putBoolean(PluginServiceKeys.KEY_BINARY_MISSING, true)
         if (needsPassword) putBoolean(PluginServiceKeys.KEY_NEEDS_PASSWORD, true)
-    }
-
-    private fun scheduleIdleKillIfIdle() {
-        synchronized(idleLock) {
-            if (activeCalls == 0 && !shuttingDown) {
-                mainHandler.removeCallbacks(idleKill)
-                mainHandler.postDelayed(idleKill, IDLE_KILL_MS)
-            }
-        }
     }
 
     private fun onCallFinished() {
@@ -267,20 +260,28 @@ class OfficePluginService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder {
-        mainHandler.removeCallbacks(idleKill)
+        synchronized(idleLock) {
+            mainHandler.removeCallbacks(idleKill)
+        }
         return binder
     }
 
     override fun onDestroy() {
-        mainHandler.removeCallbacks(idleKill)
-        scheduleIdleKillIfIdle()
+        synchronized(idleLock) {
+            mainHandler.removeCallbacks(idleKill)
+            if (activeCalls == 0 && !shuttingDown) {
+                mainHandler.postDelayed(idleKill, IDLE_KILL_MS)
+            }
+        }
         worker.quitSafely()
         super.onDestroy()
     }
 
     companion object {
         private const val IDLE_KILL_MS = 60_000L
-        private const val CONVERSION_TIMEOUT_MS = 120_000L
+        // Stay below the host's default 90 s IPC timeout so a hung LOK conversion replies
+        // with a timeout error and self-terminates before the host abandons the call.
+        private const val CONVERSION_TIMEOUT_MS = 85_000L
         private const val TIMEOUT_KILL_GRACE_MS = 200L
         private const val FUNDAMENTAL_RC_ASSET = "program/fundamentalrc"
         private const val VERSION_RC_ASSET = "program/versionrc"

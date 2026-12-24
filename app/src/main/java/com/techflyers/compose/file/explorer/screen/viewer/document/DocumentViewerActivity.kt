@@ -67,7 +67,7 @@ class DocumentViewerActivity : ViewerActivity() {
                     val engineState by installer.state.collectAsState()
 
                     AnimatedContent(
-                        targetState = Triple(state.isLoading, state.activePdfUri != null, state.error != null && !state.showPasswordDialog),
+                        targetState = Triple(state.isLoading, state.canDisplayPdf, state.error != null && !state.showPasswordDialog),
                         transitionSpec = { fadeIn() togetherWith fadeOut() },
                         label = "doc_viewer_content"
                     ) { (isLoading, hasPdf, hasError) ->
@@ -119,7 +119,7 @@ class DocumentViewerActivity : ViewerActivity() {
                                     }
                                 }
                             }
-                            hasPdf -> {
+                            hasPdf && state.activePdfUri != null -> {
                                 EnhancedPdfViewerContent(
                                     documentUri = state.activePdfUri!!,
                                     fileName = state.fileName,

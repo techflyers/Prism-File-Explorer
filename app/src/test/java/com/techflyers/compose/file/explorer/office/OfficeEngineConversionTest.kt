@@ -1,6 +1,8 @@
 package com.techflyers.compose.file.explorer.office
 
+import com.techflyers.compose.file.explorer.screen.viewer.document.shouldDisplayPdf
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -62,5 +64,14 @@ class OfficeEngineConversionTest {
                 )
             )
         )
+    }
+
+    @Test
+    fun shouldDisplayPdf_blocksMountingWhilePasswordRequiredOrDialogOpen() {
+        assertFalse(shouldDisplayPdf(hasActivePdf = false, passwordRequired = false, showPasswordDialog = false))
+        assertFalse(shouldDisplayPdf(hasActivePdf = true, passwordRequired = true, showPasswordDialog = false))
+        assertFalse(shouldDisplayPdf(hasActivePdf = true, passwordRequired = false, showPasswordDialog = true))
+        assertFalse(shouldDisplayPdf(hasActivePdf = true, passwordRequired = true, showPasswordDialog = true))
+        assertTrue(shouldDisplayPdf(hasActivePdf = true, passwordRequired = false, showPasswordDialog = false))
     }
 }

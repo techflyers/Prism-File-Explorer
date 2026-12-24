@@ -71,7 +71,24 @@ data class DocumentViewerUiState(
     val showInfoDialog: Boolean = false,
     val showJumpDialog: Boolean = false,
     val showPasswordDialog: Boolean = false
-)
+) {
+    /**
+     * Prevents mounting `EnhancedPdfViewerContent` / `androidx.pdf` while a PDF still requires
+     * unlocking, which would otherwise trigger a duplicate system password dialog over ours.
+     */
+    internal val canDisplayPdf: Boolean
+        get() = shouldDisplayPdf(
+            hasActivePdf = activePdfUri != null,
+            passwordRequired = passwordRequired,
+            showPasswordDialog = showPasswordDialog
+        )
+}
+
+internal fun shouldDisplayPdf(
+    hasActivePdf: Boolean,
+    passwordRequired: Boolean,
+    showPasswordDialog: Boolean
+): Boolean = hasActivePdf && !passwordRequired && !showPasswordDialog
 
 class DocumentViewerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -498,7 +515,9 @@ class DocumentViewerViewModel(application: Application) : AndroidViewModel(appli
         }
 
         val uri = state.activePdfUri ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        conversionProgressJob?.cancel()
+        loadDocumentJob?.cancel()
+        loadDocumentJob = viewModelScope.launch(Dispatchers.IO) {
             _uiState.update {
                 it.copy(
                     isLoading = true,
@@ -512,12 +531,21 @@ class DocumentViewerViewModel(application: Application) : AndroidViewModel(appli
                 val decryptedFile = PdfSecurityService.decryptToCache(context, uri, password)
                 val unlockedUri = Uri.fromFile(decryptedFile)
                 openPdfInternal(unlockedUri, state.renderedByLibreOffice)
+            } catch (_: PdfSecurityService.PasswordRequiredException) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        passwordRequired = true,
+                        showPasswordDialog = true,
+                        error = "Incorrect password. Please try again."
+                    )
+                }
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        showPasswordDialog = true,
-                        error = "Incorrect password. Please try again."
+                        showPasswordDialog = false,
+                        error = e.message ?: "Failed to unlock PDF document"
                     )
                 }
             }
