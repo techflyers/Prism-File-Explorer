@@ -13,8 +13,15 @@ name: Release
 #
 # Required secrets (same ones android.yml already uses):
 #   ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
-# Optional repository variable:
-#   RELEASE_NOTES_MODEL  (GitHub Models id, default openai/gpt-4.1)
+# Optional repository variables:
+#   RELEASE_NOTES_MODEL       (GitHub Models id, default openai/gpt-4.1)
+#   PLAY_PLUGIN_CERTS         (comma-separated SHA-256 certs for Play companion plugins)
+#   PLAY_HOST_CERTS           (comma-separated SHA-256 certs for Play host app)
+#   FDROID_PLUGIN_CERTS       (comma-separated SHA-256 certs for F-Droid companion plugins)
+#   FDROID_HOST_CERTS         (comma-separated SHA-256 certs for F-Droid host app)
+#   PRISM_LATEX_NATIVE_DIR    (optional runner path for NDK-built libtectonic.so)
+#   PRISM_MAGICK_STATIC_DIR   (optional runner path for static ImageMagick .a archives)
+#   PRISM_OFFICE_NATIVE_DIR   (optional runner path for LibreOfficeKit native libs)
 
 on:
   workflow_dispatch:
@@ -37,6 +44,18 @@ on:
         description: "Create the release as a draft"
         type: boolean
         default: false
+      build_play_aab:
+        description: "Build Google Play AAB (play flavor, Termux-only)"
+        type: boolean
+        default: true
+      build_fdroid_apk:
+        description: "Build F-Droid-equivalent APKs (Tesseract OCR, no unRAR)"
+        type: boolean
+        default: true
+      build_plugins:
+        description: "Build companion plugin APKs (latex, magick, vlc, office)"
+        type: boolean
+        default: true
       ai_notes:
         description: "Write release notes with AI (GitHub Models)"
         type: boolean
@@ -174,6 +193,7 @@ jobs:
       # A release signed with a throw-away debug key could never be updated by
       # users, so refuse to continue without the real keystore.
       - name: Configure release signing
+        id: signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -193,6 +213,16 @@ jobs:
           signing.keyAlias=$ANDROID_KEY_ALIAS
           signing.keyPassword=$ANDROID_KEY_PASSWORD
           EOF
+          cert_sha256="$(keytool -list -v \
+            -keystore "$GITHUB_WORKSPACE/prism-release.jks" \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+            -alias "$ANDROID_KEY_ALIAS" \
+            | sed -n 's/.*SHA256: //p' | head -n1 | tr -d ':' | tr 'A-F' 'a-f')"
+          if [ -z "$cert_sha256" ]; then
+            echo "::error::Failed to extract SHA-256 fingerprint from release keystore."
+            exit 1
+          fi
+          echo "cert_sha256=$cert_sha256" >> "$GITHUB_OUTPUT"
 
       # The repository keeps its own versionName/versionCode; only this CI
       # checkout is stamped with the release version.
@@ -203,31 +233,111 @@ jobs:
             --name "$VERSION" \
             --code "$VERSION_CODE"
 
-      - name: Build release APKs
-        run: ./gradlew --no-daemon --stacktrace -Pabis=all assembleRelease
+      - name: Build release host and plugin artifacts
+        env:
+          CERT_SHA256: ${{ steps.signing.outputs.cert_sha256 }}
+          PLAY_PLUGIN_CERTS: ${{ vars.PLAY_PLUGIN_CERTS }}
+          PLAY_HOST_CERTS: ${{ vars.PLAY_HOST_CERTS }}
+          FDROID_PLUGIN_CERTS: ${{ vars.FDROID_PLUGIN_CERTS }}
+          FDROID_HOST_CERTS: ${{ vars.FDROID_HOST_CERTS }}
+          PRISM_LATEX_NATIVE_DIR: ${{ vars.PRISM_LATEX_NATIVE_DIR }}
+          PRISM_MAGICK_STATIC_DIR: ${{ vars.PRISM_MAGICK_STATIC_DIR }}
+          PRISM_OFFICE_NATIVE_DIR: ${{ vars.PRISM_OFFICE_NATIVE_DIR }}
+          BUILD_PLAY_AAB: ${{ github.event.inputs.build_play_aab }}
+          BUILD_FDROID_APK: ${{ github.event.inputs.build_fdroid_apk }}
+          BUILD_PLUGINS: ${{ github.event.inputs.build_plugins }}
+        run: |
+          set -euo pipefail
+          BASE_GRADLE_ARGS=(
+            --no-daemon --stacktrace
+            "-Pprism.pluginCerts.github=${CERT_SHA256}"
+            "-Pprism.hostCerts.github=${CERT_SHA256}"
+            "-Pprism.pluginCerts.play=${PLAY_PLUGIN_CERTS:-}"
+            "-Pprism.hostCerts.play=${PLAY_HOST_CERTS:-}"
+            "-Pprism.pluginCerts.fdroid=${FDROID_PLUGIN_CERTS:-}"
+            "-Pprism.hostCerts.fdroid=${FDROID_HOST_CERTS:-}"
+          )
+          if [ -n "${PRISM_LATEX_NATIVE_DIR:-}" ]; then
+            BASE_GRADLE_ARGS+=("-Pprism.latexNativeDir=${PRISM_LATEX_NATIVE_DIR}")
+          fi
+          if [ -n "${PRISM_MAGICK_STATIC_DIR:-}" ]; then
+            BASE_GRADLE_ARGS+=("-Pprism.magickStaticDir=${PRISM_MAGICK_STATIC_DIR}")
+          fi
+          GRADLE_ARGS=("${BASE_GRADLE_ARGS[@]}" -Pabis=all)
 
-      - name: Verify, rename and checksum APKs
+          TASKS=(":app:assembleGithubRelease")
+          if [ "${BUILD_FDROID_APK:-true}" != "false" ]; then
+            TASKS+=(":app:assembleFdroidRelease")
+          fi
+          if [ "${BUILD_PLUGINS:-true}" != "false" ]; then
+            TASKS+=(
+              ":plugins:latex:assembleRelease"
+              ":plugins:magick:assembleRelease"
+              ":plugins:vlc:assembleRelease"
+            )
+          fi
+
+          ./gradlew "${GRADLE_ARGS[@]}" "${TASKS[@]}"
+
+          # Build :plugins:office separately so PRISM_OFFICE_NATIVE_DIR can ship arm64-v8a-only
+          # without failing the per-ABI guard when armeabi-v7a/x86_64 are deferred.
+          if [ "${BUILD_PLUGINS:-true}" != "false" ]; then
+            if [ -n "${PRISM_OFFICE_NATIVE_DIR:-}" ]; then
+              OFFICE_ABIS_ARR=()
+              for abi in arm64-v8a armeabi-v7a x86_64; do
+                if [ -f "${PRISM_OFFICE_NATIVE_DIR}/${abi}/liblo-native-code.so" ]; then
+                  OFFICE_ABIS_ARR+=("$abi")
+                fi
+              done
+              if [ "${#OFFICE_ABIS_ARR[@]}" -eq 0 ]; then
+                echo "::error::PRISM_OFFICE_NATIVE_DIR='${PRISM_OFFICE_NATIVE_DIR}' contains no <abi>/liblo-native-code.so."
+                exit 1
+              fi
+              OFFICE_ABIS="$(IFS=,; echo "${OFFICE_ABIS_ARR[*]}")"
+              echo "Building :plugins:office for ABI(s): ${OFFICE_ABIS}"
+              ./gradlew "${BASE_GRADLE_ARGS[@]}" \
+                "-Pabis=${OFFICE_ABIS}" \
+                "-Pprism.officeNativeDir=${PRISM_OFFICE_NATIVE_DIR}" \
+                :plugins:office:assembleRelease
+            else
+              ./gradlew "${BASE_GRADLE_ARGS[@]}" -Pabis=arm64-v8a :plugins:office:assembleRelease
+            fi
+          fi
+
+          # Build Play AAB in a separate invocation with ABI splits disabled
+          # (splits.abi conflicts with R8 resource shrinking during bundle tasks; Issue 402800800).
+          if [ "${BUILD_PLAY_AAB:-true}" != "false" ]; then
+            ./gradlew "${GRADLE_ARGS[@]}" -Pprism.disableAbiSplits=true :app:bundlePlayRelease
+          fi
+
+      - name: Verify signing, ELF hygiene, rename and checksum artifacts
+        env:
+          BUILD_PLAY_AAB: ${{ github.event.inputs.build_play_aab }}
+          BUILD_FDROID_APK: ${{ github.event.inputs.build_fdroid_apk }}
+          BUILD_PLUGINS: ${{ github.event.inputs.build_plugins }}
         run: |
           set -euo pipefail
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           BT="$SDK/build-tools/$BUILD_TOOLS"
-          SRC=app/build/outputs/apk/release
+          chmod +x scripts/verify-elf-hygiene.sh
           mkdir -p dist
           ref_cert=""
-          # app/build.gradle.kts intentionally excludes x86 because its native dependencies are unavailable.
-          for abi in arm64-v8a armeabi-v7a x86_64 universal; do
-            apk="$SRC/app-$abi-release.apk"
+
+          verify_apk() {
+            local apk="$1"
+            local check_version="$2"
             if [ ! -f "$apk" ]; then
               echo "::error::Expected APK not found: $apk"
-              ls -la "$SRC" || true
               exit 1
             fi
             "$BT/apksigner" verify "$apk"
+            local certs
             certs="$("$BT/apksigner" verify --print-certs "$apk")"
             if grep -q "CN=Android Debug" <<<"$certs"; then
-              echo "::error::$abi APK is signed with the Android debug key"
+              echo "::error::$apk is signed with the Android debug key"
               exit 1
             fi
+            local cert
             cert="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$certs" | head -n1)"
             if [ -z "$cert" ]; then
               echo "::error::Could not read signing certificate of $apk"
@@ -236,19 +346,106 @@ jobs:
             if [ -z "$ref_cert" ]; then
               ref_cert="$cert"
             elif [ "$cert" != "$ref_cert" ]; then
-              echo "::error::$abi APK is signed with a different certificate"
+              echo "::error::$apk is signed with a different certificate ($cert != $ref_cert)"
               exit 1
             fi
-            badging="$("$BT/aapt2" dump badging "$apk" | sed -n '1p')"
-            if ! grep -q "versionCode='$VERSION_CODE'" <<<"$badging" || ! grep -q "versionName='$VERSION'" <<<"$badging"; then
-              echo "::error::$abi APK has unexpected version info: $badging"
-              exit 1
+            if [ "$check_version" = "true" ]; then
+              local badging
+              badging="$("$BT/aapt2" dump badging "$apk" | sed -n '1p')"
+              if ! grep -q "versionCode='$VERSION_CODE'" <<<"$badging" || ! grep -q "versionName='$VERSION'" <<<"$badging"; then
+                echo "::error::$apk has unexpected version info: $badging"
+                exit 1
+              fi
             fi
+          }
+
+          # Host github flavor APKs (x86 excluded because native deps have no x86 build)
+          for abi in arm64-v8a armeabi-v7a x86_64 universal; do
+            apk="app/build/outputs/apk/github/release/app-github-$abi-release.apk"
+            verify_apk "$apk" "true"
             cp "$apk" "dist/$APP_NAME-$TAG-$abi.apk"
           done
-          (cd dist && sha256sum ./*.apk | sed 's# \./# #' > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+          # Host fdroid-equivalent APKs
+          if [ "${BUILD_FDROID_APK:-true}" != "false" ]; then
+            for abi in arm64-v8a armeabi-v7a x86_64 universal; do
+              apk="app/build/outputs/apk/fdroid/release/app-fdroid-$abi-release.apk"
+              verify_apk "$apk" "true"
+              cp "$apk" "dist/$APP_NAME-$TAG-fdroid-$abi.apk"
+            done
+          fi
+
+          # Host Play AAB + Play static checks (no rootfs, no special-use FGS, no runtime .so libs)
+          if [ "${BUILD_PLAY_AAB:-true}" != "false" ]; then
+            aab="app/build/outputs/bundle/playRelease/app-play-release.aab"
+            if [ ! -f "$aab" ]; then
+              echo "::error::Expected AAB not found: $aab"
+              exit 1
+            fi
+            jarsigner -verify -strict "$aab" >/dev/null
+            if unzip -Z1 "$aab" | grep -qE 'assets/terminal/|libproot\.so|libloader\.so|libloader32\.so|liblink2symlink\.so|libtermux\.so|libtectonic\.so|libvlc\.so|libvlcjni\.so|libc\+\+_shared\.so'; then
+              echo "::error::Play AAB contains forbidden rootfs or excluded native library entries!"
+              exit 1
+            fi
+            cp "$aab" "dist/$APP_NAME-$TAG-play.aab"
+          fi
+
+          # Companion plugin APKs
+          if [ "${BUILD_PLUGINS:-true}" != "false" ]; then
+            for plugin in latex magick vlc; do
+              for flavor in github play fdroid; do
+                apk="plugins/$plugin/build/outputs/apk/$flavor/release/$plugin-$flavor-release.apk"
+                verify_apk "$apk" "false"
+                cp "$apk" "dist/Prism-Plugin-$plugin-$TAG-$flavor.apk"
+              done
+            done
+            for flavor in github play fdroid; do
+              out_dir="plugins/office/build/outputs/apk/$flavor/release"
+              single="$out_dir/office-$flavor-release.apk"
+              if [ -f "$single" ]; then
+                verify_apk "$single" "false"
+                cp "$single" "dist/Prism-Plugin-office-$TAG-$flavor.apk"
+              else
+                found_office=0
+                for apk in "$out_dir"/office-"$flavor"-*-release.apk; do
+                  [ -f "$apk" ] || continue
+                  found_office=1
+                  abi="$(basename "$apk" | sed -E "s/^office-${flavor}-(.+)-release\.apk$/\1/")"
+                  verify_apk "$apk" "false"
+                  cp "$apk" "dist/Prism-Plugin-office-$TAG-$flavor-$abi.apk"
+                done
+                if [ "$found_office" -eq 0 ]; then
+                  echo "::error::No office release APK found under $out_dir"
+                  exit 1
+                fi
+              fi
+            done
+          fi
+
+          # ELF hygiene checks (16 KB alignment + DT_NEEDED audit)
+          HYGIENE_ARGS=()
+          for f in dist/*.apk dist/*.aab; do
+            [ -e "$f" ] || continue
+            case "$f" in
+              *Prism-Plugin-vlc-*|*Prism-Plugin-office-*) continue ;;
+              *) HYGIENE_ARGS+=("$f") ;;
+            esac
+          done
+          if [ "${#HYGIENE_ARGS[@]}" -gt 0 ]; then
+            scripts/verify-elf-hygiene.sh "${HYGIENE_ARGS[@]}"
+          fi
+          OFFICE_APKS=(dist/Prism-Plugin-office-*.apk)
+          if [ -e "${OFFICE_APKS[0]}" ]; then
+            STRICT_NEEDED=1 scripts/verify-elf-hygiene.sh "${OFFICE_APKS[@]}"
+          fi
+          VLC_APKS=(dist/Prism-Plugin-vlc-*.apk)
+          if [ -e "${VLC_APKS[0]}" ]; then
+            ALLOW_CPPSHARED=1 ALLOW_LIBVLC=1 scripts/verify-elf-hygiene.sh "${VLC_APKS[@]}"
+          fi
+
+          (cd dist && sha256sum ./*.apk ./*.aab 2>/dev/null | sed 's# \./# #' > SHA256SUMS.txt && cat SHA256SUMS.txt)
           {
-            echo "### APKs for $TAG"
+            echo "### Artifacts for $TAG"
             echo '```'
             ls -lh dist | tail -n +2
             echo '```'

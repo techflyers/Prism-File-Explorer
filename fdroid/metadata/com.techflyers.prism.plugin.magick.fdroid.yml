@@ -1,0 +1,67 @@
+Categories:
+  - Graphics
+  - System
+License: GPL-3.0-only
+AuthorName: TechFlyers
+SourceCode: https://github.com/techflyers/Prism-File-Explorer
+IssueTracker: https://github.com/techflyers/Prism-File-Explorer/issues
+Changelog: https://github.com/techflyers/Prism-File-Explorer/releases
+
+AutoName: Prism ImageMagick Plugin
+Summary: Sandboxed ImageMagick decoder, editor, and converter plugin for Prism+
+
+Description: |-
+  Zero-permission companion plugin APK for Prism File Explorer+ providing
+  UID-isolated ImageMagick 7.1.2-38 decoding, conversion, filtering, and drawing
+  for PSD, XCF, TIFF, TGA, DDS, JP2, QOI, PCX, HDR, and other raster formats.
+
+  All third-party libraries (zlib, bzip2, xz/liblzma, libjpeg-turbo, libpng,
+  libwebp, libtiff, openjpeg, freetype2, lcms2, libxml2) and ImageMagick 7
+  (Q16 HDRI, no OpenMP, no dynamic modules) are compiled statically from
+  official upstream source tarballs and linked into a single self-contained
+  `libprism_magick.so` per ABI with 16 KB ELF LOAD alignment.
+
+  Requires Prism File Explorer+ (`com.techflyers.compose.file.explorer.fdroid`)
+  published first so its F-Droid signing certificate SHA-256 can be passed via
+  `-Pprism.hostCerts.fdroid`.
+
+RepoType: git
+Repo: https://github.com/techflyers/Prism-File-Explorer.git
+
+Builds:
+  - versionName: 7.1.2-38-1
+    versionCode: 1
+    # Matches release tag v2.8 (replace with full commit SHA if required by fdroiddata).
+    commit: v2.8
+    subdir: plugins/magick
+    gradle:
+      - fdroid
+    ndk: 28.2.13676358
+    rm:
+      # Unrelated host AAR in monorepo; remove so fdroid scanner passes on plugin builds too.
+      - app/libs/mupdf-fitz-slim.aar
+    output: build/outputs/apk/fdroid/release/magick-fdroid-release.apk
+    gradleprops:
+      - abis=all
+      # REQUIRED after step 1 publishes the host app on F-Droid (fail-closed mutual trust):
+      # Replace with the SHA-256 signing digest of com.techflyers.compose.file.explorer.fdroid.
+      # - prism.hostCerts.fdroid=<HOST_FDROID_CERT_SHA256>
+    sudo:
+      - apt-get update
+      - apt-get install -y --no-install-recommends autoconf automake build-essential cmake curl libtool make nasm ninja-build pkg-config python3 tar xz-utils
+    prebuild:
+      - sed -i '/^org\.gradle\.java\.home=/d' ../../gradle.properties
+    build:
+      # In an offline fdroiddata buildserver, pre-stage the 12 SHA-256-pinned tarballs into
+      # DOWNLOAD_CACHE and pass OFFLINE=1 so build-native.sh never invokes curl.
+      - >-
+        cd ../.. &&
+        OUT_DIR="$PWD/.fdroid-native/magick-static" &&
+        ABIS="arm64-v8a armeabi-v7a x86_64"
+        bash plugins/magick/build-native.sh "$OUT_DIR" &&
+        printf '\nprism.magickStaticDir=%s\n' "$OUT_DIR" >> gradle.properties
+
+AutoUpdateMode: None
+UpdateCheckMode: None
+CurrentVersion: 7.1.2-38-1
+CurrentVersionCode: 1

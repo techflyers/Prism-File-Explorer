@@ -15,6 +15,12 @@ on:
       - "settings.gradle.kts"
       - "proot/**"
       - "link2symlink/**"
+      - "usb-fs/**"
+      - "sevenzip/**"
+      - "apk-editor/**"
+      - "plugin-api/**"
+      - "plugins/**"
+      - "scripts/**"
       - "terminal-emulator/**"
       - "terminal-view/**"
   pull_request:
@@ -31,6 +37,12 @@ on:
       - "settings.gradle.kts"
       - "proot/**"
       - "link2symlink/**"
+      - "usb-fs/**"
+      - "sevenzip/**"
+      - "apk-editor/**"
+      - "plugin-api/**"
+      - "plugins/**"
+      - "scripts/**"
       - "terminal-emulator/**"
       - "terminal-view/**"
   workflow_dispatch:
@@ -115,17 +127,45 @@ jobs:
           path.write_text(source.replace(marker, pre_release, 1))
           PY
 
-      # The preRelease build type is minified and uses release signing, while
-      # its application ID suffix allows it to be installed beside production.
-      - name: Build pre-release APKs
-        run: ./gradlew --no-daemon --stacktrace assemblePreRelease -Pabis=all
+      # Run unit tests + build pre-release artifacts for github/fdroid APKs, play AAB, and VLC plugin.
+      - name: Run unit tests and build pre-release artifacts
+        run: |
+          ./gradlew --no-daemon --stacktrace -Pabis=all \
+            :plugin-api:testDebugUnitTest \
+            :app:testGithubDebugUnitTest \
+            :app:testPlayDebugUnitTest \
+            :app:testFdroidDebugUnitTest \
+            :app:assembleGithubPreRelease \
+            :app:bundlePlayPreRelease \
+            :app:assembleFdroidPreRelease \
+            :plugins:latex:assembleGithubRelease \
+            :plugins:magick:assembleGithubRelease \
+            :plugins:vlc:assembleGithubRelease \
+            :plugins:office:assembleGithubRelease
 
-      # Same APK set as a tagged release: arm64-v8a, armeabi-v7a, x86_64 and universal.
-      - name: Upload pre-release APKs
+      - name: Verify ELF hygiene (16 KB alignment & DT_NEEDED)
+        run: |
+          set -euo pipefail
+          chmod +x scripts/verify-elf-hygiene.sh
+          scripts/verify-elf-hygiene.sh \
+            app/build/outputs/apk/github/preRelease/app-github-*-preRelease.apk \
+            app/build/outputs/bundle/playPreRelease/app-play-preRelease.aab \
+            app/build/outputs/apk/fdroid/preRelease/app-fdroid-*-preRelease.apk \
+            plugins/latex/build/outputs/apk/github/release/latex-github-release.apk \
+            plugins/magick/build/outputs/apk/github/release/magick-github-release.apk \
+            plugins/office/build/outputs/apk/github/release/office-github-release.apk
+          ALLOW_CPPSHARED=1 ALLOW_LIBVLC=1 scripts/verify-elf-hygiene.sh \
+            plugins/vlc/build/outputs/apk/github/release/vlc-github-release.apk
+
+      # Same APK set as a tagged release: arm64-v8a, armeabi-v7a, x86_64 and universal (+ play AAB).
+      - name: Upload pre-release artifacts
         uses: actions/upload-artifact@v7
         with:
           name: prism-pre-release-apks
-          path: app/build/outputs/apk/preRelease/app-*-preRelease.apk
+          path: |
+            app/build/outputs/apk/github/preRelease/app-github-*-preRelease.apk
+            app/build/outputs/apk/fdroid/preRelease/app-fdroid-*-preRelease.apk
+            app/build/outputs/bundle/playPreRelease/app-play-preRelease.aab
           if-no-files-found: error
 
       - name: Clean up signing material

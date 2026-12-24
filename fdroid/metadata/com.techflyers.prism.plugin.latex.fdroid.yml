@@ -1,0 +1,72 @@
+Categories:
+  - Writing
+  - System
+License: GPL-3.0-only
+AuthorName: TechFlyers
+SourceCode: https://github.com/techflyers/Prism-File-Explorer
+IssueTracker: https://github.com/techflyers/Prism-File-Explorer/issues
+Changelog: https://github.com/techflyers/Prism-File-Explorer/releases
+
+AutoName: Prism LaTeX Plugin
+Summary: Isolated Tectonic LaTeX-to-PDF compiler plugin for Prism+
+
+Description: |-
+  Companion plugin APK for Prism File Explorer+ executing NDK-compiled Tectonic
+  0.16.9 (`libtectonic.so`) directly from `nativeLibraryDir` without PRoot.
+  Declares zero storage permissions; `INTERNET` is used solely to fetch TeX
+  package bundles over HTTPS (or via the host's localhost relay).
+
+  All non-system C/C++ dependencies (zlib, libpng, freetype2, expat, fontconfig,
+  graphite2, icu4c with static icudata, vendored HarfBuzz, vendored OpenSSL) and
+  `libc++_static.a` are statically linked with 16 KB ELF LOAD alignment; only
+  Android Bionic system libraries (`libc.so`, `libm.so`, `libdl.so`) stay dynamic.
+
+  Requires Rust (`rustup` + `aarch64-linux-android`, `armv7-linux-androideabi`,
+  `x86_64-linux-android` targets) + `cargo-ndk` (and vendored Cargo crates for
+  offline fdroiddata builds), plus the host app's F-Droid signing cert SHA-256
+  via `-Pprism.hostCerts.fdroid`.
+
+RepoType: git
+Repo: https://github.com/techflyers/Prism-File-Explorer.git
+
+Builds:
+  - versionName: 0.16.9-1
+    versionCode: 1
+    # Matches release tag v2.8 (replace with full commit SHA if required by fdroiddata).
+    commit: v2.8
+    subdir: plugins/latex
+    gradle:
+      - fdroid
+    ndk: 28.2.13676358
+    srclibs:
+      # Defined in fdroid/srclibs/tectonic.yml (Prepare initializes submodules).
+      - tectonic@66b6654103501b0a4a6926a7c450264be59cf927
+    rm:
+      # Unrelated host AAR in monorepo; remove so fdroid scanner passes on plugin builds too.
+      - app/libs/mupdf-fitz-slim.aar
+    output: build/outputs/apk/fdroid/release/latex-fdroid-release.apk
+    gradleprops:
+      - abis=all
+      # REQUIRED after step 1 publishes the host app on F-Droid (fail-closed mutual trust):
+      # - prism.hostCerts.fdroid=<HOST_FDROID_CERT_SHA256>
+    sudo:
+      - apt-get update
+      - apt-get install -y --no-install-recommends build-essential cmake curl git meson ninja-build perl pkg-config python3 tar xz-utils
+    prebuild:
+      - sed -i '/^org\.gradle\.java\.home=/d' ../../gradle.properties
+      # Note: install rustup, Android targets, and cargo-ndk (pinned versions) in the build recipe.
+      # For offline fdroiddata builds, pre-stage the 7 SHA-256-pinned tarballs into DOWNLOAD_CACHE,
+      # vendor Cargo crates, and pass OFFLINE=1 to build-native.sh (fails closed if anything is missing).
+    build:
+      - >-
+        cd ../.. &&
+        OUT_DIR="$PWD/.fdroid-native/latex-jniLibs" &&
+        TECTONIC_SRC_DIR=$$tectonic$$
+        ABIS="arm64-v8a armeabi-v7a x86_64"
+        bash plugins/latex/build-native.sh "$OUT_DIR" &&
+        printf '\nprism.latexNativeDir=%s\n' "$OUT_DIR" >> gradle.properties
+
+AutoUpdateMode: None
+UpdateCheckMode: None
+CurrentVersion: 0.16.9-1
+CurrentVersionCode: 1

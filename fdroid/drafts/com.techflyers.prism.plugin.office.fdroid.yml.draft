@@ -1,0 +1,81 @@
+# DRAFT — DO NOT SUBMIT TO fdroiddata IN MR #1 OR MR #2.
+# Status:
+#   - `:plugins:office` runtime wiring (`org.libreoffice.kit` Kotlin JNI bindings,
+#     asset unpack, serialized LOK worker thread, FD output transfer, password callback)
+#     and `plugins/office/build-native.sh` (static `-nostdlib++`, 16 KB aligned, zero
+#     `libc++_shared.so`) are implemented and verified for `arm64-v8a`.
+#   - Remaining F-Droid buildserver work: submit separately as MR #3 AFTER Host + Magick
+#     + LaTeX + VLC land, targeting `arm64-v8a`-only (`LibreOfficeAndroidAarch64`) with
+#     `timeout: 14400` and pre-staged external tarballs (do NOT bundle 3 ABIs in one
+#     F-Droid LibreOffice build; `armeabi-v7a` and `x86_64` are intentionally deferred).
+#   - Requires adding `fdroid/srclibs/libreoffice.yml` (repo: https://github.com/LibreOffice/core.git)
+#     to `fdroiddata/srclibs/` (or reusing upstream's LibreOffice build tooling).
+
+Categories:
+  - Office
+  - System
+License: GPL-3.0-only
+AuthorName: TechFlyers
+SourceCode: https://github.com/techflyers/Prism-File-Explorer
+IssueTracker: https://github.com/techflyers/Prism-File-Explorer/issues
+Changelog: https://github.com/techflyers/Prism-File-Explorer/releases
+
+AutoName: Prism Office Plugin
+Summary: Isolated LibreOffice-Lite document converter plugin for Prism+
+
+Description: |-
+  Zero-permission companion plugin APK for Prism File Explorer+ providing
+  UID-isolated LibreOfficeKit (26.8.4.1, statically linked with `-nostdlib++`,
+  16 KB ELF LOAD alignment, zero `libc++_shared.so`) document conversion to
+  PDF/XLSX over `ParcelFileDescriptor` IPC.
+
+  Ships `arm64-v8a`-only initially to stay within F-Droid buildserver timeout
+  and disk budgets. Requires Prism File Explorer+
+  (`com.techflyers.compose.file.explorer.fdroid`) published first so its
+  F-Droid signing certificate SHA-256 can be passed via `-Pprism.hostCerts.fdroid`.
+
+RepoType: git
+Repo: https://github.com/techflyers/Prism-File-Explorer.git
+
+Builds:
+  - versionName: 2.0-1
+    versionCode: 1
+    commit: v2.8
+    subdir: plugins/office
+    gradle:
+      - fdroid
+    ndk: 28.2.13676358
+    timeout: 14400
+    srclibs:
+      # LibreOffice core 26.8.4.1 (MPL-2.0)
+      - libreoffice@5c56e20be6e87f32decd2f2b2a1193561a2fb49b
+    rm:
+      # Unrelated host AAR in monorepo; remove so fdroid scanner passes on plugin builds too.
+      - app/libs/mupdf-fitz-slim.aar
+    # Single-ABI arm64-v8a build emits office-fdroid-release.apk (versionCode 1).
+    # If -Pprism.officeAbiSplits=true is enabled later for multi-ABI upgrades, output becomes
+    # office-fdroid-arm64-v8a-release.apk with versionCode 12 (base * 10 + 2).
+    output: build/outputs/apk/fdroid/release/office-fdroid-release.apk
+    gradleprops:
+      - abis=arm64-v8a
+      # REQUIRED after step 1 publishes the host app on F-Droid (fail-closed mutual trust):
+      # - prism.hostCerts.fdroid=<HOST_FDROID_CERT_SHA256>
+    sudo:
+      - apt-get update
+      - apt-get install -y --no-install-recommends autoconf automake bison build-essential ccache curl flex git gperf libtool make nasm patch pkg-config python3 rsync unzip xsltproc xz-utils zip gettext
+    prebuild:
+      - sed -i '/^org\.gradle\.java\.home=/d' ../../gradle.properties
+    build:
+      # Pre-stage LibreOffice external tarballs in TARBALL_CACHE_DIR for offline buildservers.
+      - >-
+        cd ../.. &&
+        OUT_DIR="$PWD/.fdroid-native/office-jniLibs" &&
+        LIBREOFFICE_SRC_DIR=$$libreoffice$$
+        ABIS="arm64-v8a"
+        bash plugins/office/build-native.sh "$OUT_DIR" &&
+        printf '\nprism.officeNativeDir=%s\n' "$OUT_DIR" >> gradle.properties
+
+AutoUpdateMode: None
+UpdateCheckMode: None
+CurrentVersion: 2.0-1
+CurrentVersionCode: 1
