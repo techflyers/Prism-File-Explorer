@@ -84,6 +84,17 @@ jobs:
       - name: Remove machine-specific Gradle Java home
         run: sed -i '/^org\.gradle\.java\.home=/d' gradle.properties
 
+      # The 4 GB heap is too small when several :app variants compile at once.
+      # User-level properties override the project's gradle.properties on CI only.
+      - name: Raise Gradle and Kotlin memory limits
+        run: |
+          mkdir -p "$HOME/.gradle"
+          cat >> "$HOME/.gradle/gradle.properties" <<'EOF'
+          org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8
+          kotlin.daemon.jvmargs=-Xmx6g
+          org.gradle.workers.max=2
+          EOF
+
       - name: Check for release signing key
         id: release-signing
         env:
