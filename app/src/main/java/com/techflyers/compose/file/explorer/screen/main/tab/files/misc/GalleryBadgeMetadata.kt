@@ -15,6 +15,7 @@ import java.util.Locale
 
 object GalleryBadgeMetadata {
     private val badgeCache = LruCache<String, String>(512)
+    private val badgeDataCache = LruCache<String, ItemBadgeData>(512)
     private val textPreviewCache = LruCache<String, String>(512)
     private val metadataSemaphore = Semaphore(2)
 
@@ -74,35 +75,43 @@ object GalleryBadgeMetadata {
     }
 
     /**
-     * Returns an `EXT • META` badge (without duplicating file size) suitable for Gallery
-     * top-left badges and Detailed mode right-end metadata badges. For folders, returns the
-     * item count string when enabled.
+     * Returns structured badge fields (`extAndMeta`, `extOnly`, `metaOnly`, `folderCount`)
+     * so every display mode can render any combination of badge slots without duplicating IO.
      */
-    suspend fun getMetaBadge(item: ContentHolder): String? {
-        val key = "meta:${item.uniquePath}:${item.lastModified}:${item.size}:${globalClass.preferencesManager.showFolderContentCount}"
-        badgeCache.get(key)?.let { return it.ifEmpty { null } }
+    suspend fun getItemBadgeData(item: ContentHolder, includeFolderCount: Boolean = true): ItemBadgeData {
+        val countEnabled = includeFolderCount && globalClass.preferencesManager.showFolderContentCount
+        val key = "data:${item.uniquePath}:${item.lastModified}:${item.size}:$countEnabled"
+        badgeDataCache.get(key)?.let { return it }
 
-        val badge = withContext(Dispatchers.IO) {
+        val data = withContext(Dispatchers.IO) {
             if (item.isFolder) {
-                if (!globalClass.preferencesManager.showFolderContentCount) {
-                    ""
+                if (!countEnabled) {
+                    ItemBadgeData()
                 } else {
                     metadataSemaphore.acquire()
                     try {
                         val count = runCatching { item.getContentCount() }.getOrNull()
-                        if (count != null && count.folders + count.files > 0) {
+                        val countStr = if (count != null && count.folders + count.files > 0) {
                             "${count.folders + count.files}"
-                        } else {
-                            ""
-                        }
+                        } else null
+                        ItemBadgeData(folderCount = countStr)
                     } finally {
                         metadataSemaphore.release()
                     }
                 }
             } else {
                 val ext = item.extension.lowercase(Locale.ROOT)
-                val upperExt = ext.uppercase(Locale.ROOT)
+                val upperExt = ext.uppercase(Locale.ROOT).takeIf { it.isNotEmpty() }
+                var apkVerName: String? = null
+                var apkVerCode: String? = null
                 val meta: String? = when {
+                    (ext == FileMimeType.apkFileType || ext in FileMimeType.apkBundleFileType) &&
+                        item is LocalFileHolder -> {
+                        val verPair = readApkVersionInfo(item)
+                        apkVerName = verPair?.first
+                        apkVerCode = verPair?.second
+                        ViewDisplayHelpers.formatApkVersion(apkVerName, apkVerCode, ApkVersionStyle.NAME)
+                    }
                     FileMimeType.videoFileType.contains(ext) && item is LocalFileHolder -> {
                         extractDurationMs(item.file)?.let { formatDuration(it) }
                     }
@@ -126,12 +135,28 @@ object GalleryBadgeMetadata {
                     }
                     else -> null
                 }
-                formatGalleryTopLeftBadge(upperExt, meta).orEmpty()
+                ItemBadgeData(
+                    extAndMeta = formatGalleryTopLeftBadge(upperExt.orEmpty(), meta),
+                    extOnly = upperExt,
+                    metaOnly = meta,
+                    apkVersionName = apkVerName,
+                    apkVersionCode = apkVerCode
+                )
             }
         }
 
-        badgeCache.put(key, badge)
-        return badge.ifEmpty { null }
+        badgeDataCache.put(key, data)
+        return data
+    }
+
+    /**
+     * Returns an `EXT • META` badge (without duplicating file size) suitable for Gallery
+     * top-left badges and Detailed mode right-end metadata badges. For folders, returns the
+     * item count string when enabled.
+     */
+    suspend fun getMetaBadge(item: ContentHolder): String? {
+        val data = getItemBadgeData(item, includeFolderCount = true)
+        return if (item.isFolder) data.folderCount else data.extAndMeta
     }
 
     suspend fun getBadge(item: ContentHolder): String? {
@@ -202,32 +227,59 @@ object GalleryBadgeMetadata {
         return badge.ifEmpty { null }
     }
 
-    suspend fun getTextFirstLine(item: ContentHolder): String? {
+    suspend fun getTextFirstLine(item: ContentHolder, maxLines: Int = 1): String? {
         if (!isTextOrCodeFile(item) || item !is LocalFileHolder || !item.canRead || item.size <= 0L) {
             return null
         }
-        val key = "${item.uniquePath}:${item.lastModified}:${item.size}"
+        val linesWanted = maxLines.coerceIn(1, 3)
+        val key = "${item.uniquePath}:${item.lastModified}:${item.size}:$linesWanted"
         textPreviewCache.get(key)?.let { return it.ifEmpty { null } }
 
         val line = withContext(Dispatchers.IO) {
             runCatching {
                 item.file.inputStream().use { input ->
-                    val buf = ByteArray(2048)
+                    val buf = ByteArray(4096)
                     val read = input.read(buf)
                     if (read <= 0) return@runCatching ""
                     val raw = String(buf, 0, read, Charsets.UTF_8)
                     if (raw.indexOf('\u0000') >= 0) return@runCatching ""
                     raw.lineSequence()
                         .map { it.trim() }
-                        .firstOrNull { it.isNotEmpty() }
-                        ?.take(120)
-                        ?: ""
+                        .filter { it.isNotEmpty() }
+                        .take(linesWanted)
+                        .joinToString("\n")
+                        .take(120 * linesWanted)
                 }
             }.getOrDefault("")
         }
 
         textPreviewCache.put(key, line)
         return line.ifEmpty { null }
+    }
+
+    private suspend fun readApkVersionInfo(item: LocalFileHolder): Pair<String, String>? {
+        val ext = item.extension.lowercase(Locale.ROOT)
+        metadataSemaphore.acquire()
+        return try {
+            if (ext in FileMimeType.apkBundleFileType) {
+                com.techflyers.compose.file.explorer.coil.apk.ApkBundleHelper.loadBundleVersionInfo(item.file)
+            } else {
+                runCatching {
+                    val pm = globalClass.packageManager
+                    val info = pm.getPackageArchiveInfo(item.file.absolutePath, 0) ?: return@runCatching null
+                    val verName = info.versionName.orEmpty()
+                    val verCode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                        info.longVersionCode.toString()
+                    } else {
+                        @Suppress("DEPRECATION")
+                        info.versionCode.toString()
+                    }
+                    if (verName.isNotBlank() || verCode != "0") verName to verCode else null
+                }.getOrNull()
+            }
+        } finally {
+            metadataSemaphore.release()
+        }
     }
 
     private suspend fun extractDurationMs(file: File): Long? {

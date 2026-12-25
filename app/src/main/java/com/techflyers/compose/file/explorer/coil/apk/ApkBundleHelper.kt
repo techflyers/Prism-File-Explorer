@@ -114,6 +114,35 @@ object ApkBundleHelper {
     }
 
     /**
+     * Quickly extracts `(versionName, versionCode)` from a `.apks`, `.xapk`, or `.apkm` bundle,
+     * checking in-memory cache and root `manifest.json`/`info.json` before extracting `base.apk`.
+     */
+    fun loadBundleVersionInfo(bundleFile: File): Pair<String, String>? {
+        if (!bundleFile.exists() || !bundleFile.canRead()) return null
+        val key = cacheKey(bundleFile)
+        memoryMetaCache.get(key)?.let { meta ->
+            if (meta.versionName.isNotBlank() || meta.versionCode.isNotBlank()) {
+                return meta.versionName to meta.versionCode
+            }
+        }
+
+        runCatching {
+            ZipFile(bundleFile).use { zip ->
+                parseManifestOrInfoJson(zip)?.let { (_, _, verName, verCode) ->
+                    if (verName.isNotBlank() || verCode.isNotBlank()) {
+                        return verName to verCode
+                    }
+                }
+            }
+        }
+
+        val info = loadBundleApkInfo(bundleFile, "") ?: return null
+        return if (info.versionName.isNotBlank() || info.versionCode.isNotBlank()) {
+            info.versionName to info.versionCode
+        } else null
+    }
+
+    /**
      * Loads complete [ApkInfo] (including icon, app name, package name, version, SDKs, permissions,
      * and installed status) for `ApkPreviewDialog`.
      */

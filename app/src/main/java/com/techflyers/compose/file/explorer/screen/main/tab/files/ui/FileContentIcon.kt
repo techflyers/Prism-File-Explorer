@@ -251,8 +251,13 @@ private fun getContentIcon(content: ContentHolder): FileContentIcon {
 }
 
 @Composable
-fun FileContentIcon(item: ContentHolder) {
+fun FileContentIcon(
+    item: ContentHolder,
+    iconFraction: Float = 0.7f
+) {
     val context = LocalContext.current
+    val clampedFraction = iconFraction.coerceIn(0.25f, 0.85f)
+    val appBitmapFraction = (clampedFraction + 0.08f).coerceIn(0.32f, 0.85f)
 
     // Check if this folder is an Android app data/obb/media package directory
     val appPackageName = remember(item.uniquePath, item.isFolder) {
@@ -281,7 +286,7 @@ fun FileContentIcon(item: ContentHolder) {
                     contentDescription = item.displayName,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
-                        .fillMaxSize(0.78f)
+                        .fillMaxSize(appBitmapFraction)
                         .clip(RoundedCornerShape(8.dp))
                 )
                 Box(
@@ -353,7 +358,7 @@ fun FileContentIcon(item: ContentHolder) {
         val fileIcon = fileContentIcon.icon
         if (fileIcon is ImageVector) {
             Icon(
-                modifier = Modifier.fillMaxSize(0.7f),
+                modifier = Modifier.fillMaxSize(clampedFraction),
                 imageVector = fileIcon,
                 contentDescription = null,
                 tint = fileContentIcon.iconColor ?: Color.Unspecified
