@@ -147,12 +147,16 @@ jobs:
             :app:testPlayDebugUnitTest \
             :app:testFdroidDebugUnitTest \
             :app:assembleGithubPreRelease \
-            :app:bundlePlayPreRelease \
             :app:assembleFdroidPreRelease \
             :plugins:latex:assembleGithubRelease \
             :plugins:magick:assembleGithubRelease \
             :plugins:vlc:assembleGithubRelease \
             :plugins:office:assembleGithubRelease
+
+          # Build the Play AAB in a separate invocation with ABI splits disabled
+          # (splits.abi conflicts with resource shrinking in bundle tasks; Issue 402800800).
+          ./gradlew --no-daemon --stacktrace -Pabis=all -Pprism.disableAbiSplits=true \
+            :app:bundlePlayPreRelease
 
       - name: Verify ELF hygiene (16 KB alignment & DT_NEEDED)
         run: |
