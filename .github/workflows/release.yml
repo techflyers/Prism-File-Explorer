@@ -393,8 +393,16 @@ jobs:
               echo "::error::Expected AAB not found: $aab"
               exit 1
             fi
-            jarsigner -verify -strict "$aab" >/dev/null
-            if unzip -Z1 "$aab" | grep -qE 'assets/terminal/|libproot\.so|libloader\.so|libloader32\.so|liblink2symlink\.so|libtermux\.so|libtectonic\.so|libvlc\.so|libvlcjni\.so|libc\+\+_shared\.so'; then
+            # Android keys are self-signed, so -strict always exits 4. Allow only that code.
+            rc=0
+            report="$(jarsigner -verify -strict "$aab" 2>&1)" || rc=$?
+            if { [ "$rc" -ne 0 ] && [ "$rc" -ne 4 ]; } || ! grep -q "jar verified" <<<"$report"; then
+              echo "$report"
+              echo "::error::Play AAB signature check failed (jarsigner exit $rc)"
+              exit 1
+            fi
+            entries="$(unzip -Z1 "$aab")"
+            if grep -qE 'assets/terminal/|libproot\.so|libloader\.so|libloader32\.so|liblink2symlink\.so|libtermux\.so|libtectonic\.so|libvlc\.so|libvlcjni\.so|libc\+\+_shared\.so' <<<"$entries"; then
               echo "::error::Play AAB contains forbidden rootfs or excluded native library entries!"
               exit 1
             fi
