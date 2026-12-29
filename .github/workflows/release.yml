@@ -158,7 +158,7 @@ jobs:
     name: Build APKs
     needs: prepare
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 360
     permissions:
       contents: read
     env:
@@ -462,7 +462,7 @@ jobs:
             ALLOW_CPPSHARED=1 ALLOW_LIBVLC=1 scripts/verify-elf-hygiene.sh "${VLC_APKS[@]}"
           fi
 
-          (cd dist && sha256sum ./*.apk ./*.aab 2>/dev/null | sed 's# \./# #' > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          (cd dist && shopt -s nullglob && sha256sum -- *.apk *.aab > SHA256SUMS.txt && cat SHA256SUMS.txt)
           {
             echo "### Artifacts for $TAG"
             echo '```'
