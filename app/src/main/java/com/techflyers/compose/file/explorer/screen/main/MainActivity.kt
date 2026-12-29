@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.AlertDialog
@@ -294,8 +295,15 @@ class MainActivity : BaseActivity() {
                         }
                     ) {
                         val density = androidx.compose.ui.platform.LocalDensity.current
+                        val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
                         val gestureSensitivity = globalClass.preferencesManager.gestureSensitivityPercent
-                        val edgeSwipeThresholdPx = with(density as Density) { 28.dp.toPx() }
+                        val systemGestureLeftPx = androidx.compose.foundation.layout.WindowInsets.systemGestures
+                            .getLeft(density as Density, layoutDirection)
+                        val systemGestureLeftDp = with(density as Density) { systemGestureLeftPx.toDp().value }
+                        val edgeSwipeThresholdPx = with(density as Density) {
+                            com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity
+                                .drawerEdgeZoneDp(systemGestureLeftDp).dp.toPx()
+                        }
                         val openThresholdPx = with(density as Density) {
                             com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity
                                 .scaledDistance(
@@ -305,7 +313,9 @@ class MainActivity : BaseActivity() {
                         }
                         val drawerOpenVelocityPx = com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity
                             .scaledVelocity(
-                                com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity.BASE_DRAWER_VELOCITY_PX,
+                                with(density as Density) {
+                                    com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity.BASE_DRAWER_VELOCITY_DP.dp.toPx()
+                                },
                                 gestureSensitivity
                             )
                         val viewConfiguration = androidx.compose.ui.platform.LocalViewConfiguration.current
@@ -318,7 +328,8 @@ class MainActivity : BaseActivity() {
                                 .pointerInput(
                                     drawerState.isOpen,
                                     globalClass.preferencesManager.disableNavigationGestures,
-                                    gestureSensitivity
+                                    gestureSensitivity,
+                                    edgeSwipeThresholdPx
                                 ) {
                                     if (drawerState.isOpen || globalClass.preferencesManager.disableNavigationGestures) {
                                         return@pointerInput
@@ -341,6 +352,9 @@ class MainActivity : BaseActivity() {
                                             val event = awaitPointerEvent(
                                                 androidx.compose.ui.input.pointer.PointerEventPass.Initial
                                             )
+                                            if (event.changes.count { it.pressed } > 1) {
+                                                return@awaitEachGesture
+                                            }
                                             val change = event.changes.firstOrNull { it.id == down.id }
                                                 ?: event.changes.firstOrNull()
                                                 ?: break
@@ -470,7 +484,10 @@ class MainActivity : BaseActivity() {
 
                             TabsPager(
                                 state = mainActivityState,
-                                extraNestedScrollConnection = autoHideScrollConnection
+                                extraNestedScrollConnection = autoHideScrollConnection,
+                                onOpenDrawer = {
+                                    drawerScope.launch { drawerState.open() }
+                                }
                             )
 
                             if (moveTabsToBottom) {
@@ -550,7 +567,8 @@ class MainActivity : BaseActivity() {
     @Composable
     fun ColumnScope.TabsPager(
         state: MainActivityState,
-        extraNestedScrollConnection: NestedScrollConnection? = null
+        extraNestedScrollConnection: NestedScrollConnection? = null,
+        onOpenDrawer: (() -> Unit)? = null
     ) {
         val manager = globalClass.mainActivityManager
 
@@ -632,6 +650,7 @@ class MainActivity : BaseActivity() {
             }
 
             var overscrollAmount by remember { mutableFloatStateOf(0f) }
+            var leftOverscrollAmount by remember { mutableFloatStateOf(0f) }
             val gestureSensitivity = globalClass.preferencesManager.gestureSensitivityPercent
             val overscrollDensity = androidx.compose.ui.platform.LocalDensity.current
             val threshold = with(overscrollDensity) {
@@ -641,10 +660,17 @@ class MainActivity : BaseActivity() {
                         gestureSensitivity
                     ).dp.toPx()
             }
+            val drawerPullThresholdPx = with(overscrollDensity) {
+                com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity
+                    .scaledDistance(
+                        com.techflyers.compose.file.explorer.screen.main.misc.GestureSensitivity.BASE_DRAWER_PULL_OPEN_DP,
+                        gestureSensitivity
+                    ).dp.toPx()
+            }
             val animationScope = rememberCoroutineScope()
             var isAnimatingBack by remember { mutableStateOf(false) }
 
-            // Gate ALL navigation gestures (swipe-to-switch-tab, swipe-to-new-tab)
+            // Gate ALL navigation gestures (swipe-to-switch-tab, swipe-to-new-tab, swipe-to-open-drawer)
             val gesturesEnabled = !globalClass.preferencesManager.disableNavigationGestures
 
             fun applyExponentialTension(current: Float, addition: Float, threshold: Float): Float {
@@ -657,11 +683,17 @@ class MainActivity : BaseActivity() {
                 }
             }
 
-            val nestedScrollConnection = remember(gesturesEnabled, threshold) {
+            val nestedScrollConnection = remember(gesturesEnabled, threshold, drawerPullThresholdPx, onOpenDrawer) {
                 object : NestedScrollConnection {
                     override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                         if (!gesturesEnabled) return Offset.Zero
+                        val isFirstPage = pagerState.currentPage == 0
                         val isLastPage = pagerState.currentPage == pagerState.pageCount - 1
+                        if (isFirstPage && onOpenDrawer != null && leftOverscrollAmount > 0 && available.x < 0 && !isAnimatingBack) {
+                            val consumeAmount = minOf(abs(available.x), leftOverscrollAmount)
+                            leftOverscrollAmount = maxOf(0f, leftOverscrollAmount - consumeAmount)
+                            return Offset(-consumeAmount, 0f)
+                        }
                         if (isLastPage && overscrollAmount > 0 && available.x > 0 && !isAnimatingBack) {
                             val consumeAmount = minOf(available.x, overscrollAmount)
                             overscrollAmount = maxOf(0f, overscrollAmount - consumeAmount)
@@ -672,7 +704,14 @@ class MainActivity : BaseActivity() {
 
                     override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                         if (!gesturesEnabled) return Offset.Zero
+                        val isFirstPage = pagerState.currentPage == 0
                         val isLastPage = pagerState.currentPage == pagerState.pageCount - 1
+                        if (isFirstPage && onOpenDrawer != null && available.x > 0 && source == NestedScrollSource.UserInput && !isAnimatingBack) {
+                            leftOverscrollAmount = applyExponentialTension(
+                                leftOverscrollAmount, available.x, drawerPullThresholdPx
+                            )
+                            return Offset(available.x, 0f)
+                        }
                         if (isLastPage && available.x < 0 && source == NestedScrollSource.UserInput && !isAnimatingBack) {
                             overscrollAmount = applyExponentialTension(
                                 overscrollAmount, abs(available.x), threshold
@@ -684,7 +723,14 @@ class MainActivity : BaseActivity() {
 
                     override suspend fun onPreFling(available: Velocity): Velocity {
                         if (!gesturesEnabled) return Velocity.Zero
+                        val isFirstPage = pagerState.currentPage == 0
                         val isLastPage = pagerState.currentPage == pagerState.pageCount - 1
+                        if (isFirstPage && onOpenDrawer != null && leftOverscrollAmount > 0 && !isAnimatingBack) {
+                            val shouldOpen = leftOverscrollAmount >= drawerPullThresholdPx && available.x >= 0f
+                            leftOverscrollAmount = 0f
+                            if (shouldOpen) onOpenDrawer()
+                            return Velocity.Zero
+                        }
                         if (isLastPage && overscrollAmount > 0 && !isAnimatingBack) {
                             if (overscrollAmount > threshold) manager.addDefaultOrOverriddenNewTab()
                             isAnimatingBack = true

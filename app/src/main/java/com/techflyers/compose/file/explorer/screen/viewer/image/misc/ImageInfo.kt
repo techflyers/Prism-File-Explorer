@@ -99,7 +99,7 @@ data class ImageInfo(
                 }
             } catch (_: Throwable) {
             }
-            if (file != null && file.exists() && file.length() > 0L && MagickEngine.isInstalled(globalClass)) {
+            if (file != null && file.exists() && file.length() > 0L && MagickEngine.isEngineAvailable(globalClass)) {
                 try {
                     MagickEngine.pingFileBlocking(globalClass, file)?.let { meta ->
                         if (meta.width > 0 && meta.height > 0) {

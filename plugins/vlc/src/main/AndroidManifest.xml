@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Zero storage permissions and no INTERNET: host streams media via ParcelFileDescriptors or content:// URI grants. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <application
+        android:allowBackup="false"
+        android:label="Prism LibVLC Plugin"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
+        <!-- Non-openable dependency plugin: no LAUNCHER icon (host wakes service with FLAG_INCLUDE_STOPPED_PACKAGES). -->
+        <activity
+            android:name=".PluginInfoActivity"
+            android:exported="false" />
+
+        <service
+            android:name=".VlcPlaybackService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.techflyers.prism.plugin.action.VLC_PLAYBACK" />
+            </intent-filter>
+        </service>
+
+        <!-- Fallback Activity strictly for verified host ACTION_PLAY_MEDIA launches (startActivityForResult). -->
+        <activity
+            android:name=".VlcPlayerActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:exported="true"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="com.techflyers.prism.action.PLAY_MEDIA" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="audio/*" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

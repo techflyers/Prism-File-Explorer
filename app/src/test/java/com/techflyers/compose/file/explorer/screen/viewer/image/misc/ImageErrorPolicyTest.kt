@@ -130,5 +130,11 @@ class ImageErrorPolicyTest {
 
         val sandboxMsg = "ImageMagick crashed while processing this damaged image file."
         assertEquals(sandboxMsg, ImageErrorPolicy.formatReadableError(sandboxMsg))
+
+        val pluginTrustMsg = "Plugin unavailable: SecurityException: Caller UID 10312 not trusted: NeedsUserConsent"
+        assertEquals(pluginTrustMsg, ImageErrorPolicy.formatReadableError(pluginTrustMsg))
+
+        val missingCodersMsg = "ImageMagick native coder libraries are not bundled in this plugin build (run plugins/magick/build-native.sh)."
+        assertEquals(missingCodersMsg, ImageErrorPolicy.formatReadableError(missingCodersMsg))
     }
 }

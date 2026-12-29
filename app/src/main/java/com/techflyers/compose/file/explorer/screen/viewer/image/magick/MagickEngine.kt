@@ -12,6 +12,7 @@ import com.techflyers.compose.file.explorer.engine.BaseEngineDownloadWorker
 import com.techflyers.compose.file.explorer.engine.DynamicNativeLoader
 import com.techflyers.compose.file.explorer.engine.OnDemandEngineController
 import com.techflyers.compose.file.explorer.engine.OnDemandEngineStore
+import com.techflyers.compose.file.explorer.plugin.MagickPluginClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -294,6 +295,34 @@ object MagickEngine : OnDemandEngineController(
     @Volatile
     private var lastDecodeError: String? = null
 
+    @Volatile
+    private var pluginAvailableCache: Boolean? = null
+
+    @Volatile
+    private var pluginCacheCheckedAtMs: Long = 0L
+
+    private const val PLUGIN_CACHE_TTL_MS = 3_000L
+
+    fun isPluginAvailable(context: Context): Boolean =
+        MagickPluginClient.isTrustedPluginAvailable(context).also {
+            pluginAvailableCache = it
+            pluginCacheCheckedAtMs = android.os.SystemClock.elapsedRealtime()
+        }
+
+    fun isEngineAvailable(context: Context): Boolean =
+        isInstalled(context) || isPluginAvailable(context)
+
+    fun isEngineAvailableFast(context: Context): Boolean {
+        if (isInstalledFast(context)) return true
+        val now = android.os.SystemClock.elapsedRealtime()
+        val cached = pluginAvailableCache
+        return if (cached != null && now - pluginCacheCheckedAtMs < PLUGIN_CACHE_TTL_MS) {
+            cached
+        } else {
+            isPluginAvailable(context)
+        }
+    }
+
     private val initLock = Any()
     private val decodePermits = Semaphore(1)
     private val lastErrorsByKey = Collections.synchronizedMap(
@@ -330,9 +359,10 @@ object MagickEngine : OnDemandEngineController(
     internal fun tempDir(context: Context): File =
         File(context.applicationContext.cacheDir, "magick_tmp").apply { mkdirs() }
 
-    internal fun writeSecurityPolicy(context: Context) {
-        runCatching {
+    internal fun writeSecurityPolicy(context: Context): Boolean {
+        return runCatching {
             val policyFile = File(configDir(context), "policy.xml")
+            val escapedTmp = xmlEscapeAttr(tempDir(context).absolutePath)
             val content = """
                 <?xml version="1.0" encoding="UTF-8"?>
                 <!DOCTYPE policymap [
@@ -345,11 +375,25 @@ object MagickEngine : OnDemandEngineController(
                   <policy domain="coder" rights="none" pattern="{HTTP,HTTPS,FTP,URL,EPHEMERAL,MSL,MVG,SHOW,WIN,X,VIDEO,TEXT,LABEL,CAPTION,PANGO,TXT,HTML,HTM,SHTML,PS,PS2,PS3,EPS,EPS2,EPS3,EPSF,EPSI,EPT,XPS,CLIPBOARD,FD,INFO,JSON,UIL,C,H}" />
                   <policy domain="coder" rights="write" pattern="PDF" />
                   <policy domain="path" rights="none" pattern="@*" />
-                  <policy domain="resource" name="temporary-path" value="${tempDir(context).absolutePath}"/>
+                  <policy domain="resource" name="temporary-path" value="$escapedTmp"/>
                 </policymap>
             """.trimIndent()
             if (!policyFile.isFile || policyFile.readText() != content) {
                 policyFile.writeText(content)
+            }
+            policyFile.isFile && policyFile.length() > 0L
+        }.getOrDefault(false)
+    }
+
+    internal fun xmlEscapeAttr(value: String): String = buildString(value.length) {
+        for (ch in value) {
+            when (ch) {
+                '&' -> append("&amp;")
+                '"' -> append("&quot;")
+                '\'' -> append("&apos;")
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                else -> append(ch)
             }
         }
     }
@@ -364,8 +408,12 @@ object MagickEngine : OnDemandEngineController(
             if (jniInitialized) return true
 
             val dir = ensureRegistered(appCtx) ?: return false
-            DynamicNativeLoader.registerDirectory(dir)
-            writeSecurityPolicy(appCtx)
+            DynamicNativeLoader.registerDirectory(dir, MagickEngineManifest.requiredFiles)
+            if (!writeSecurityPolicy(appCtx)) {
+                lastInitError = "Failed to write ImageMagick security policy"
+                Log.e(TAG, lastInitError!!)
+                return false
+            }
 
             return runCatching {
                 DynamicNativeLoader.loadLibrary("c++_shared")
@@ -418,7 +466,7 @@ object MagickEngine : OnDemandEngineController(
         uri: Uri? = null,
         explicitPath: String? = null
     ): MagickImageMeta? = withContext(Dispatchers.IO) {
-        if (!isInstalled(context)) return@withContext null
+        if (!isEngineAvailable(context)) return@withContext null
         decodePermits.withPermit {
             withResolvedLocalFile(context, uri, explicitPath) { file ->
                 pingFileBlocking(context, file)
@@ -427,14 +475,32 @@ object MagickEngine : OnDemandEngineController(
     }
 
     suspend fun pingFile(context: Context, file: File): MagickImageMeta? = withContext(Dispatchers.IO) {
-        if (!file.isFile || !isInstalled(context)) return@withContext null
+        if (!file.isFile) return@withContext null
         decodePermits.withPermit {
             pingFileBlocking(context, file)
         }
     }
 
     fun pingFileBlocking(context: Context, file: File): MagickImageMeta? {
-        if (!file.isFile || !isInstalled(context)) return null
+        if (!file.isFile) return null
+        val localInstalled = isInstalled(context)
+        when (val pluginRes = MagickPluginClient.pingResult(context, file)) {
+            is MagickPluginClient.PluginCallResult.Handled -> return pluginRes.value
+            is MagickPluginClient.PluginCallResult.BinaryMissing -> {
+                if (!localInstalled) {
+                    recordError(pluginRes.reason, file = file)
+                    return null
+                }
+            }
+            is MagickPluginClient.PluginCallResult.Error -> {
+                if (!localInstalled) {
+                    recordError(pluginRes.reason, file = file)
+                    return null
+                }
+            }
+            MagickPluginClient.PluginCallResult.NotInstalled -> Unit
+        }
+        if (!localInstalled) return null
         if (!MagickSandboxClient.isInSandboxProcess()) {
             var sandboxErr: String? = null
             val (meta, handled) = MagickSandboxClient.ping(context, file) { sandboxErr = it }
@@ -516,6 +582,43 @@ object MagickEngine : OnDemandEngineController(
         clearError(file = file)
 
         val magickInstalled = isInstalled(context)
+        when (
+            val pluginRes = MagickPluginClient.decodeResult(
+                context = context,
+                file = file,
+                maxDimension = maxDimension,
+                frameIndex = frameIndex,
+                allowBlobFallback = allowBlobFallback
+            )
+        ) {
+            is MagickPluginClient.PluginCallResult.Handled -> {
+                val frame = pluginRes.value
+                if (frame == null) {
+                    recordError("ImageMagick plugin could not decode ${file.name}", file = file)
+                }
+                return frame
+            }
+            is MagickPluginClient.PluginCallResult.BinaryMissing -> {
+                if (!magickInstalled && !EpsPreviewExtractor.isEpsFile(file)) {
+                    recordError(pluginRes.reason, file = file)
+                    return null
+                }
+                if (!magickInstalled) {
+                    recordError(pluginRes.reason, file = file)
+                }
+            }
+            is MagickPluginClient.PluginCallResult.Error -> {
+                if (!magickInstalled && !EpsPreviewExtractor.isEpsFile(file)) {
+                    recordError(pluginRes.reason, file = file)
+                    return null
+                }
+                if (!magickInstalled) {
+                    recordError(pluginRes.reason, file = file)
+                }
+            }
+            MagickPluginClient.PluginCallResult.NotInstalled -> Unit
+        }
+
         if (!magickInstalled && !EpsPreviewExtractor.isEpsFile(file)) {
             return null
         }
@@ -557,10 +660,31 @@ object MagickEngine : OnDemandEngineController(
                     file = file,
                     maxDimension = maxDimension,
                     tiffDecoder = { tempTiff, limit ->
-                        if (ensureLoaded(context)) {
-                            decodeNativeFile(tempTiff, limit, 0, allowBlobFallback)
-                        } else {
-                            null
+                        when (
+                            val pluginRes = MagickPluginClient.decodeResult(
+                                context = context,
+                                file = tempTiff,
+                                maxDimension = limit,
+                                frameIndex = 0,
+                                allowBlobFallback = allowBlobFallback
+                            )
+                        ) {
+                            is MagickPluginClient.PluginCallResult.Handled -> pluginRes.value
+                            is MagickPluginClient.PluginCallResult.BinaryMissing,
+                            is MagickPluginClient.PluginCallResult.Error -> {
+                                if (ensureLoaded(context)) {
+                                    decodeNativeFile(tempTiff, limit, 0, allowBlobFallback)
+                                } else {
+                                    null
+                                }
+                            }
+                            MagickPluginClient.PluginCallResult.NotInstalled -> {
+                                if (ensureLoaded(context)) {
+                                    decodeNativeFile(tempTiff, limit, 0, allowBlobFallback)
+                                } else {
+                                    null
+                                }
+                            }
                         }
                     }
                 )
@@ -627,10 +751,31 @@ object MagickEngine : OnDemandEngineController(
         quality: Int = 92,
         stripMetadata: Boolean = false
     ): MagickOperationResult = withContext(Dispatchers.IO) {
-        if (!ensureLoaded(context)) {
-            return@withContext MagickOperationResult(false, lastInitError ?: "ImageMagick engine is not loaded")
-        }
+        val localInstalled = isInstalled(context)
+        val clampedQuality = quality.coerceIn(10, 100)
         decodePermits.withPermit {
+            when (
+                val pluginRes = MagickPluginClient.encodeFromBitmapResult(
+                    context = context,
+                    bitmap = bitmap,
+                    destFile = destFile,
+                    formatHint = formatHint,
+                    quality = clampedQuality,
+                    stripMetadata = stripMetadata
+                )
+            ) {
+                is MagickPluginClient.PluginCallResult.Handled -> return@withPermit pluginRes.value
+                is MagickPluginClient.PluginCallResult.BinaryMissing -> {
+                    if (!localInstalled) return@withPermit MagickOperationResult(false, pluginRes.reason)
+                }
+                is MagickPluginClient.PluginCallResult.Error -> {
+                    if (!localInstalled) return@withPermit MagickOperationResult(false, pluginRes.reason)
+                }
+                MagickPluginClient.PluginCallResult.NotInstalled -> Unit
+            }
+            if (!ensureLoaded(context)) {
+                return@withPermit MagickOperationResult(false, lastInitError ?: "ImageMagick engine is not loaded")
+            }
             destFile.parentFile?.mkdirs()
             val argbBitmap = ensureArgb8888(bitmap)
             try {
@@ -638,7 +783,7 @@ object MagickEngine : OnDemandEngineController(
                     bitmap = argbBitmap,
                     destPath = destFile.absolutePath,
                     formatHint = formatHint?.takeIf { it.isNotBlank() },
-                    quality = quality.coerceIn(10, 100),
+                    quality = clampedQuality,
                     stripMetadata = stripMetadata
                 )
                 if (err == null && destFile.isFile && destFile.length() > 0L) {
@@ -659,7 +804,7 @@ object MagickEngine : OnDemandEngineController(
         extensionHint: String,
         quality: Int = 92
     ): MagickOperationResult = withContext(Dispatchers.IO) {
-        if (!ensureLoaded(context)) {
+        if (!isEngineAvailable(context)) {
             return@withContext MagickOperationResult(false, lastInitError ?: "ImageMagick engine is not loaded")
         }
         val ext = extensionHint.lowercase(Locale.ROOT).ifBlank { "png" }
@@ -691,11 +836,41 @@ object MagickEngine : OnDemandEngineController(
         explicitSourcePath: String? = null,
         stripMetadata: Boolean = false
     ): MagickOperationResult = withContext(Dispatchers.IO) {
-        if (!isInstalled(context)) {
+        val pluginAvailable = isPluginAvailable(context)
+        val localInstalled = isInstalled(context)
+        if (!pluginAvailable && !localInstalled) {
             return@withContext MagickOperationResult(false, lastInitError ?: "ImageMagick engine is not loaded")
         }
         decodePermits.withPermit {
             withResolvedLocalFile(context, sourceUri, explicitSourcePath) { srcFile ->
+                when (
+                    val pluginRes = MagickPluginClient.convertResult(
+                        context = context,
+                        srcFile = srcFile,
+                        destFile = destFile,
+                        targetFormat = targetFormat,
+                        quality = quality,
+                        maxDimension = maxDimension,
+                        stripMetadata = stripMetadata
+                    )
+                ) {
+                    is MagickPluginClient.PluginCallResult.Handled ->
+                        return@withResolvedLocalFile pluginRes.value
+                    is MagickPluginClient.PluginCallResult.BinaryMissing -> {
+                        if (!localInstalled) {
+                            return@withResolvedLocalFile MagickOperationResult(false, pluginRes.reason)
+                        }
+                    }
+                    is MagickPluginClient.PluginCallResult.Error -> {
+                        if (!localInstalled) {
+                            return@withResolvedLocalFile MagickOperationResult(false, pluginRes.reason)
+                        }
+                    }
+                    MagickPluginClient.PluginCallResult.NotInstalled -> Unit
+                }
+                if (!localInstalled) {
+                    return@withResolvedLocalFile MagickOperationResult(false, lastInitError ?: "ImageMagick engine is not loaded")
+                }
                 if (!MagickSandboxClient.isInSandboxProcess()) {
                     val (sandboxRes, handled) = MagickSandboxClient.convert(
                         context = context,
@@ -795,22 +970,41 @@ object MagickEngine : OnDemandEngineController(
         source: Bitmap,
         strokes: List<MagickDrawStroke>
     ): Bitmap? = withContext(Dispatchers.IO) {
-        if (strokes.isEmpty() || !ensureLoaded(context)) return@withContext null
+        if (strokes.isEmpty() || !isEngineAvailable(context)) return@withContext null
+        val localInstalled = isInstalled(context)
         decodePermits.withPermit {
+            val counts = IntArray(strokes.size) { strokes[it].points.size }
+            val totalPts = counts.sum()
+            val pts = FloatArray(totalPts * 2)
+            val colors = IntArray(strokes.size) { strokes[it].colorArgb }
+            val widths = FloatArray(strokes.size) { strokes[it].strokeWidth }
+            var idx = 0
+            for (s in strokes) {
+                for ((px, py) in s.points) {
+                    pts[idx++] = px
+                    pts[idx++] = py
+                }
+            }
+            when (
+                val pluginRes = MagickPluginClient.drawStrokesResult(
+                    context = context,
+                    source = source,
+                    pathCounts = counts,
+                    pointsXY = pts,
+                    colorsArgb = colors,
+                    strokeWidths = widths
+                )
+            ) {
+                is MagickPluginClient.PluginCallResult.Handled -> return@withPermit pluginRes.value
+                is MagickPluginClient.PluginCallResult.BinaryMissing,
+                is MagickPluginClient.PluginCallResult.Error -> {
+                    if (!localInstalled) return@withPermit null
+                }
+                MagickPluginClient.PluginCallResult.NotInstalled -> Unit
+            }
+            if (!ensureLoaded(context)) return@withPermit null
             val argb = ensureArgb8888(source)
             try {
-                val counts = IntArray(strokes.size) { strokes[it].points.size }
-                val totalPts = counts.sum()
-                val pts = FloatArray(totalPts * 2)
-                val colors = IntArray(strokes.size) { strokes[it].colorArgb }
-                val widths = FloatArray(strokes.size) { strokes[it].strokeWidth }
-                var idx = 0
-                for (s in strokes) {
-                    for ((px, py) in s.points) {
-                        pts[idx++] = px
-                        pts[idx++] = py
-                    }
-                }
                 MagickNativeBridge.nativeDrawStrokes(argb, counts, pts, colors, widths)
             } finally {
                 if (argb !== source) argb.recycle()
@@ -827,8 +1021,33 @@ object MagickEngine : OnDemandEngineController(
         a3: Double,
         a4: Double
     ): Bitmap? = withContext(Dispatchers.IO) {
-        if (!ensureLoaded(context)) return@withContext null
+        if (!isEngineAvailable(context)) return@withContext null
+        val localInstalled = isInstalled(context)
         decodePermits.withPermit {
+            val intArgs = when (opCode) {
+                MagickNativeBridge.OP_CROP -> intArrayOf(a1.toInt(), a2.toInt(), a3.toInt(), a4.toInt())
+                MagickNativeBridge.OP_RESIZE -> intArrayOf(a1.toInt(), a2.toInt())
+                MagickNativeBridge.OP_FILTER -> intArrayOf(a1.toInt())
+                else -> IntArray(0)
+            }
+            val floatArgs = floatArrayOf(a1.toFloat(), a2.toFloat(), a3.toFloat(), a4.toFloat())
+            when (
+                val pluginRes = MagickPluginClient.applyEditOpResult(
+                    context = context,
+                    source = source,
+                    opCode = opCode,
+                    intArgs = intArgs,
+                    floatArgs = floatArgs
+                )
+            ) {
+                is MagickPluginClient.PluginCallResult.Handled -> return@withPermit pluginRes.value
+                is MagickPluginClient.PluginCallResult.BinaryMissing,
+                is MagickPluginClient.PluginCallResult.Error -> {
+                    if (!localInstalled) return@withPermit null
+                }
+                MagickPluginClient.PluginCallResult.NotInstalled -> Unit
+            }
+            if (!ensureLoaded(context)) return@withPermit null
             val argb = ensureArgb8888(source)
             try {
                 MagickNativeBridge.nativeApplyOperation(argb, opCode, a1, a2, a3, a4)

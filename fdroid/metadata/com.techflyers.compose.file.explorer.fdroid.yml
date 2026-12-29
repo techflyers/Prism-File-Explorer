@@ -1,0 +1,119 @@
+Categories:
+  - System
+  - File Manager
+License: GPL-3.0-only
+AuthorName: TechFlyers
+SourceCode: https://github.com/techflyers/Prism-File-Explorer
+IssueTracker: https://github.com/techflyers/Prism-File-Explorer/issues
+Changelog: https://github.com/techflyers/Prism-File-Explorer/releases
+
+AutoName: Prism File Explorer +
+Summary: Modern Material 3 file manager with built-in viewers and archive tools
+
+AntiFeatures:
+  NonFreeNet:
+    en-US: >-
+      Optional cloud file conversion uses the proprietary Convertio API
+      (api.convertio.co) only when the user enters their own API key and
+      explicitly triggers conversion.
+
+Description: |-
+  Prism File Explorer + is a Material 3 file manager built with Jetpack Compose.
+  This F-Droid flavor strips proprietary Google ML Kit OCR (replaced with
+  Tesseract4Android 4.9.0 using pinned SHA-256 tessdata_fast eng.traineddata),
+  removes non-free unRAR code from 7-Zip (PRISM_DISABLE_RAR=ON), and disables
+  runtime native executable/shared-library downloads in favor of standalone
+  source-built companion plugins.
+
+  Built-in features include multi-tab browsing, SMB/SFTP/FTP/WebDAV clients,
+  local FTP & WebShare servers, Media3 audio/video playback, Coil/JXL/AVIF image
+  viewing, MuPDF/androidx.pdf viewing (source-built slim MuPDF), Sora code
+  editor, archive tools (7z, ZIP, TAR, GZ, BZ2, XZ, ZST, LZ4, ISO), APK tools
+  (source-built APKEditor + ARSCLib), optional Shizuku integration, and an
+  optional PRoot/Ubuntu terminal (downloads SHA-256-verified rootfs on opt-in).
+
+  Notes for fdroiddata reviewers:
+  - `app/libs/mupdf-fitz-slim.aar` is deleted in `rm:` and rebuilt from source
+    via `scripts/build-mupdf-slim.sh` using the pinned `mupdf-android-fitz` 1.28.5
+    srclib.
+  - Filament 3D (`1.82.0`, Apache-2.0) is compiled from source via
+    `scripts/build-filament-android.sh` using the pinned `filament` srclib and
+    injected via `-Pprism.filamentAarDir=...` (no runtime download).
+  - `app/src/main/assets/magika/model.onnx` is the Apache-2.0 Google Magika
+    content-type detection model (non-executable ONNX weight data).
+  - `app/build.gradle.kts` still keeps `libvlc-all` Java bindings on the compile
+    classpath; `jniLibs.excludes` drops all of its `.so` libraries and
+    `ALLOW_RUNTIME_ENGINE_DOWNLOAD` is `false` on `fdroid`.
+  - Optional runtime downloads (data only, all HTTPS + SHA-256 pinned):
+    `tesseract-ocr/tessdata_fast` (eng.traineddata, Apache-2.0),
+    `Xenova/all-MiniLM-L6-v2` ONNX semantic-search model (Hugging Face), and
+    `Xed-Editor/Karbon-PackagesX` Ubuntu rootfs for the built-in terminal.
+
+RepoType: git
+Repo: https://github.com/techflyers/Prism-File-Explorer.git
+
+Builds:
+  - versionName: '2.8'
+    versionCode: 20800
+    # Matches release tag v2.8 (replace with full commit SHA if required by fdroiddata).
+    commit: v2.8
+    subdir: app
+    gradle:
+      - fdroid
+    ndk: 28.2.13676358
+    srclibs:
+      # Defined in fdroid/srclibs/mupdf-android-fitz.yml (Prepare initializes submodules).
+      - mupdf-android-fitz@2f0328165b08fd9c91720d95702cbef3a3d35706
+      # Defined in fdroid/srclibs/filament.yml (tag v1.82.0, Apache-2.0).
+      - filament@7784a775b8ccc6ef5c88570c405384dd13924970
+    rm:
+      - app/libs/mupdf-fitz-slim.aar
+      # Strip non-free unRAR source files completely before scanning/building (PRISM_DISABLE_RAR=ON).
+      - sevenzip/src/main/cpp/7zip/CPP/7zip/Archive/Rar
+      - sevenzip/src/main/cpp/7zip/CPP/7zip/Compress/Rar1Decoder.cpp
+      - sevenzip/src/main/cpp/7zip/CPP/7zip/Compress/Rar1Decoder.h
+      - sevenzip/src/main/cpp/7zip/CPP/7zip/Compress/Rar2Decoder.cpp
+      - sevenzip/src/main/cpp/7zip/CPP/7zip/Compress/Rar2Decoder.h
+      - sevenzip/src/main/cpp/7zip/CPP/7zip/Compress/Rar3Decoder.cpp
+      - sevenzip/src/main/cpp/7zip/CPP/7zip/Compress/Rar3Decoder.h
+      - sevenzip/src/main/cpp/7zip/CPP/7zip/Compress/Rar3Vm.cpp
+      - sevenzip/src/main/cpp/7zip/CPP/7zip/Compress/Rar3Vm.h
+      - sevenzip/src/main/cpp/7zip/CPP/7zip/Compress/Rar5Decoder.cpp
+      - sevenzip/src/main/cpp/7zip/CPP/7zip/Compress/Rar5Decoder.h
+      - sevenzip/src/main/cpp/7zip/CPP/7zip/Compress/RarCodecsRegister.cpp
+      - sevenzip/src/main/cpp/7zip/CPP/7zip/Crypto/Rar20Crypto.cpp
+      - sevenzip/src/main/cpp/7zip/CPP/7zip/Crypto/Rar20Crypto.h
+      - sevenzip/src/main/cpp/7zip/CPP/7zip/Crypto/Rar5Aes.cpp
+      - sevenzip/src/main/cpp/7zip/CPP/7zip/Crypto/Rar5Aes.h
+      - sevenzip/src/main/cpp/7zip/CPP/7zip/Crypto/RarAes.cpp
+      - sevenzip/src/main/cpp/7zip/CPP/7zip/Crypto/RarAes.h
+      - sevenzip/src/main/cpp/7zip/DOC/unRarLicense.txt
+    output: build/outputs/apk/fdroid/release/app-fdroid-universal-release.apk
+    gradleprops:
+      - abis=all
+      # After companion plugins are published on F-Droid, pin their SHA-256 certs here:
+      # - prism.pluginCerts.fdroid=<magick_sha256>,<latex_sha256>,<vlc_sha256>
+    sudo:
+      - apt-get update
+      - apt-get install -y --no-install-recommends build-essential clang cmake libc++-dev libc++abi-dev libglu1-mesa-dev libxi-dev libxcomposite-dev libxxf86vm-dev ninja-build python3 git unzip zip
+    prebuild:
+      - sed -i '/^org\.gradle\.java\.home=/d' ../gradle.properties
+    build:
+      - >-
+        cd .. &&
+        MUPDF_SRC_DIR=$$mupdf-android-fitz$$
+        ABIS="arm64-v8a armeabi-v7a x86_64"
+        OUT_AAR="$PWD/app/libs/mupdf-fitz-slim.aar"
+        bash scripts/build-mupdf-slim.sh &&
+        FILAMENT_OUT="$PWD/.fdroid-native/filament-aars" &&
+        FILAMENT_SRC_DIR=$$filament$$
+        ABIS="arm64-v8a armeabi-v7a x86_64"
+        OFFLINE=1
+        bash scripts/build-filament-android.sh "$FILAMENT_OUT" &&
+        printf '\nprism.filamentAarDir=%s\n' "$FILAMENT_OUT" >> gradle.properties
+
+# Do not enable AutoUpdateMode until tag naming and fdroiddata MR pass initial review.
+AutoUpdateMode: None
+UpdateCheckMode: Tags
+CurrentVersion: '2.8'
+CurrentVersionCode: 20800

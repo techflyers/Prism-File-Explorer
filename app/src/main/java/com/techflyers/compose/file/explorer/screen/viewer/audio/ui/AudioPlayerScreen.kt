@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.media.AudioManager
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import com.techflyers.compose.file.explorer.common.copyToClipboard
 import com.techflyers.compose.file.explorer.common.showMsg
 import androidx.annotation.OptIn
@@ -159,6 +160,8 @@ import com.techflyers.compose.file.explorer.common.ui.Space
 import com.techflyers.compose.file.explorer.screen.viewer.audio.AudioPlayerInstance
 import com.techflyers.compose.file.explorer.screen.viewer.audio.model.AudioMetadata
 import com.techflyers.compose.file.explorer.screen.viewer.audio.model.AudioPlayerColorScheme
+import com.techflyers.compose.file.explorer.plugin.VlcPluginClient
+import com.techflyers.compose.file.explorer.plugin.VlcPluginLauncher
 import com.techflyers.compose.file.explorer.screen.viewer.media.vlc.LibVlcDownloadDialog
 import com.techflyers.compose.file.explorer.screen.viewer.media.vlc.VlcEngine
 import androidx.compose.foundation.lazy.LazyColumn
@@ -323,8 +326,38 @@ fun MusicPlayerScreen(
         !showPlaylist && !showMetadataSheet && !showTrackInfoDialog && !showDeleteConfirmationDialog &&
         playerState.playbackErrorTitle == null && !playerState.showLibVlcDownloadDialog
 
+    BackHandler(enabled = isEqualizerVisible) {
+        audioPlayerInstance.toggleEqualizer()
+    }
+
     val currentTrackUri = audioPlayerInstance.playlist.getOrNull(playerState.currentTrackIndex)
         ?: audioPlayerInstance.uri
+
+    val vlcPluginLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val parsed = VlcPluginLauncher.parseResult(result.data) ?: return@rememberLauncherForActivityResult
+        audioPlayerInstance.restoreAfterVlcActivityFallback(
+            context = context,
+            positionMs = parsed.positionMs,
+            completed = parsed.completed
+        )
+    }
+
+    LaunchedEffect(playerState.pendingVlcActivityFallback) {
+        if (!playerState.pendingVlcActivityFallback) return@LaunchedEffect
+        audioPlayerInstance.consumeVlcActivityFallback()
+        val pluginIntent = VlcPluginLauncher.buildPlayIntent(
+            context = context,
+            mediaUri = currentTrackUri,
+            mimeType = "audio/*",
+            title = metadata.title.ifBlank { currentTrackUri.lastPathSegment.orEmpty() },
+            startPositionMs = playerState.currentPosition
+        )
+        if (pluginIntent != null) {
+            vlcPluginLauncher.launch(pluginIntent)
+        }
+    }
 
     // Initialize player
     LaunchedEffect(audioPlayerInstance.uri) {
@@ -347,8 +380,18 @@ fun MusicPlayerScreen(
 
     val errTitle = playerState.playbackErrorTitle
     if (errTitle != null && !playerState.showLibVlcDownloadDialog) {
+        val vlcHeadlessReady = VlcPluginClient.isHeadlessPluginAvailable(context)
+        val vlcActivityReady = VlcPluginLauncher.isTrustedPluginAvailable(context)
+        val vlcPluginReady = vlcHeadlessReady || vlcActivityReady
+        val vlcInProcessReady = com.techflyers.compose.file.explorer.BuildConfig.ALLOW_RUNTIME_ENGINE_DOWNLOAD &&
+            VlcEngine.isInstalled(context)
         val vlcAction = if (!playerState.isUsingLibVlc) {
-            if (VlcEngine.isInstalled(context)) "Play with LibVLC" else "Download LibVLC (SW Decoder)…"
+            when {
+                vlcPluginReady -> "Play in LibVLC Plugin"
+                vlcInProcessReady -> "Play with LibVLC"
+                com.techflyers.compose.file.explorer.BuildConfig.ALLOW_RUNTIME_ENGINE_DOWNLOAD -> "Download LibVLC (SW Decoder)…"
+                else -> "Get LibVLC Plugin…"
+            }
         } else null
 
         AudioPlaybackErrorDialog(

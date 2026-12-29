@@ -67,10 +67,11 @@ object TarGzBinaryExtractor {
 
         try {
             transport.openGet(target.url, rangeHeader = null).use { resp ->
-                val effectiveTotal = resp.contentLength.takeIf { it > 0L } ?: totalBytes
+                val effectiveTotal = resp.contentLength.takeIf { it in 1L..target.archiveSizeBytes } ?: totalBytes
                 val countingRaw = CountingDigestInputStream(
                     input = resp.inputStream,
                     digest = archiveDigest,
+                    maxBytes = target.archiveSizeBytes,
                     onBytes = { readTotal ->
                         onProgress(
                             readTotal.coerceAtMost(effectiveTotal),
@@ -90,7 +91,16 @@ object TarGzBinaryExtractor {
                     if (isCancelled()) throw CancellationException("Cancelled")
                     val entry = tar.nextEntry ?: break
                     val normalizedName = entry.name.removePrefix("./")
-                    if (entry.isDirectory || normalizedName != normalizedWantedEntry) {
+                    // Commons Compress TarArchiveEntry.isFile() returns true for symlinks/hardlinks/FIFOs/devices,
+                    // so explicitly require a plain regular file entry.
+                    val isRegularFile = entry.isFile &&
+                        !entry.isDirectory &&
+                        !entry.isSymbolicLink &&
+                        !entry.isLink &&
+                        !entry.isFIFO &&
+                        !entry.isCharacterDevice &&
+                        !entry.isBlockDevice
+                    if (!isRegularFile || normalizedName != normalizedWantedEntry) {
                         continue
                     }
                     found = true
@@ -99,6 +109,11 @@ object TarGzBinaryExtractor {
                             if (isCancelled()) throw CancellationException("Cancelled")
                             val r = tar.read(buf)
                             if (r == -1) break
+                            if (written + r > target.uncompressedSizeBytes) {
+                                throw IOException(
+                                    "Extracted size exceeds limit for ${target.outputFileName}: expected ${target.uncompressedSizeBytes}"
+                                )
+                            }
                             out.write(buf, 0, r)
                             binaryDigest.update(buf, 0, r)
                             written += r
@@ -153,6 +168,7 @@ object TarGzBinaryExtractor {
     private class CountingDigestInputStream(
         input: InputStream,
         private val digest: MessageDigest,
+        private val maxBytes: Long,
         private val onBytes: (Long) -> Unit
     ) : FilterInputStream(input) {
         var bytesRead: Long = 0L
@@ -161,6 +177,9 @@ object TarGzBinaryExtractor {
         override fun read(): Int {
             val b = super.read()
             if (b != -1) {
+                if (bytesRead + 1L > maxBytes) {
+                    throw IOException("Archive stream exceeded expected size ($maxBytes bytes)")
+                }
                 digest.update(b.toByte())
                 bytesRead++
                 onBytes(bytesRead)
@@ -171,6 +190,9 @@ object TarGzBinaryExtractor {
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             val n = super.read(b, off, len)
             if (n > 0) {
+                if (bytesRead + n > maxBytes) {
+                    throw IOException("Archive stream exceeded expected size ($maxBytes bytes)")
+                }
                 digest.update(b, off, n)
                 bytesRead += n
                 onBytes(bytesRead)

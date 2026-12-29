@@ -1009,10 +1009,10 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                     val shouldUseMagick = ((forceMagickSwGlobal || forceMagickIntent) && bypassMagickByUri[uriKey] != true) ||
                         (forceMagickByUri[uriKey] == true)
                     val frameIndex = frameIndexByUri[uriKey] ?: 0
-                    val magickInstalled = MagickEngine.isInstalled(context)
+                    val magickInstalled = MagickEngine.isEngineAvailable(context)
 
                     LaunchedEffect(pageUri, shouldUseMagick, frameIndex, magickRetryNonce, magickInstalled, preflightChecked) {
-                        if (!preflightChecked || isError) return@LaunchedEffect
+                        if (!preflightChecked || (isError && !magickMissingError)) return@LaunchedEffect
                         if (!shouldUseMagick) {
                             magickBitmap = null
                             usingMagickByUri[uriKey] = false
@@ -1024,7 +1024,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                             }
                             return@LaunchedEffect
                         }
-                        if (!MagickEngine.isInstalled(context)) {
+                        if (!MagickEngine.isEngineAvailable(context)) {
                             if (forceMagickSwGlobal && !forceMagickIntent && forceMagickByUri[uriKey] != true && magickFallbackPolicy == 2) {
                                 bypassMagickByUri[uriKey] = true
                                 return@LaunchedEffect
@@ -1078,9 +1078,15 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                                 imageDimensions = "${decoded.originalWidth}" to "${decoded.originalHeight}"
                             }
                         } else if (forceMagickSwGlobal && !forceMagickIntent && forceMagickByUri[uriKey] != true) {
-                            // Global MAGICK preference couldn't decode; record native error and fall back cleanly to built-in Coil.
-                            magickFailedError = MagickEngine.lastErrorFor(uri = pageUri, explicitPath = targetPath)
+                            // Global MAGICK preference couldn't decode; record native/plugin error and fall back cleanly to built-in Coil.
+                            val fallbackReason = MagickEngine.lastErrorFor(uri = pageUri, explicitPath = targetPath)
                                 ?: "ImageMagick could not decode this image."
+                            magickFailedError = fallbackReason
+                            if (fallbackReason.contains("not bundled in this plugin build", ignoreCase = true) ||
+                                fallbackReason.contains("not trusted", ignoreCase = true)
+                            ) {
+                                globalClass.showMsg("$fallbackReason Falling back to built-in viewer.")
+                            }
                             bypassMagickByUri[uriKey] = true
                             usingMagickByUri[uriKey] = false
                             renderBackendByUri[uriKey] = ImageRenderBackend.UNKNOWN
@@ -1220,7 +1226,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                                                 return@listener
                                             }
                                             if (!shouldUseMagick && imageDecoderMode != ImageDecoderMode.BUILTIN) {
-                                                if (MagickEngine.isInstalled(context) && magickFallbackPolicy != 2) {
+                                                if (MagickEngine.isEngineAvailable(context) && magickFallbackPolicy != 2) {
                                                     forceMagickByUri[uriKey] = true
                                                     isLoading = true
                                                     isError = false
@@ -1486,7 +1492,7 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                     forceMagickByUri[key] = false
                     bypassMagickByUri[key] = true
                     renderBackendByUri[key] = ImageRenderBackend.UNKNOWN
-                } else if (MagickEngine.isInstalled(context)) {
+                } else if (MagickEngine.isEngineAvailable(context)) {
                     bypassMagickByUri[key] = false
                     forceMagickByUri[key] = true
                     renderBackendByUri[key] = ImageRenderBackend.UNKNOWN

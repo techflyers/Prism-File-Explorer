@@ -8,12 +8,21 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.OverscrollConfiguration
 import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.animateScrollBy
+import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.BadgeContent
+import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.BadgeSizeStyle
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.GalleryBadgeMetadata
+import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.GalleryFilenameBackdrop
+import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.GalleryFilenamePosition
+import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.ItemBadgeData
+import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.ViewDisplayHelpers
+import com.techflyers.compose.file.explorer.screen.main.tab.files.ui.dialog.StyledViewBadge
+import com.techflyers.compose.file.explorer.common.formatRelativeTime
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.DisposableEffect
 import kotlinx.coroutines.delay
@@ -57,6 +66,8 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.FilterAltOff
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
@@ -127,6 +138,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
@@ -153,6 +165,9 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.coil.buildThum
 import com.techflyers.compose.file.explorer.screen.main.tab.files.coil.canUseCoil
 import com.techflyers.compose.file.explorer.screen.main.tab.files.coil.thumbnailGateVersion
 import kotlin.math.roundToInt
+import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType.apkBundleFileType
+import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType.apkFileType
+import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType.audioFileType
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType.imageFileType
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType.videoFileType
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.ViewConfigs
@@ -1223,7 +1238,7 @@ private fun FilesListDetailed(
                     Spacer(modifier = Modifier.weight(1f))
                 }
             }
-            if (globalClass.preferencesManager.showFileListDivider) {
+            if (ViewDisplayHelpers.resolveDividerVisible(viewConfigs.detailedDividerMode, globalClass.preferencesManager.showFileListDivider)) {
                 HorizontalDivider(
                     thickness = 0.5.dp,
                     color = colorScheme.outlineVariant.copy(alpha = 0.4f)
@@ -1244,17 +1259,37 @@ private fun DetailedFileItem(
     viewConfigs: ViewConfigs
 ) {
     val itemPath = item.uniquePath
+    val prefs = globalClass.preferencesManager
     val isSelected = tab.dragSelectionVersion >= 0 && tab.selectedFiles.containsKey(itemPath)
     val isHighlighted = tab.highlightedFiles.contains(itemPath)
     val previewSizeDp = (38 + viewConfigs.itemSize * 6).dp
-    var firstLineSnippet by remember(itemPath, item.lastModified, item.size) { mutableStateOf<String?>(null) }
-    var metaDetails by remember(itemPath, item.lastModified, item.size, globalClass.preferencesManager.showFolderContentCount) { mutableStateOf<String?>(null) }
+    val cornerDp = viewConfigs.thumbnailCornerStyle.radiusDp.dp
+    val verticalPadDp = ViewDisplayHelpers.resolveDetailedVerticalPaddingDp(viewConfigs.itemSpacing).dp
+    val snippetLines = viewConfigs.detailedTextSnippetLines.coerceIn(1, 3)
+    val needsBadgeData = ViewDisplayHelpers.badgeNeedsAsyncMetadata(viewConfigs.detailedRightBadge) ||
+        viewConfigs.detailedShowExtraMeta ||
+        (item.isFolder && viewConfigs.detailedShowFolderCount)
+    val showSourceBadge = viewConfigs.showSourceFolderBadges && tab.activeFolder is VirtualFileHolder && prefs.showSourceBadges
+    val sourceInfo = if (showSourceBadge) {
+        remember(itemPath) { SourceFolderResolver.resolve(item) }
+    } else null
 
-    LaunchedEffect(itemPath, item.lastModified, item.size, globalClass.preferencesManager.showFolderContentCount) {
-        if (GalleryBadgeMetadata.isTextOrCodeFile(item)) {
-            firstLineSnippet = GalleryBadgeMetadata.getTextFirstLine(item)
+    var firstLineSnippet by remember(itemPath, item.lastModified, item.size, viewConfigs.detailedShowTextSnippet, snippetLines) {
+        mutableStateOf<String?>(null)
+    }
+    var badgeData by remember(itemPath, item.lastModified, item.size, needsBadgeData, prefs.showFolderContentCount, viewConfigs.detailedShowFolderCount) {
+        mutableStateOf<ItemBadgeData?>(null)
+    }
+
+    LaunchedEffect(itemPath, item.lastModified, item.size, viewConfigs.detailedShowTextSnippet, snippetLines, needsBadgeData, prefs.showFolderContentCount, viewConfigs.detailedShowFolderCount) {
+        if (viewConfigs.detailedShowTextSnippet && GalleryBadgeMetadata.isTextOrCodeFile(item)) {
+            firstLineSnippet = GalleryBadgeMetadata.getTextFirstLine(item, snippetLines)
+        } else {
+            firstLineSnippet = null
         }
-        metaDetails = GalleryBadgeMetadata.getMetaBadge(item)
+        badgeData = if (needsBadgeData) {
+            GalleryBadgeMetadata.getItemBadgeData(item, includeFolderCount = viewConfigs.detailedShowFolderCount)
+        } else null
     }
 
     fun toggleSelection() {
@@ -1296,44 +1331,47 @@ private fun DetailedFileItem(
                     toggleSelection()
                 }
             )
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = verticalPadDp),
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(previewSizeDp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(colorScheme.surfaceContainerLow),
-            contentAlignment = Alignment.Center
-        ) {
-            FileIcon(
-                item = item,
-                size = previewSizeDp,
-                viewConfigs = viewConfigs.copy(viewType = ViewType.LIST, galleryMode = false),
-                onClick = {
-                    if (tab.selectedFiles.isNotEmpty()) {
-                        toggleSelection()
-                    } else if (item.isFile()) {
-                        tab.openFile(context, item)
-                    } else {
-                        tab.openFolder(item)
+        if (viewConfigs.detailedShowPreview) {
+            Box(
+                modifier = Modifier
+                    .size(previewSizeDp)
+                    .clip(RoundedCornerShape(cornerDp))
+                    .background(colorScheme.surfaceContainerLow),
+                contentAlignment = Alignment.Center
+            ) {
+                FileIcon(
+                    item = item,
+                    size = previewSizeDp,
+                    viewConfigs = viewConfigs.copy(viewType = ViewType.LIST, galleryMode = false),
+                    onClick = {
+                        if (tab.selectedFiles.isNotEmpty()) {
+                            toggleSelection()
+                        } else if (item.isFile()) {
+                            tab.openFile(context, item)
+                        } else {
+                            tab.openFolder(item)
+                        }
+                    },
+                    sourceInfo = sourceInfo,
+                    isLastVisited = isHighlighted && !isSelected
+                )
+                if (isSelected) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(colorScheme.surface.copy(alpha = 0.5f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            tint = colorScheme.primary,
+                            contentDescription = null
+                        )
                     }
-                },
-                isLastVisited = isHighlighted && !isSelected
-            )
-            if (isSelected) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(colorScheme.surface.copy(alpha = 0.5f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        tint = colorScheme.primary,
-                        contentDescription = null
-                    )
                 }
             }
         }
@@ -1342,8 +1380,18 @@ private fun DetailedFileItem(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
+            val (displayNameText, nameIsFolderLike) = ViewDisplayHelpers.formatDisplayName(
+                displayName = item.displayName,
+                extension = item.extension,
+                isFolder = item.isFolder,
+                extMode = viewConfigs.extensionDisplayMode,
+                globalHideExt = prefs.hideFileExtensions,
+                stripWhenBadged = false,
+                visibleBadgesShowExt = false
+            )
+            val nameAlign = ViewDisplayHelpers.resolveTextAlign(viewConfigs.filenameAlignment, TextAlign.Start)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (tab.isPinned(item)) {
+                if (viewConfigs.showPinIndicator && tab.isPinned(item)) {
                     Icon(
                         imageVector = Icons.Rounded.PushPin,
                         contentDescription = "Pinned",
@@ -1354,80 +1402,100 @@ private fun DetailedFileItem(
                     )
                 }
                 MiddleEllipsisText(
-                    text = item.displayName,
-                    isFolder = item.isFolder,
+                    text = displayNameText,
+                    isFolder = nameIsFolderLike,
                     isSelected = isSelected,
                     fontSize = FileItemSizeMap.getFontSize(viewConfigs.itemSize).sp,
                     fontWeight = FontWeight.SemiBold,
                     fontStyle = FontStyle.Normal,
-                    maxLines = viewConfigs.filenameMaxLines.coerceAtLeast(2),
-                    textAlign = TextAlign.Start,
+                    maxLines = viewConfigs.filenameMaxLines.coerceAtLeast(1),
+                    textAlign = nameAlign,
                     color = if (isSelected || isHighlighted) colorScheme.primary else colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
             }
 
-            if (!firstLineSnippet.isNullOrBlank()) {
+            if (viewConfigs.detailedShowTextSnippet && !firstLineSnippet.isNullOrBlank()) {
                 Text(
                     text = firstLineSnippet!!,
                     style = MaterialTheme.typography.labelMedium,
                     fontStyle = FontStyle.Italic,
                     color = colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = snippetLines,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val dateLabel = if (item.lastModified > 0L) {
-                    com.techflyers.compose.file.explorer.common.formatRelativeTime(
-                        timestampMs = item.lastModified,
-                        futureOrFallback = { item.lastModified.toFormattedDate() }
-                    )
-                } else ""
-                val sizeLabel = if (item.isFolder) {
-                    formatFolderItemCount(metaDetails)
-                } else {
-                    item.size.toFormattedSize()
-                }
-                Text(
-                    text = listOf(sizeLabel, dateLabel).filter { it.isNotEmpty() }.joinToString(" • "),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+            val dateLabel = if (viewConfigs.detailedShowDate) {
+                ViewDisplayHelpers.resolveDateText(
+                    timestampMs = item.lastModified,
+                    style = viewConfigs.dateDisplayStyle,
+                    modeDefaultRelative = true,
+                    formatRelative = { ts ->
+                        formatRelativeTime(
+                            timestampMs = ts,
+                            futureOrFallback = { ts.toFormattedDate() }
+                        )
+                    },
+                    formatFull = { ts -> ts.toFormattedDate() }
                 )
-                val rightMetaBadge = if (!item.isFolder) {
-                    metaDetails?.takeIf { it.isNotBlank() }
-                        ?: item.extension.takeIf { it.isNotEmpty() }?.uppercase()
-                } else null
-                if (rightMetaBadge != null) {
-                    Surface(
-                        color = colorScheme.secondaryContainer,
-                        shape = RoundedCornerShape(6.dp)
-                    ) {
-                        Text(
+            } else ""
+            val sizeLabel = if (item.isFolder) {
+                if (viewConfigs.detailedShowFolderCount) formatFolderItemCount(badgeData?.folderCount) else ""
+            } else {
+                if (viewConfigs.detailedShowSize) item.size.toFormattedSize() else ""
+            }
+            val inlineMetaLabel = if (!item.isFolder && viewConfigs.detailedShowExtraMeta) {
+                if (item.extension.lowercase() == apkFileType || item.extension.lowercase() in apkBundleFileType) {
+                    ViewDisplayHelpers.formatApkVersion(badgeData?.apkVersionName, badgeData?.apkVersionCode, viewConfigs.apkVersionStyle).orEmpty()
+                } else {
+                    badgeData?.metaOnly.orEmpty()
+                }
+            } else ""
+            val metaText = listOf(sizeLabel, inlineMetaLabel, dateLabel).filter { it.isNotEmpty() }.joinToString(" • ")
+            val rightMetaBadge = ViewDisplayHelpers.formatBadgeText(
+                content = viewConfigs.detailedRightBadge,
+                isFolder = item.isFolder,
+                extension = item.extension,
+                badgeData = badgeData,
+                sizeText = item.size.toFormattedSize(),
+                dateText = dateLabel.ifEmpty { if (item.lastModified > 0L) item.lastModified.toFormattedDate() else null },
+                showFolderCount = viewConfigs.detailedShowFolderCount,
+                apkVersionStyle = viewConfigs.apkVersionStyle
+            )
+            val showHiddenIcon = viewConfigs.showHiddenIndicator && item.uniquePath in prefs.manuallyHiddenPaths
+
+            if (metaText.isNotEmpty() || rightMetaBadge != null || showHiddenIcon) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = metaText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (rightMetaBadge != null) {
+                        StyledViewBadge(
                             text = rightMetaBadge,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colorScheme.onSecondaryContainer,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            style = viewConfigs.detailedBadgeStyle,
+                            sizeStyle = BadgeSizeStyle.COMPACT,
+                            opacityPercent = 95,
+                            effectiveCols = 1
                         )
                     }
-                }
-                if (item.uniquePath in globalClass.preferencesManager.manuallyHiddenPaths) {
-                    Icon(
-                        imageVector = Icons.Rounded.VisibilityOff,
-                        contentDescription = "Manually hidden",
-                        tint = colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        modifier = Modifier.size(14.dp)
-                    )
+                    if (showHiddenIcon) {
+                        Icon(
+                            imageVector = Icons.Rounded.VisibilityOff,
+                            contentDescription = "Manually hidden",
+                            tint = colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
                 }
             }
         }
@@ -2047,7 +2115,8 @@ private fun ColumnFileItem(
     val currentItemPath = item.uniquePath
     val isSelected = tab.dragSelectionVersion >= 0 && tab.selectedFiles.containsKey(currentItemPath)
     val isHighlighted = tab.highlightedFiles.contains(currentItemPath)
-    val sizeTintEnabled = globalClass.preferencesManager.sizeTintEnabled
+    val sizeTintEnabled = viewConfigs.showSizeTint && globalClass.preferencesManager.sizeTintEnabled
+    val prefs = globalClass.preferencesManager
 
     fun toggleSelection() {
         val selecting = !isSelected
@@ -2066,12 +2135,22 @@ private fun ColumnFileItem(
         }
     }
 
-    val showSourceBadge = tab.activeFolder is VirtualFileHolder && globalClass.preferencesManager.showSourceBadges
+    val showSourceBadge = viewConfigs.showSourceFolderBadges && tab.activeFolder is VirtualFileHolder && prefs.showSourceBadges
     val sourceInfo = if (showSourceBadge) {
         remember(currentItemPath) {
             SourceFolderResolver.resolve(item)
         }
     } else null
+
+    val needsListBadgeData = ViewDisplayHelpers.badgeNeedsAsyncMetadata(viewConfigs.listRightBadge)
+    var listBadgeData by remember(currentItemPath, item.lastModified, item.size, needsListBadgeData, prefs.showFolderContentCount, viewConfigs.listShowFolderCount) {
+        mutableStateOf<ItemBadgeData?>(null)
+    }
+    LaunchedEffect(currentItemPath, item.lastModified, item.size, needsListBadgeData, prefs.showFolderContentCount, viewConfigs.listShowFolderCount) {
+        listBadgeData = if (needsListBadgeData) {
+            GalleryBadgeMetadata.getItemBadgeData(item, includeFolderCount = viewConfigs.listShowFolderCount)
+        } else null
+    }
 
     val activeDragSession = tab.dragDropSession ?: globalClass.mainActivityManager.activeDragSourceTab?.dragDropSession
     val isDropHovered = item.isFolder && activeDragSession?.hoveredTargetDirectory == currentItemPath
@@ -2086,6 +2165,15 @@ private fun ColumnFileItem(
     }
 
     val tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+    val verticalSpaceDp = ViewDisplayHelpers.resolveListVerticalSpaceDp(
+        viewConfigs.itemSpacing,
+        FileItemSizeMap.getSpace(viewConfigs.itemSize).toFloat()
+    ).dp
+    val showDivider = ViewDisplayHelpers.resolveDividerVisible(
+        viewConfigs.listDividerMode,
+        prefs.showFileListDivider
+    )
+
     Column(
         Modifier
             .fillMaxWidth()
@@ -2132,35 +2220,40 @@ private fun ColumnFileItem(
                 }
             }
     ) {
-        Space(size = FileItemSizeMap.getSpace(viewConfigs.itemSize).dp)
+        Space(size = verticalSpaceDp)
 
         Row(
             Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            FileIcon(
-                item = item,
-                size = FileItemSizeMap.getIconSize(viewConfigs.itemSize).dp,
-                viewConfigs = viewConfigs,
-                onClick = { toggleSelection() },
-                sourceInfo = sourceInfo,
-                isLastVisited = isHighlighted && !isSelected
-            )
+            if (viewConfigs.listShowIcons) {
+                FileIcon(
+                    item = item,
+                    size = FileItemSizeMap.getIconSize(viewConfigs.itemSize).dp,
+                    viewConfigs = viewConfigs,
+                    onClick = { toggleSelection() },
+                    sourceInfo = sourceInfo,
+                    isLastVisited = isHighlighted && !isSelected
+                )
 
-            Space(size = 8.dp)
+                Space(size = 8.dp)
+            }
 
             Column(Modifier.weight(1f)) {
                 val fontSize = FileItemSizeMap.getFontSize(viewConfigs.itemSize)
-                // Hide extension from display name if setting is enabled
-                val prefs = globalClass.preferencesManager
-                val displayText = if (prefs.hideFileExtensions && item.isFile() && item.extension.isNotEmpty()) {
-                    item.displayName.substringBeforeLast(".")
-                } else {
-                    item.displayName
-                }
+                val (displayText, treatAsFolder) = ViewDisplayHelpers.formatDisplayName(
+                    displayName = item.displayName,
+                    extension = item.extension,
+                    isFolder = item.isFolder,
+                    extMode = viewConfigs.extensionDisplayMode,
+                    globalHideExt = prefs.hideFileExtensions,
+                    stripWhenBadged = false,
+                    visibleBadgesShowExt = false
+                )
+                val nameAlign = ViewDisplayHelpers.resolveTextAlign(viewConfigs.filenameAlignment, TextAlign.Start)
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (tab.isPinned(item)) {
+                    if (viewConfigs.showPinIndicator && tab.isPinned(item)) {
                         Icon(
                             imageVector = Icons.Rounded.PushPin,
                             contentDescription = "Pinned",
@@ -2172,12 +2265,13 @@ private fun ColumnFileItem(
                     }
                     MiddleEllipsisText(
                         text = displayText,
-                        isFolder = item.isFolder || (prefs.hideFileExtensions && item.isFile()),
+                        isFolder = treatAsFolder,
                         isSelected = isSelected,
                         fontSize = fontSize.sp,
                         fontStyle = FontStyle.Normal,
                         fontWeight = if (isHighlighted && !isSelected) FontWeight.SemiBold else null,
                         lineHeight = (fontSize + 2).sp,
+                        textAlign = nameAlign,
                         maxLines = viewConfigs.filenameMaxLines,
                         color = if (isSelected || isHighlighted) {
                             colorScheme.primary
@@ -2188,22 +2282,57 @@ private fun ColumnFileItem(
                     )
                 }
 
-                FileDetails(
-                    item = item,
-                    currentItemPath = currentItemPath,
-                    fontSize = fontSize,
-                    isHighlighted = isSelected,
-                    sourceInfo = sourceInfo,
-                    scannedFolderSize = if (prefs.showFolderSizeInList && item.isFolder && effectiveSize > 0L) effectiveSize else null
+                if (viewConfigs.listShowMetadataLine) {
+                    FileDetails(
+                        item = item,
+                        currentItemPath = currentItemPath,
+                        fontSize = fontSize,
+                        isHighlighted = isSelected,
+                        sourceInfo = sourceInfo,
+                        scannedFolderSize = if (prefs.showFolderSizeInList && item.isFolder && effectiveSize > 0L) effectiveSize else null,
+                        viewConfigs = viewConfigs
+                    )
+                }
+            }
+
+            if (viewConfigs.listRightBadge != BadgeContent.NONE) {
+                val listBadgeDate = if (item.lastModified > 0L) {
+                    ViewDisplayHelpers.resolveDateText(
+                        timestampMs = item.lastModified,
+                        style = viewConfigs.dateDisplayStyle,
+                        modeDefaultRelative = false,
+                        formatRelative = { ts -> formatRelativeTime(ts) { ts.toFormattedDate() } },
+                        formatFull = { ts -> ts.toFormattedDate() }
+                    )
+                } else null
+                val badgeText = ViewDisplayHelpers.formatBadgeText(
+                    content = viewConfigs.listRightBadge,
+                    isFolder = item.isFolder,
+                    extension = item.extension,
+                    badgeData = listBadgeData,
+                    sizeText = item.size.toFormattedSize(),
+                    dateText = listBadgeDate,
+                    showFolderCount = viewConfigs.listShowFolderCount,
+                    apkVersionStyle = viewConfigs.apkVersionStyle
                 )
+                if (badgeText != null) {
+                    Space(size = 8.dp)
+                    StyledViewBadge(
+                        text = badgeText,
+                        style = viewConfigs.listBadgeStyle,
+                        sizeStyle = BadgeSizeStyle.COMPACT,
+                        opacityPercent = 92,
+                        effectiveCols = 1
+                    )
+                }
             }
         }
 
-        Space(size = FileItemSizeMap.getSpace(viewConfigs.itemSize).dp)
+        Space(size = verticalSpaceDp)
 
-        if (globalClass.preferencesManager.showFileListDivider) {
+        if (showDivider) {
             HorizontalDivider(
-                modifier = Modifier.padding(start = 56.dp),
+                modifier = Modifier.padding(start = if (viewConfigs.listShowIcons) 56.dp else 12.dp),
                 thickness = 0.5.dp
             )
         }
@@ -2242,7 +2371,8 @@ private fun GridFileItem(
         }
     }
 
-    val showSourceBadge = tab.activeFolder is VirtualFileHolder && globalClass.preferencesManager.showSourceBadges
+    val prefs = globalClass.preferencesManager
+    val showSourceBadge = viewConfigs.showSourceFolderBadges && tab.activeFolder is VirtualFileHolder && prefs.showSourceBadges
     val sourceInfo = if (showSourceBadge) {
         remember(itemPath) {
             SourceFolderResolver.resolve(item)
@@ -2263,21 +2393,46 @@ private fun GridFileItem(
 
     val isGalleryView = viewConfigs.isGallery()
     val effectiveCols = viewConfigs.effectiveColumnCount()
-    val topBadgeText = remember(itemPath, item.lastModified, item.size, isGalleryView, globalClass.preferencesManager.showFolderContentCount) {
-        mutableStateOf<String?>(null)
+    val cornerDp = viewConfigs.thumbnailCornerStyle.radiusDp.dp
+    val needsBadgeFetch = if (isGalleryView) {
+        ViewDisplayHelpers.needsGalleryBadgeFetch(viewConfigs, item.isFolder)
+    } else {
+        ViewDisplayHelpers.needsGridBadgeFetch(viewConfigs)
     }
-    LaunchedEffect(itemPath, item.lastModified, item.size, isGalleryView, globalClass.preferencesManager.showFolderContentCount) {
-        if (isGalleryView) {
-            topBadgeText.value = GalleryBadgeMetadata.getMetaBadge(item)
-        }
+    val includeFolderCount = if (isGalleryView) viewConfigs.galleryShowFolderCount else viewConfigs.gridShowFolderCount
+    var badgeData by remember(itemPath, item.lastModified, item.size, isGalleryView, needsBadgeFetch, prefs.showFolderContentCount, includeFolderCount) {
+        mutableStateOf<ItemBadgeData?>(null)
+    }
+    LaunchedEffect(itemPath, item.lastModified, item.size, isGalleryView, needsBadgeFetch, prefs.showFolderContentCount, includeFolderCount) {
+        badgeData = if (needsBadgeFetch) {
+            GalleryBadgeMetadata.getItemBadgeData(item, includeFolderCount = includeFolderCount)
+        } else null
     }
 
-    val sizeTintEnabled = globalClass.preferencesManager.sizeTintEnabled
+    val sizeTintEnabled = viewConfigs.showSizeTint && prefs.sizeTintEnabled
     val tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+    val itemPad = if (isGalleryView) {
+        ViewDisplayHelpers.resolveGalleryGapDp(viewConfigs.itemSpacing).dp
+    } else {
+        ViewDisplayHelpers.resolveGridPaddingDp(viewConfigs.itemSpacing).dp
+    }
+    val lowerExt = item.extension.lowercase()
+    val isVideoItem = !item.isFolder && videoFileType.contains(lowerExt)
+    val isAudioItem = !item.isFolder && audioFileType.contains(lowerExt)
+    val isMediaItem = isVideoItem || (!item.isFolder && imageFileType.contains(lowerExt))
+    val dateLabel = if (item.lastModified > 0L) {
+        ViewDisplayHelpers.resolveDateText(
+            timestampMs = item.lastModified,
+            style = viewConfigs.dateDisplayStyle,
+            modeDefaultRelative = isGalleryView,
+            formatRelative = { ts -> formatRelativeTime(ts) { ts.toFormattedDate() } },
+            formatFull = { ts -> ts.toFormattedDate() }
+        )
+    } else ""
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (isGalleryView) Modifier.aspectRatio(1f) else Modifier)
             .then(
                 if (item.isFolder) {
                     Modifier.onGloballyPositioned { coords ->
@@ -2321,135 +2476,429 @@ private fun GridFileItem(
                 }
             }
     ) {
+        val gridAlign = ViewDisplayHelpers.resolveTextAlign(
+            viewConfigs.filenameAlignment,
+            if (!isGalleryView && effectiveCols == 1) TextAlign.Start else TextAlign.Center
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(if (isGalleryView) 1.dp else 6.dp),
-            horizontalAlignment = if (!isGalleryView && effectiveCols == 1) Alignment.Start else Alignment.CenterHorizontally
+                .padding(itemPad),
+            horizontalAlignment = if (gridAlign == TextAlign.Start) Alignment.Start else Alignment.CenterHorizontally
         ) {
-            BoxWithConstraints(
-                modifier = if (isGalleryView) Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                else Modifier
-            ) {
-                val showSplitGalleryBadges = isGalleryView &&
-                    GalleryBadgeMetadata.shouldShowGallerySplitBadges(maxWidth.value)
-                val topLeftBadge = topBadgeText.value?.takeIf { it.isNotBlank() }
-                    ?: if (showSplitGalleryBadges && item.isFile() && item.extension.isNotEmpty()) {
-                        item.extension.uppercase()
-                    } else null
-                val gallerySizeBadge = if (showSplitGalleryBadges && item.isFile()) {
-                    item.size.toFormattedSize()
-                } else null
-                val badgeFontSize = if (effectiveCols >= 5) 8.sp else 10.sp
-                val galleryDisplayName = if (showSplitGalleryBadges && topLeftBadge != null) {
-                    GalleryBadgeMetadata.stripExtensionForGalleryBadge(
+            if (isGalleryView) {
+                val sizeText = if (item.isFile()) item.size.toFormattedSize() else null
+                val galleryNameVis = viewConfigs.effectiveGalleryNameVisibility()
+                val showGalleryName = ViewDisplayHelpers.shouldShowGalleryName(
+                    visibility = galleryNameVis,
+                    position = viewConfigs.galleryFilenamePosition,
+                    isFolder = item.isFolder,
+                    isMedia = isMediaItem
+                )
+                val showOverlayName = showGalleryName && viewConfigs.galleryFilenamePosition == GalleryFilenamePosition.OVERLAY_BOTTOM
+                val showBelowName = showGalleryName && viewConfigs.galleryFilenamePosition == GalleryFilenamePosition.BELOW
+                val galleryAlign = ViewDisplayHelpers.resolveTextAlign(viewConfigs.filenameAlignment, TextAlign.Center)
+
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val showBadges = ViewDisplayHelpers.shouldShowBadge(
+                        rule = viewConfigs.galleryBadgeVisibilityRule,
+                        tileWidthDp = maxWidth.value,
+                        isFolder = item.isFolder
+                    )
+                    val tl = if (showBadges) ViewDisplayHelpers.formatBadgeText(
+                        viewConfigs.galleryTopLeftBadge, item.isFolder, item.extension,
+                        badgeData, sizeText, dateLabel, viewConfigs.galleryShowFolderCount, viewConfigs.apkVersionStyle
+                    ) else null
+                    val tr = if (showBadges) ViewDisplayHelpers.formatBadgeText(
+                        viewConfigs.galleryTopRightBadge, item.isFolder, item.extension,
+                        badgeData, sizeText, dateLabel, viewConfigs.galleryShowFolderCount, viewConfigs.apkVersionStyle
+                    ) else null
+                    val bl = if (showBadges) ViewDisplayHelpers.formatBadgeText(
+                        viewConfigs.galleryBottomLeftBadge, item.isFolder, item.extension,
+                        badgeData, sizeText, dateLabel, viewConfigs.galleryShowFolderCount, viewConfigs.apkVersionStyle
+                    ) else null
+                    val br = if (showBadges) ViewDisplayHelpers.formatBadgeText(
+                        viewConfigs.galleryBottomRightBadge, item.isFolder, item.extension,
+                        badgeData, sizeText, dateLabel, viewConfigs.galleryShowFolderCount, viewConfigs.apkVersionStyle
+                    ) else null
+
+                    val visibleExtBadgeShown =
+                        (tl != null && ViewDisplayHelpers.badgeShowsExtension(viewConfigs.galleryTopLeftBadge)) ||
+                        (tr != null && ViewDisplayHelpers.badgeShowsExtension(viewConfigs.galleryTopRightBadge)) ||
+                        (bl != null && ViewDisplayHelpers.badgeShowsExtension(viewConfigs.galleryBottomLeftBadge)) ||
+                        (br != null && ViewDisplayHelpers.badgeShowsExtension(viewConfigs.galleryBottomRightBadge))
+
+                    val (galleryDisplayName, treatAsFolder) = ViewDisplayHelpers.formatDisplayName(
                         displayName = item.displayName,
                         extension = item.extension,
                         isFolder = item.isFolder,
-                        badgeShowsExtension = true
+                        extMode = viewConfigs.extensionDisplayMode,
+                        globalHideExt = prefs.hideFileExtensions,
+                        stripWhenBadged = viewConfigs.galleryStripExtWhenBadged,
+                        visibleBadgesShowExt = visibleExtBadgeShown
                     )
-                } else {
-                    item.displayName
-                }
 
-                FileIcon(
-                    item = item,
-                    size = (FileItemSizeMap.getIconSize(viewConfigs.itemSize) * if (effectiveCols == 1) 2.1 else 1.5).dp,
-                    onClick = {
-                        if (tab.selectedFiles.isNotEmpty()) {
-                            toggleSelection()
-                        } else {
-                            if (item.isSymbolicLink && item.isSymbolicLinkBroken) {
+                    val extraSubText = listOfNotNull(
+                        if (viewConfigs.galleryShowSizeWithName) {
+                            if (item.isFolder) {
+                                if (viewConfigs.galleryShowFolderCount) formatFolderItemCount(badgeData?.folderCount) else null
+                            } else sizeText
+                        } else null,
+                        if (viewConfigs.galleryShowDateWithName) dateLabel.takeIf { it.isNotEmpty() } else null
+                    ).joinToString(" • ")
+
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(viewConfigs.galleryAspectRatio.ratio)
+                                .clip(RoundedCornerShape(cornerDp))
+                                .then(
+                                    if (isSelected && viewConfigs.galleryShowSelectionRing) {
+                                        Modifier.border(2.dp, colorScheme.primary, RoundedCornerShape(cornerDp))
+                                    } else Modifier
+                                )
+                        ) {
+                            FileIcon(
+                                item = item,
+                                size = (FileItemSizeMap.getIconSize(viewConfigs.itemSize) * 1.5).dp,
+                                onClick = {
+                                    if (tab.selectedFiles.isNotEmpty()) {
+                                        toggleSelection()
+                                    } else if (item.isSymbolicLink && item.isSymbolicLinkBroken) {
+                                        showMsg(globalClass.getString(R.string.symbolic_link_broken))
+                                    } else if (item.isFile()) {
+                                        tab.openFile(context, item)
+                                    } else {
+                                        tab.openFolder(item)
+                                    }
+                                },
+                                viewConfigs = viewConfigs,
+                                sourceInfo = sourceInfo,
+                                isLastVisited = isHighlighted && !isSelected
+                            )
+
+                            if (viewConfigs.galleryShowMediaTypeIndicator && (isVideoItem || isAudioItem)) {
+                                val indicatorSize = if (this@BoxWithConstraints.maxWidth.value >= 84f) 28.dp else 20.dp
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.Center)
+                                        .size(indicatorSize)
+                                        .clip(androidx.compose.foundation.shape.CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.48f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (isVideoItem) Icons.Rounded.PlayArrow else Icons.Rounded.MusicNote,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(indicatorSize * 0.65f)
+                                    )
+                                }
+                            }
+
+                            if (tl != null || tr != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .align(Alignment.TopCenter)
+                                        .padding(4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (tl != null) {
+                                        StyledViewBadge(
+                                            text = tl,
+                                            style = viewConfigs.galleryBadgeStyle,
+                                            sizeStyle = viewConfigs.galleryBadgeSize,
+                                            opacityPercent = viewConfigs.galleryBadgeOpacityPercent,
+                                            effectiveCols = effectiveCols,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                    } else {
+                                        Spacer(modifier = Modifier.width(0.dp))
+                                    }
+                                    if (tr != null) {
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        StyledViewBadge(
+                                            text = tr,
+                                            style = viewConfigs.galleryBadgeStyle,
+                                            sizeStyle = viewConfigs.galleryBadgeSize,
+                                            opacityPercent = viewConfigs.galleryBadgeOpacityPercent,
+                                            effectiveCols = effectiveCols
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (isSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(color = colorScheme.surface.copy(alpha = 0.45f))
+                                ) {
+                                    Icon(
+                                        modifier = Modifier.align(Alignment.Center),
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        tint = colorScheme.primary,
+                                        contentDescription = null
+                                    )
+                                }
+                            }
+
+                            if (bl != null || br != null || showOverlayName) {
+                                Column(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                ) {
+                                    if (bl != null || br != null) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(4.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            if (bl != null) {
+                                                StyledViewBadge(
+                                                    text = bl,
+                                                    style = viewConfigs.galleryBadgeStyle,
+                                                    sizeStyle = viewConfigs.galleryBadgeSize,
+                                                    opacityPercent = viewConfigs.galleryBadgeOpacityPercent,
+                                                    effectiveCols = effectiveCols,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                            } else {
+                                                Spacer(modifier = Modifier.width(0.dp))
+                                            }
+                                            if (br != null) {
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                StyledViewBadge(
+                                                    text = br,
+                                                    style = viewConfigs.galleryBadgeStyle,
+                                                    sizeStyle = viewConfigs.galleryBadgeSize,
+                                                    opacityPercent = viewConfigs.galleryBadgeOpacityPercent,
+                                                    effectiveCols = effectiveCols
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (showOverlayName) {
+                                        val backdropAlpha = viewConfigs.galleryFilenameOpacityPercent.coerceIn(10, 100) / 100f
+                                        val backdropModifier = when (viewConfigs.galleryFilenameBackdrop) {
+                                            GalleryFilenameBackdrop.SCRIM_SOLID ->
+                                                Modifier.background(colorScheme.surface.copy(alpha = backdropAlpha))
+                                            GalleryFilenameBackdrop.GRADIENT ->
+                                                Modifier.background(
+                                                    Brush.verticalGradient(
+                                                        listOf(Color.Transparent, Color.Black.copy(alpha = backdropAlpha))
+                                                    )
+                                                )
+                                            GalleryFilenameBackdrop.NONE -> Modifier
+                                        }
+                                        val nameColor = when {
+                                            isSelected || isHighlighted -> colorScheme.primary
+                                            viewConfigs.galleryFilenameBackdrop == GalleryFilenameBackdrop.GRADIENT -> Color.White
+                                            else -> colorScheme.onSurfaceVariant
+                                        }
+
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .then(backdropModifier)
+                                                .padding(4.dp),
+                                            horizontalAlignment = if (galleryAlign == TextAlign.Start) Alignment.Start else Alignment.CenterHorizontally
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = if (galleryAlign == TextAlign.Start) Arrangement.Start else Arrangement.Center
+                                            ) {
+                                                if (viewConfigs.showPinIndicator && tab.isPinned(item)) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.PushPin,
+                                                        contentDescription = "Pinned",
+                                                        tint = colorScheme.primary,
+                                                        modifier = Modifier
+                                                            .padding(end = 2.dp)
+                                                            .size(12.dp)
+                                                    )
+                                                }
+                                                val fontSize = FileItemSizeMap.getFontSize(viewConfigs.itemSize) * 0.8
+                                                MiddleEllipsisText(
+                                                    text = galleryDisplayName,
+                                                    isFolder = treatAsFolder,
+                                                    isSelected = isSelected,
+                                                    fontSize = fontSize.sp,
+                                                    fontWeight = if (isHighlighted && !isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    fontStyle = FontStyle.Normal,
+                                                    maxLines = viewConfigs.filenameMaxLines,
+                                                    lineHeight = (fontSize + 2).sp,
+                                                    textAlign = galleryAlign,
+                                                    color = nameColor,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                            }
+                                            if (extraSubText.isNotEmpty()) {
+                                                Text(
+                                                    text = extraSubText,
+                                                    fontSize = 9.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    color = nameColor.copy(alpha = 0.82f),
+                                                    textAlign = galleryAlign,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (showBelowName) {
+                            Space(size = 3.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = if (galleryAlign == TextAlign.Start) Arrangement.Start else Arrangement.Center
+                            ) {
+                                if (viewConfigs.showPinIndicator && tab.isPinned(item)) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PushPin,
+                                        contentDescription = "Pinned",
+                                        tint = colorScheme.primary,
+                                        modifier = Modifier
+                                            .padding(end = 2.dp)
+                                            .size(12.dp)
+                                    )
+                                }
+                                val fontSize = FileItemSizeMap.getFontSize(viewConfigs.itemSize) * 0.8
+                                MiddleEllipsisText(
+                                    text = galleryDisplayName,
+                                    isFolder = treatAsFolder,
+                                    isSelected = isSelected,
+                                    fontSize = fontSize.sp,
+                                    fontWeight = if (isHighlighted && !isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    fontStyle = FontStyle.Normal,
+                                    maxLines = viewConfigs.filenameMaxLines,
+                                    lineHeight = (fontSize + 2).sp,
+                                    textAlign = galleryAlign,
+                                    color = if (isSelected || isHighlighted) colorScheme.primary else colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                            }
+                            if (extraSubText.isNotEmpty()) {
+                                Text(
+                                    text = extraSubText,
+                                    fontSize = 9.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = colorScheme.onSurfaceVariant,
+                                    textAlign = galleryAlign,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                val iconSizeDp = (FileItemSizeMap.getIconSize(viewConfigs.itemSize) * if (effectiveCols == 1) 2.1 else 1.5).dp
+                val gridRatio = viewConfigs.gridAspectRatio.ratio
+                val gridThumbWidth = if (gridRatio < 1f) iconSizeDp * gridRatio else iconSizeDp
+                val sizeText = if (item.isFile()) item.size.toFormattedSize() else null
+                val tl = ViewDisplayHelpers.formatBadgeText(
+                    viewConfigs.gridCornerBadgeTopLeft, item.isFolder, item.extension,
+                    badgeData, sizeText, dateLabel, viewConfigs.gridShowFolderCount, viewConfigs.apkVersionStyle
+                )
+                val tr = ViewDisplayHelpers.formatBadgeText(
+                    viewConfigs.gridCornerBadgeTopRight, item.isFolder, item.extension,
+                    badgeData, sizeText, dateLabel, viewConfigs.gridShowFolderCount, viewConfigs.apkVersionStyle
+                )
+                Box(
+                    modifier = if (viewConfigs.gridAspectRatio == com.techflyers.compose.file.explorer.screen.main.tab.files.misc.TileAspectRatio.SQUARE) {
+                        Modifier.size(iconSizeDp)
+                    } else {
+                        Modifier
+                            .width(gridThumbWidth)
+                            .aspectRatio(gridRatio)
+                    }
+                ) {
+                    FileIcon(
+                        item = item,
+                        size = iconSizeDp,
+                        onClick = {
+                            if (tab.selectedFiles.isNotEmpty()) {
+                                toggleSelection()
+                            } else if (item.isSymbolicLink && item.isSymbolicLinkBroken) {
                                 showMsg(globalClass.getString(R.string.symbolic_link_broken))
                             } else if (item.isFile()) {
                                 tab.openFile(context, item)
                             } else {
                                 tab.openFolder(item)
                             }
-                        }
-                    },
-                    viewConfigs = viewConfigs,
-                    sourceInfo = sourceInfo,
-                    isLastVisited = isHighlighted && !isSelected
-                )
-                if (isGalleryView && (topLeftBadge != null || gallerySizeBadge != null)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.TopCenter)
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (topLeftBadge != null) {
-                            Surface(
-                                color = Color.Black.copy(alpha = 0.62f),
-                                shape = RoundedCornerShape(6.dp),
-                                modifier = Modifier.weight(1f, fill = false)
-                            ) {
-                                Text(
-                                    text = topLeftBadge,
-                                    color = Color.White,
-                                    fontSize = badgeFontSize,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                )
-                            }
+                        },
+                        viewConfigs = if (viewConfigs.gridAspectRatio == com.techflyers.compose.file.explorer.screen.main.tab.files.misc.TileAspectRatio.SQUARE) {
+                            viewConfigs
                         } else {
-                            Spacer(modifier = Modifier.width(0.dp))
-                        }
-                        if (gallerySizeBadge != null) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Surface(
-                                color = Color.Black.copy(alpha = 0.62f),
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = gallerySizeBadge,
-                                    color = Color.White,
-                                    fontSize = badgeFontSize,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-                if (isSelected) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(color = colorScheme.surface.copy(alpha = 0.5f))
-                    ) {
-                        Icon(
-                            modifier = Modifier.align(Alignment.Center),
-                            imageVector = Icons.Rounded.CheckCircle,
-                            tint = colorScheme.primary,
-                            contentDescription = null
+                            viewConfigs.copy(viewType = ViewType.GALLERY, galleryMode = true)
+                        },
+                        sourceInfo = sourceInfo,
+                        isLastVisited = isHighlighted && !isSelected
+                    )
+                    if (tl != null) {
+                        StyledViewBadge(
+                            text = tl,
+                            style = viewConfigs.gridBadgeStyle,
+                            sizeStyle = viewConfigs.gridBadgeSize,
+                            opacityPercent = viewConfigs.gridBadgeOpacityPercent,
+                            effectiveCols = effectiveCols,
+                            modifier = Modifier.align(Alignment.TopStart).padding(2.dp)
                         )
                     }
-                }
-                if (isGalleryView && (item.isFolder || (item.isFile() && ((!videoFileType.contains(
-                        item.extension
-                    ) && !imageFileType.contains(item.extension)) || !viewConfigs.hideMediaNames)))
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.BottomCenter)
-                            .background(
-                                color = colorScheme.surface.copy(alpha = 0.6f)
+                    if (tr != null) {
+                        StyledViewBadge(
+                            text = tr,
+                            style = viewConfigs.gridBadgeStyle,
+                            sizeStyle = viewConfigs.gridBadgeSize,
+                            opacityPercent = viewConfigs.gridBadgeOpacityPercent,
+                            effectiveCols = effectiveCols,
+                            modifier = Modifier.align(Alignment.TopEnd).padding(2.dp)
+                        )
+                    }
+                    if (isSelected) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(cornerDp))
+                                .background(color = colorScheme.surface.copy(alpha = 0.5f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                tint = colorScheme.primary,
+                                contentDescription = null
                             )
-                            .padding(4.dp),
+                        }
+                    }
+                }
+                if (ViewDisplayHelpers.shouldShowGridName(viewConfigs.gridNameVisibility, isMediaItem)) {
+                    Space(size = 4.dp)
+                    val (gridName, gridTreatAsFolder) = ViewDisplayHelpers.formatDisplayName(
+                        displayName = item.displayName,
+                        extension = item.extension,
+                        isFolder = item.isFolder,
+                        extMode = viewConfigs.extensionDisplayMode,
+                        globalHideExt = prefs.hideFileExtensions,
+                        stripWhenBadged = false,
+                        visibleBadgesShowExt = false
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
+                        horizontalArrangement = if (gridAlign == TextAlign.Start) Arrangement.Start else Arrangement.Center
                     ) {
-                        if (tab.isPinned(item)) {
+                        if (viewConfigs.showPinIndicator && tab.isPinned(item)) {
                             Icon(
                                 imageVector = Icons.Rounded.PushPin,
                                 contentDescription = "Pinned",
@@ -2459,66 +2908,33 @@ private fun GridFileItem(
                                     .size(12.dp)
                             )
                         }
-                        val fontSize = FileItemSizeMap.getFontSize(viewConfigs.itemSize) * 0.8
                         MiddleEllipsisText(
-                            text = galleryDisplayName,
-                            isFolder = item.isFolder || (showSplitGalleryBadges && topLeftBadge != null),
+                            text = gridName,
+                            isFolder = gridTreatAsFolder,
                             isSelected = isSelected,
-                            fontSize = fontSize.sp,
-                            fontWeight = if (isHighlighted && !isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            fontSize = (FileItemSizeMap.getFontSize(viewConfigs.itemSize) - if (effectiveCols >= 5) 4 else 2).sp,
+                            fontWeight = if (isHighlighted && !isSelected) FontWeight.SemiBold else null,
                             fontStyle = FontStyle.Normal,
                             maxLines = viewConfigs.filenameMaxLines,
-                            lineHeight = (fontSize + 2).sp,
-                            textAlign = TextAlign.Center,
+                            textAlign = gridAlign,
                             color = if (isSelected || isHighlighted) {
                                 colorScheme.primary
                             } else {
-                                colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.fillMaxWidth()
+                                colorScheme.onSurface
+                            }
                         )
                     }
                 }
-            }
-            if (!isGalleryView) {
-                Space(size = 4.dp)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = if (effectiveCols == 1) Arrangement.Start else Arrangement.Center
-                ) {
-                    if (tab.isPinned(item)) {
-                        Icon(
-                            imageVector = Icons.Rounded.PushPin,
-                            contentDescription = "Pinned",
-                            tint = colorScheme.primary,
-                            modifier = Modifier
-                                .padding(end = 2.dp)
-                                .size(12.dp)
-                        )
-                    }
-                    MiddleEllipsisText(
-                        text = item.displayName,
-                        isFolder = item.isFolder,
-                        isSelected = isSelected,
-                        fontSize = (FileItemSizeMap.getFontSize(viewConfigs.itemSize) - if (effectiveCols >= 5) 4 else 2).sp,
-                        fontWeight = if (isHighlighted && !isSelected) FontWeight.SemiBold else null,
-                        fontStyle = FontStyle.Normal,
-                        maxLines = viewConfigs.filenameMaxLines,
-                        textAlign = if (effectiveCols == 1) TextAlign.Start else TextAlign.Center,
-                        color = if (isSelected || isHighlighted) {
-                            colorScheme.primary
-                        } else {
-                            colorScheme.onSurface
-                        }
+                if (viewConfigs.gridShowMetadataLine) {
+                    Space(size = 2.dp)
+                    FileDetailsCompact(
+                        item = item,
+                        currentItemPath = itemPath,
+                        isHighlighted = isSelected,
+                        viewConfigs = viewConfigs,
+                        textAlign = gridAlign
                     )
                 }
-                Space(size = 2.dp)
-                FileDetailsCompact(
-                    item = item,
-                    currentItemPath = itemPath,
-                    isHighlighted = isSelected
-                )
             }
         }
     }
@@ -2544,7 +2960,7 @@ private fun FileIcon(
         Box(
             modifier = Modifier
                 .then(sizeModifier)
-                .clip(RoundedCornerShape(4.dp))
+                .clip(RoundedCornerShape(viewConfigs.thumbnailCornerStyle.radiusDp.dp))
                 .clickable(onClick = onClick)
                 .graphicsLayer { alpha = if (item.isHidden()) 0.4f else 1f },
         ) {
@@ -2554,6 +2970,11 @@ private fun FileIcon(
                 mutableStateOf(canUseCoil(item))
             }
 
+            val itemExtLower = item.extension.lowercase()
+            val isApkIcon = !item.isFolder && (itemExtLower == apkFileType || itemExtLower in apkBundleFileType)
+            val galleryVectorFraction = viewConfigs.galleryIconSizePercent.coerceIn(28, 75) / 100f
+            val galleryApkFraction = (viewConfigs.galleryIconSizePercent.coerceIn(28, 75) + 8).coerceAtMost(80) / 100f
+
             if (useCoil) {
                 val cap = globalClass.preferencesManager.thumbnailDecodePxCap.coerceIn(128, 1024)
                 val thumbPx = if (isGalleryIcon) {
@@ -2561,19 +2982,42 @@ private fun FileIcon(
                 } else {
                     with(LocalDensity.current) { size.toPx().roundToInt() }.coerceIn(128, cap)
                 }
-                AsyncImage(
-                    modifier = sizeModifier,
-                    model = buildThumbnailImageRequest(globalClass, item, thumbPx),
-                    filterQuality = FilterQuality.Low,
-                    contentScale = if (viewConfigs.cropThumbnails) ContentScale.Crop else ContentScale.Fit,
-                    contentDescription = null,
-                    onError = { useCoil = false }
-                )
+                if (isGalleryIcon && isApkIcon) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(colorScheme.surfaceContainerLow),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AsyncImage(
+                            modifier = Modifier
+                                .fillMaxSize(galleryApkFraction)
+                                .clip(RoundedCornerShape(8.dp)),
+                            model = buildThumbnailImageRequest(globalClass, item, thumbPx),
+                            filterQuality = FilterQuality.Low,
+                            contentScale = ContentScale.Fit,
+                            contentDescription = null,
+                            onError = { useCoil = false }
+                        )
+                    }
+                } else {
+                    AsyncImage(
+                        modifier = sizeModifier,
+                        model = buildThumbnailImageRequest(globalClass, item, thumbPx),
+                        filterQuality = FilterQuality.Low,
+                        contentScale = if (viewConfigs.cropThumbnails) ContentScale.Crop else ContentScale.Fit,
+                        contentDescription = null,
+                        onError = { useCoil = false }
+                    )
+                }
             } else {
-                FileContentIcon(item)
+                FileContentIcon(
+                    item = item,
+                    iconFraction = if (isGalleryIcon) galleryVectorFraction else 0.7f
+                )
             }
 
-            if (sourceInfo != null) {
+            if (sourceInfo != null && viewConfigs.showSourceFolderBadges) {
                 val isGallery = isGalleryIcon
                 val badgeSize = if (isGallery) 22.dp else (size.value * 0.42f).coerceIn(14f, 22f).dp
                 val badgeIconSize = if (isGallery) 15.dp else (badgeSize.value * 0.72f).dp
@@ -2587,7 +3031,7 @@ private fun FileIcon(
                 )
             }
 
-            if (item.isSymbolicLink) {
+            if (viewConfigs.showLockAndSymlinkBadges && item.isSymbolicLink) {
                 val isGallery = isGalleryIcon
                 val badgeSize = if (isGallery) 22.dp else (size.value * 0.42f).coerceIn(14f, 22f).dp
                 val badgeIconSize = if (isGallery) 15.dp else (badgeSize.value * 0.72f).dp
@@ -2601,7 +3045,7 @@ private fun FileIcon(
                 )
             }
 
-            if (!item.canRead) {
+            if (viewConfigs.showLockAndSymlinkBadges && !item.canRead) {
                 Icon(
                     modifier = Modifier
                         .size(14.dp)
@@ -2622,7 +3066,7 @@ private fun FileIcon(
                     tint = MaterialTheme.colorScheme.primary,
                     contentDescription = "Last visited folder"
                 )
-            } else if (FolderLockStore.hasLock(item.uniquePath)) {
+            } else if (viewConfigs.showLockAndSymlinkBadges && FolderLockStore.hasLock(item.uniquePath)) {
                 Icon(
                     modifier = Modifier
                         .size(14.dp)
@@ -2650,7 +3094,8 @@ private fun FileDetails(
     fontSize: Int,
     isHighlighted: Boolean,
     sourceInfo: SourceFolderInfo? = null,
-    scannedFolderSize: Long? = null
+    scannedFolderSize: Long? = null,
+    viewConfigs: ViewConfigs
 ) {
     val prefs = globalClass.preferencesManager
     val detailsKey = "${item.uniquePath}_${item.lastModified}_${item.size}_${prefs.useDecimalFileSizes}_${prefs.hideFileExtensions}_${prefs.dateTimeFormat}_${prefs.use12HourFormat}_${prefs.deepEmptyFolderCheck}_${prefs.showVideoDuration}"
@@ -2685,21 +3130,40 @@ private fun FileDetails(
     // Parse dual-aligned format: "leftInfo\trightDate"
     val parts = details.split("\t", limit = 2)
     val rawLeftText = parts.getOrNull(0)?.trim().orEmpty()
-    val securityBadge = if (item.isFolder) FolderLockStore.getFolderSecurityBadgeText(item.uniquePath) else null
+    val filteredLeftText = ViewDisplayHelpers.filterFileDetailsLeft(
+        rawLeft = rawLeftText,
+        isFolder = item.isFolder,
+        sizeText = if (item.isFile()) item.size.toFormattedSize() else null,
+        showSize = viewConfigs.listShowSize,
+        showFolderCount = viewConfigs.listShowFolderCount,
+        showExtraMeta = viewConfigs.listShowExtraMeta
+    )
+    val securityBadge = if (item.isFolder && viewConfigs.showLockAndSymlinkBadges) {
+        FolderLockStore.getFolderSecurityBadgeText(item.uniquePath)
+    } else null
     val baseLeft = when {
-        securityBadge != null && rawLeftText.isNotEmpty() -> "$securityBadge • $rawLeftText"
+        securityBadge != null && filteredLeftText.isNotEmpty() -> "$securityBadge • $filteredLeftText"
         securityBadge != null -> securityBadge
-        else -> rawLeftText
+        else -> filteredLeftText
     }
-    val sizeSuffix = scannedFolderSize?.let { " • ${it.toFormattedSize()}" } ?: ""
-    val leftText = if (sourceInfo != null && baseLeft.isNotEmpty()) {
+    val sizeSuffix = if (viewConfigs.listShowSize) scannedFolderSize?.let { " • ${it.toFormattedSize()}" }.orEmpty() else ""
+    val leftText = if (sourceInfo != null && viewConfigs.showSourceFolderBadges && baseLeft.isNotEmpty()) {
         "${sourceInfo.folderName} • $baseLeft$sizeSuffix"
-    } else if (sourceInfo != null) {
+    } else if (sourceInfo != null && viewConfigs.showSourceFolderBadges) {
         "${sourceInfo.folderName}$sizeSuffix"
     } else {
         "$baseLeft$sizeSuffix"
     }
-    val rightText = parts.getOrNull(1)?.trim().orEmpty()
+    val rawRightText = parts.getOrNull(1)?.trim().orEmpty()
+    val rightText = if (viewConfigs.listShowDate && item.lastModified > 0L) {
+        ViewDisplayHelpers.resolveDateText(
+            timestampMs = item.lastModified,
+            style = viewConfigs.dateDisplayStyle,
+            modeDefaultRelative = false,
+            formatRelative = { ts -> formatRelativeTime(ts) { rawRightText.ifEmpty { ts.toFormattedDate() } } },
+            formatFull = { ts -> rawRightText.ifEmpty { ts.toFormattedDate() } }
+        )
+    } else if (viewConfigs.listShowDate) rawRightText else ""
     val smallFontSize = (fontSize - 4).sp
     val textColor = if (isHighlighted) colorScheme.primary else Color.Unspecified
 
@@ -2890,7 +3354,9 @@ fun ParentDirectoryItem(tab: FilesTab, parentFolder: ContentHolder) {
 private fun FileDetailsCompact(
     item: ContentHolder,
     currentItemPath: String,
-    isHighlighted: Boolean
+    isHighlighted: Boolean,
+    viewConfigs: ViewConfigs,
+    textAlign: TextAlign = TextAlign.Center
 ) {
     Isolate {
         val prefs = globalClass.preferencesManager
@@ -2915,7 +3381,24 @@ private fun FileDetailsCompact(
         }
 
         val leftDetails = details.substringBefore("\t").trim()
-        val displayDetails = leftDetails.ifEmpty { if (item.isFile()) item.size.toFormattedSize() else " " }
+        val filteredLeft = ViewDisplayHelpers.filterFileDetailsLeft(
+            rawLeft = leftDetails,
+            isFolder = item.isFolder,
+            sizeText = if (item.isFile()) item.size.toFormattedSize() else null,
+            showSize = viewConfigs.gridShowSize,
+            showFolderCount = viewConfigs.gridShowFolderCount,
+            showExtraMeta = viewConfigs.gridShowExtraMeta
+        )
+        val dateText = if (viewConfigs.gridShowDate && item.lastModified > 0L) {
+            ViewDisplayHelpers.resolveDateText(
+                timestampMs = item.lastModified,
+                style = viewConfigs.dateDisplayStyle,
+                modeDefaultRelative = false,
+                formatRelative = { ts -> formatRelativeTime(ts) { ts.toFormattedDate() } },
+                formatFull = { ts -> ts.toFormattedDate() }
+            )
+        } else ""
+        val displayDetails = listOf(filteredLeft, dateText).filter { it.isNotEmpty() }.joinToString(" • ").ifEmpty { " " }
         FileDetailsText(
             modifier = Modifier
                 .heightIn(min = 14.dp)
@@ -2923,7 +3406,7 @@ private fun FileDetailsCompact(
             details = displayDetails,
             fontSize = 10.sp,
             maxLines = 1,
-            textAlign = TextAlign.Center,
+            textAlign = textAlign,
             color = if (isHighlighted) {
                 colorScheme.primary
             } else {

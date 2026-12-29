@@ -3,6 +3,7 @@ package com.techflyers.compose.file.explorer.screen.main.tab.files.search.ai
 import android.util.Base64
 import com.techflyers.compose.file.explorer.App
 import com.techflyers.compose.file.explorer.common.appJson
+import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType
 import com.techflyers.compose.file.explorer.screen.main.tab.files.search.DocumentTextExtractor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -138,6 +139,8 @@ class FileSearchIndex(
  */
 object FileIndexer {
 
+    private val IMAGE_EXTENSIONS: Set<String> = FileMimeType.imageFileType.map { ".$it" }.toSet()
+
     /** Default file extensions to index. */
     val DEFAULT_EXTENSIONS = setOf(
         ".py", ".js", ".ts", ".tsx", ".jsx", ".java", ".kt", ".kts",
@@ -150,13 +153,8 @@ object FileIndexer {
         ".sql", ".graphql",
         ".r", ".jl", ".lua", ".php", ".pl", ".pm",
         ".gradle", ".cmake", ".properties",
-        ".docx", ".xlsx", ".pptx", ".pdf", ".tex", ".odt", ".rtf",
-        ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff"
-    )
-
-    private val IMAGE_EXTENSIONS = setOf(
-        ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff"
-    )
+        ".docx", ".xlsx", ".pptx", ".pdf", ".tex", ".odt", ".rtf"
+    ) + IMAGE_EXTENSIONS
 
     private val SKIP_DIRS = setOf(
         ".git", ".hg", ".svn",

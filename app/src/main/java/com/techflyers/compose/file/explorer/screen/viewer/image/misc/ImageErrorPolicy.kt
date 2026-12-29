@@ -66,7 +66,8 @@ internal object ImageErrorPolicy {
                 "This image is too large or malformed to open safely."
             lower.contains("filenotfound") || lower.contains("enoent") || lower.contains("no such file") ->
                 "This image file could not be found."
-            lower.contains("securityexception") || lower.contains("permission") || lower.contains("eacces") ->
+            (lower.contains("securityexception") || lower.contains("permission") || lower.contains("eacces")) &&
+                !lower.contains("not trusted") && !lower.contains("caller uid") && !lower.contains("plugin") ->
                 "Permission was denied while trying to open this image."
             else -> cleaned
         }

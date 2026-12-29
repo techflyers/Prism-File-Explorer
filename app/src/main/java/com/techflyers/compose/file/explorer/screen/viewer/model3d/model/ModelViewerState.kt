@@ -56,7 +56,6 @@ data class ModelViewerState(
     val showChrome: Boolean = true,
     val playlist: List<Uri> = emptyList(),
     val currentIndex: Int = 0,
-    val showEngineDownloadDialog: Boolean = false,
     val showInspectorSheet: Boolean = false,
     val showMetadataSheet: Boolean = false,
     val canOpenAsText: Boolean = false,

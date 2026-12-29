@@ -1,7 +1,7 @@
 package com.techflyers.compose.file.explorer.engine
 
 /**
- * Shared lifecycle states for downloadable native engines (LibVLC, Google Filament, etc.).
+ * Shared lifecycle states for downloadable native engines (LibVLC, ImageMagick, Tectonic, etc.).
  */
 sealed interface OnDemandEngineState {
     data class Unsupported(val abi: String, val reason: String) : OnDemandEngineState

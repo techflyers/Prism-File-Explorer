@@ -6,20 +6,78 @@ set -euo pipefail
 # and 16 KB ELF page alignment enabled for Android 15+/16.
 
 MUPDF_TAG="${MUPDF_TAG:-1.28.5}"
-ANDROID_SDK="${ANDROID_HOME:-/opt/android-sdk}"
-NDK_DIR="${ANDROID_SDK}/ndk/28.2.13676358"
-ANDROID_JAR="${ANDROID_SDK}/platforms/android-36/android.jar"
+if [ -n "${ANDROID_HOME:-}" ]; then
+  ANDROID_SDK="$ANDROID_HOME"
+elif [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+  ANDROID_SDK="$ANDROID_SDK_ROOT"
+elif [ -d "$HOME/Library/Android/sdk" ]; then
+  ANDROID_SDK="$HOME/Library/Android/sdk"
+else
+  ANDROID_SDK="/opt/android-sdk"
+fi
+NDK_DIR="${NDK_DIR:-${ANDROID_NDK_HOME:-${ANDROID_SDK}/ndk/28.2.13676358}}"
+ANDROID_JAR="${ANDROID_JAR:-}"
+if [ -z "$ANDROID_JAR" ]; then
+  for candidate in \
+    "${ANDROID_SDK}/platforms/android-36/android.jar" \
+    "${ANDROID_SDK}/platforms/android-37.1/android.jar" \
+    "${ANDROID_SDK}/platforms/android-37/android.jar"; do
+    if [ -f "$candidate" ]; then
+      ANDROID_JAR="$candidate"
+      break
+    fi
+  done
+fi
+if [ -z "$ANDROID_JAR" ] || [ ! -f "$ANDROID_JAR" ]; then
+  echo "ERROR: android.jar not found under ${ANDROID_SDK}/platforms (set ANDROID_JAR)." >&2
+  exit 2
+fi
+if [ ! -x "${NDK_DIR}/ndk-build" ]; then
+  echo "ERROR: ndk-build not found at ${NDK_DIR}/ndk-build (set NDK_DIR or ANDROID_HOME)." >&2
+  exit 2
+fi
+
+JOBS="${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
+ABIS="${ABIS:-arm64-v8a armeabi-v7a x86_64}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-WORK_DIR="${WORK_DIR:-/tmp/mupdf-build}"
-NDK_OUT="${NDK_OUT:-/tmp/mupdf-ndk-out}"
-AAR_STAGE="${AAR_STAGE:-/tmp/mupdf-aar}"
-OUT_AAR="${REPO_ROOT}/app/libs/mupdf-fitz-slim.aar"
 
-rm -rf "$WORK_DIR" "$NDK_OUT" "$AAR_STAGE"
-git clone --depth 1 --branch "$MUPDF_TAG" --recurse-submodules --shallow-submodules \
-  https://github.com/ArtifexSoftware/mupdf-android-fitz.git "$WORK_DIR"
+abspath() {
+  python3 - "$1" <<'PY'
+import os, sys
+print(os.path.abspath(sys.argv[1]))
+PY
+}
 
-make -C "$WORK_DIR/libmupdf" -j"$(nproc)" generate
+WORK_DIR="$(abspath "${WORK_DIR:-/tmp/mupdf-build}")"
+NDK_OUT="$(abspath "${NDK_OUT:-/tmp/mupdf-ndk-out}")"
+AAR_STAGE="$(abspath "${AAR_STAGE:-/tmp/mupdf-aar}")"
+OUT_AAR="$(abspath "${OUT_AAR:-${REPO_ROOT}/app/libs/mupdf-fitz-slim.aar}")"
+
+cleanup() {
+  if [ "${KEEP_WORK:-0}" != "1" ]; then
+    rm -rf "$WORK_DIR" "$NDK_OUT" "$AAR_STAGE"
+  fi
+}
+trap cleanup EXIT
+
+rm -rf "$NDK_OUT" "$AAR_STAGE"
+if [ -n "${MUPDF_SRC_DIR:-}" ]; then
+  MUPDF_SRC_DIR="$(abspath "$MUPDF_SRC_DIR")"
+  # Copy externally provided srclib so patching never dirties the caller's checkout.
+  rm -rf "$WORK_DIR"
+  mkdir -p "$WORK_DIR"
+  cp -R "${MUPDF_SRC_DIR}/." "$WORK_DIR/"
+  if [ ! -f "$WORK_DIR/libmupdf/Makefile" ]; then
+    echo "ERROR: MUPDF_SRC_DIR=$MUPDF_SRC_DIR does not contain libmupdf/Makefile" >&2
+    exit 2
+  fi
+else
+  rm -rf "$WORK_DIR"
+  git clone --depth 1 --branch "$MUPDF_TAG" --recurse-submodules --shallow-submodules \
+    https://github.com/ArtifexSoftware/mupdf-android-fitz.git "$WORK_DIR"
+fi
+
+make -C "$WORK_DIR/libmupdf" -j"$JOBS" generate
 
 python3 - "$WORK_DIR" <<'PY'
 import re
@@ -87,19 +145,19 @@ mk_path.write_text(mk_text)
 PY
 
 mkdir -p "$NDK_OUT"
-"${NDK_DIR}/ndk-build" -j"$(nproc)" \
+"${NDK_DIR}/ndk-build" -j"$JOBS" \
   NDK_PROJECT_PATH="$NDK_OUT" \
   NDK_APPLICATION_MK="${WORK_DIR}/libmupdf/platform/java/Application.mk" \
   APP_BUILD_SCRIPT="${WORK_DIR}/libmupdf/platform/java/Android.mk" \
   APP_PLATFORM=android-24 \
   APP_OPTIM=release \
-  APP_ABI="arm64-v8a armeabi-v7a x86 x86_64" \
+  APP_ABI="$ABIS" \
   APP_SUPPORT_FLEXIBLE_PAGE_SIZES=true \
   MUPDF_EXTRA_CFLAGS="-Os -DTOFU -DTOFU_NOTO -DTOFU_CJK -DTOFU_SIL -DFZ_ENABLE_SPOT_RENDERING=0 -DFZ_ENABLE_XPS=0 -DFZ_ENABLE_SVG=0 -DFZ_ENABLE_CBZ=0 -DFZ_ENABLE_HTML=0 -DFZ_ENABLE_FB2=0 -DFZ_ENABLE_MOBI=0 -DFZ_ENABLE_EPUB=0 -DFZ_ENABLE_OFFICE=0 -DFZ_ENABLE_TXT=0 -DFZ_ENABLE_MD=0 -DFZ_ENABLE_HTML_ENGINE=0 -DFZ_ENABLE_OCR_OUTPUT=0 -DFZ_ENABLE_DOCX_OUTPUT=0 -DFZ_ENABLE_ODT_OUTPUT=0 -DFZ_ENABLE_JS=0 -DFZ_ENABLE_BROTLI=0 -DFZ_ENABLE_HYPHEN=0 -DFZ_ENABLE_HYPHEN_ALL=0" \
   MUPDF_EXTRA_LDFLAGS="-Wl,-z,max-page-size=16384"
 
 mkdir -p "$AAR_STAGE/classes" "$AAR_STAGE/pkg/jni"
-find "$WORK_DIR/libmupdf/platform/java/src" -name "*.java" > "$AAR_STAGE/sources.txt"
+find "$WORK_DIR/libmupdf/platform/java/src" -name "*.java" | LC_ALL=C sort > "$AAR_STAGE/sources.txt"
 javac --release 11 -cp "$ANDROID_JAR" -d "$AAR_STAGE/classes" "@$AAR_STAGE/sources.txt"
 jar cf "$AAR_STAGE/pkg/classes.jar" -C "$AAR_STAGE/classes" .
 cat > "$AAR_STAGE/pkg/AndroidManifest.xml" <<'EOF'
@@ -119,7 +177,8 @@ minAndroidGradlePluginVersion=1.0.0
 EOF
 : > "$AAR_STAGE/pkg/R.txt"
 cp -r "$NDK_OUT/libs/"* "$AAR_STAGE/pkg/jni/"
+mkdir -p "$(dirname "$OUT_AAR")"
 rm -f "$OUT_AAR"
-(cd "$AAR_STAGE/pkg" && zip -q -r "$OUT_AAR" .)
+(cd "$AAR_STAGE/pkg" && zip -q -r -X "$OUT_AAR" .)
 
 ls -lh "$OUT_AAR"

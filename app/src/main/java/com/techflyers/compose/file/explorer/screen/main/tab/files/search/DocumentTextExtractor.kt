@@ -1,10 +1,12 @@
 package com.techflyers.compose.file.explorer.screen.main.tab.files.search
 
 import com.artifex.mupdf.fitz.StructuredText
+import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType
-import com.techflyers.compose.file.explorer.screen.main.tab.files.search.ai.MlKitOcrEngine
+import com.techflyers.compose.file.explorer.screen.main.tab.files.search.ai.OcrEngineProvider
 import com.techflyers.compose.file.explorer.screen.viewer.document.core.PlatformPdf
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.core.MuPdfEngine
+import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.util.zip.ZipFile
 
@@ -18,13 +20,19 @@ object DocumentTextExtractor {
                 ext == "pptx" || ext == "pptm" || ext == "ppsx" -> extractPptx(file)
                 ext == "pdf" -> {
                     val native = extractPdf(file)
-                    if (native.trim().length < 50) {
-                        MlKitOcrEngine().extractTextFromPdf(file)
+                    if (native.trim().length < 50 && globalClass.preferencesManager.ocrInContentSearch) {
+                        OcrEngineProvider.create(globalClass).use { it.extractTextFromPdf(file) }
                     } else native
                 }
-                ext in FileMimeType.imageFileType -> MlKitOcrEngine().extractTextFromImage(file)
+                ext in FileMimeType.imageFileType -> {
+                    if (globalClass.preferencesManager.ocrInContentSearch) {
+                        OcrEngineProvider.create(globalClass).use { it.extractTextFromImage(file) }
+                    } else ""
+                }
                 else -> ""
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             ""
         }
@@ -38,6 +46,8 @@ object DocumentTextExtractor {
                 Regex("""<w:t[^>]*>(.*?)</w:t>""").findAll(xml)
                     .joinToString(" ") { it.groupValues[1] }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             ""
         }
@@ -56,6 +66,8 @@ object DocumentTextExtractor {
                     }
             }
             sb.toString()
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             ""
         }
@@ -74,6 +86,8 @@ object DocumentTextExtractor {
                     }
             }
             sb.toString()
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             ""
         }
@@ -96,6 +110,8 @@ object DocumentTextExtractor {
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             ""
         }

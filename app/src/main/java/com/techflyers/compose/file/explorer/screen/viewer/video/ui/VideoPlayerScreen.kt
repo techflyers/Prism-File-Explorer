@@ -140,8 +140,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import android.graphics.SurfaceTexture
+import android.view.TextureView
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -163,6 +166,8 @@ import com.techflyers.compose.file.explorer.common.toFormattedTime
 import com.techflyers.compose.file.explorer.screen.main.tab.files.ui.dialog.ExtendedMetadataSheet
 import com.techflyers.compose.file.explorer.screen.main.tab.nfile_tools.ui.FileSelectionDialog
 import com.techflyers.compose.file.explorer.screen.preferences.constant.VideoDecoderMode
+import com.techflyers.compose.file.explorer.plugin.VlcPluginClient
+import com.techflyers.compose.file.explorer.plugin.VlcPluginLauncher
 import com.techflyers.compose.file.explorer.screen.viewer.media.vlc.LibVlcDownloadDialog
 import com.techflyers.compose.file.explorer.screen.viewer.media.vlc.VlcEngine
 import com.techflyers.compose.file.explorer.screen.viewer.video.VideoPlayerActivity
@@ -189,6 +194,42 @@ fun VideoPlayerScreen(
     val adaptive = LocalAdaptiveLayout.current
     val isLargeLandscape = adaptive.isLargeScreenLandscape
     val playerState by videoPlayerInstance.playerState.collectAsState()
+    val vlcPluginLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val parsed = VlcPluginLauncher.parseResult(result.data) ?: return@rememberLauncherForActivityResult
+        videoPlayerInstance.restoreAfterVlcActivityFallback(
+            context = context,
+            positionMs = parsed.positionMs,
+            completed = parsed.completed
+        )
+    }
+    val activeVideoUriForFallback = playerState.playlist.getOrNull(playerState.currentPlaylistIndex) ?: videoUri
+    LaunchedEffect(playerState.pendingVlcActivityFallback) {
+        if (!playerState.pendingVlcActivityFallback) return@LaunchedEffect
+        videoPlayerInstance.consumeVlcActivityFallback()
+        val orderedSubs = ArrayList<Uri>().apply {
+            val selected = playerState.selectedSubtitleUri
+            if (selected != null) add(selected)
+            playerState.availableSubtitles.forEach { item ->
+                if (item.uri != selected) add(item.uri)
+            }
+        }
+        val pluginIntent = VlcPluginLauncher.buildPlayIntent(
+            context = context,
+            mediaUri = activeVideoUriForFallback,
+            mimeType = VideoPlayerInstance.resolveVideoMimeTypeHint(activeVideoUriForFallback) ?: "video/*",
+            title = playerState.title.ifBlank { activeVideoUriForFallback.lastPathSegment.orEmpty() },
+            startPositionMs = playerState.currentPosition,
+            subtitleUris = orderedSubs
+        )
+        if (pluginIntent != null) {
+            videoPlayerInstance.getPlayer()?.pause()
+            vlcPluginLauncher.launch(pluginIntent)
+        } else {
+            showMsg("Companion LibVLC plugin Activity could not be launched.")
+        }
+    }
 
     // Screen Dimensions for gestures
     var playerWidth by remember { mutableStateOf(0) }
@@ -490,13 +531,53 @@ fun VideoPlayerScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
+                .clipToBounds()
                 .onGloballyPositioned { coordinates ->
                     playerWidth = coordinates.size.width
                     playerHeight = coordinates.size.height
                 }
         ) {
             val activeVideoUri = playerState.playlist.getOrNull(playerState.currentPlaylistIndex) ?: videoUri
-            if (playerState.isUsingLibVlc) {
+            if (playerState.isUsingLibVlc && playerState.isUsingVlcPlugin) {
+                AndroidView(
+                    factory = { ctx ->
+                        TextureView(ctx).apply {
+                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                override fun onSurfaceTextureAvailable(
+                                    surface: SurfaceTexture,
+                                    width: Int,
+                                    height: Int
+                                ) {
+                                    videoPlayerInstance.attachVlcPluginTexture(surface, width, height)
+                                }
+
+                                override fun onSurfaceTextureSizeChanged(
+                                    surface: SurfaceTexture,
+                                    width: Int,
+                                    height: Int
+                                ) {
+                                    videoPlayerInstance.resizeVlcPluginTexture(width, height)
+                                }
+
+                                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                                    videoPlayerInstance.detachVlcPluginTexture()
+                                    return true
+                                }
+
+                                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = videoZoomScale
+                            scaleY = videoZoomScale
+                            translationX = videoZoomOffsetX
+                            translationY = videoZoomOffsetY
+                        }
+                )
+            } else if (playerState.isUsingLibVlc) {
                 AndroidView(
                     factory = { ctx ->
                         org.videolan.libvlc.util.VLCVideoLayout(ctx).also { layout ->
@@ -1426,19 +1507,75 @@ fun VideoPlayerScreen(
                                         softWrap = false
                                     )
                                 }
-                                if (!playerState.isUsingLibVlc) {
-                                    val vlcReady = VlcEngine.isInstalled(context)
+                                if (playerState.isUsingLibVlc) {
                                     OutlinedButton(
                                         onClick = {
-                                            videoPlayerInstance.promptOrSwitchToLibVlc(
+                                            videoPlayerInstance.switchToLibVlc(
                                                 context = context,
-                                                hwReason = playerState.libVlcHwErrorReason
-                                                    ?: playerState.playbackErrorDetails
+                                                preservePositionMs = playerState.currentPosition,
+                                                preserveIndex = playerState.currentPlaylistIndex
                                             )
                                         }
                                     ) {
                                         Text(
-                                            text = if (vlcReady) "Play with LibVLC" else "Download LibVLC…",
+                                            text = "Retry",
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                                if (!playerState.isUsingLibVlc) {
+                                    val vlcHeadlessReady = VlcPluginClient.isHeadlessPluginAvailable(context)
+                                    val vlcActivityReady = VlcPluginLauncher.isTrustedPluginAvailable(context)
+                                    val vlcPluginReady = vlcHeadlessReady || vlcActivityReady
+                                    val vlcInProcessReady = com.techflyers.compose.file.explorer.BuildConfig.ALLOW_RUNTIME_ENGINE_DOWNLOAD &&
+                                        VlcEngine.isInstalled(context)
+                                    val vlcReady = vlcPluginReady || vlcInProcessReady
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (vlcHeadlessReady || vlcInProcessReady) {
+                                                videoPlayerInstance.promptOrSwitchToLibVlc(
+                                                    context = context,
+                                                    hwReason = playerState.libVlcHwErrorReason
+                                                        ?: playerState.playbackErrorDetails
+                                                )
+                                            } else if (vlcActivityReady) {
+                                                val orderedSubs = ArrayList<Uri>().apply {
+                                                    val selected = playerState.selectedSubtitleUri
+                                                    if (selected != null) add(selected)
+                                                    playerState.availableSubtitles.forEach { item ->
+                                                        if (item.uri != selected) add(item.uri)
+                                                    }
+                                                }
+                                                val pluginIntent = VlcPluginLauncher.buildPlayIntent(
+                                                    context = context,
+                                                    mediaUri = activeVideoUri,
+                                                    mimeType = VideoPlayerInstance.resolveVideoMimeTypeHint(activeVideoUri) ?: "video/*",
+                                                    title = playerState.title.ifBlank { activeVideoUri.lastPathSegment.orEmpty() },
+                                                    startPositionMs = playerState.currentPosition,
+                                                    subtitleUris = orderedSubs
+                                                )
+                                                if (pluginIntent != null) {
+                                                    videoPlayerInstance.getPlayer()?.pause()
+                                                    vlcPluginLauncher.launch(pluginIntent)
+                                                } else {
+                                                    videoPlayerInstance.promptOrSwitchToLibVlc(
+                                                        context = context,
+                                                        hwReason = playerState.libVlcHwErrorReason
+                                                            ?: playerState.playbackErrorDetails
+                                                    )
+                                                }
+                                            } else {
+                                                videoPlayerInstance.promptOrSwitchToLibVlc(
+                                                    context = context,
+                                                    hwReason = playerState.libVlcHwErrorReason
+                                                        ?: playerState.playbackErrorDetails
+                                                )
+                                            }
+                                        }
+                                    ) {
+                                        Text(
+                                            text = if (vlcPluginReady) "Play in LibVLC Plugin" else if (vlcReady) "Play with LibVLC" else if (com.techflyers.compose.file.explorer.BuildConfig.ALLOW_RUNTIME_ENGINE_DOWNLOAD) "Download LibVLC…" else "LibVLC Plugin…",
                                             maxLines = 1,
                                             softWrap = false
                                         )
@@ -2487,7 +2624,10 @@ private fun DecoderModeDropdownMenu(
     onSelectLibVlc: () -> Unit = {}
 ) {
     val ctx = LocalContext.current
-    val vlcInstalled = VlcEngine.isInstalled(ctx)
+    val vlcHeadlessReady = VlcPluginClient.isHeadlessPluginAvailable(ctx)
+    val vlcPluginReady = vlcHeadlessReady || VlcPluginLauncher.isTrustedPluginAvailable(ctx)
+    val vlcInstalled = vlcPluginReady ||
+        (com.techflyers.compose.file.explorer.BuildConfig.ALLOW_RUNTIME_ENGINE_DOWNLOAD && VlcEngine.isInstalled(ctx))
     val options = listOf(
         Triple(VideoDecoderMode.AUTO, "Auto (HW first, LibVLC fallback)", Icons.Rounded.AutoMode),
         Triple(VideoDecoderMode.HARDWARE, "Hardware (MediaCodec)", Icons.Rounded.DeveloperBoard)
@@ -2540,7 +2680,7 @@ private fun DecoderModeDropdownMenu(
             },
             text = {
                 Text(
-                    text = if (vlcInstalled) "LibVLC (SW)" else "LibVLC (On-Demand…)",
+                    text = if (vlcPluginReady) "LibVLC Plugin" else if (vlcInstalled) "LibVLC (SW)" else if (com.techflyers.compose.file.explorer.BuildConfig.ALLOW_RUNTIME_ENGINE_DOWNLOAD) "LibVLC (On-Demand…)" else "LibVLC Plugin…",
                     fontWeight = if (isLibVlcSelected) FontWeight.Bold else FontWeight.Normal,
                     color = if (isLibVlcSelected) colorScheme.primary else colorScheme.onSurface
                 )

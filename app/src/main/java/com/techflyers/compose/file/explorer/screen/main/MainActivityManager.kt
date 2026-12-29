@@ -10,6 +10,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.App.Companion.logger
+import com.techflyers.compose.file.explorer.BuildConfig
 import com.techflyers.compose.file.explorer.R
 import com.techflyers.compose.file.explorer.common.appJson
 import com.techflyers.compose.file.explorer.common.emptyString
@@ -1207,6 +1208,7 @@ class MainActivityManager {
     }
 
     fun checkForUpdate() {
+        if (BuildConfig.DISTRIBUTION_FLAVOR != "github") return
         fetchGithubReleases { releases ->
             val latestRelease = releases.firstOrNull() ?: return@fetchGithubReleases
             val latestVersionName = latestRelease.tagName

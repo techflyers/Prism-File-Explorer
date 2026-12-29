@@ -152,6 +152,7 @@ class MediaNotificationHelper(
                 positionMs,
                 if (isPlaying) 1.0f else 0.0f
             )
+        session.isActive = true
         session.setPlaybackState(stateBuilder.build())
 
         // 2. Update MediaMetadata
@@ -261,12 +262,27 @@ class MediaNotificationHelper(
         if (isPlaying) MediaPlaybackService.start(context, notificationId, notification) else MediaPlaybackService.stop()
     }
 
-    fun release() {
-        MediaPlaybackService.stop()
+    /** Removes the playback notification and leaves foreground while keeping the session reusable for Retry. */
+    fun cancelNotification() {
+        mediaSession?.let { session ->
+            runCatching {
+                session.setPlaybackState(
+                    PlaybackState.Builder()
+                        .setState(PlaybackState.STATE_NONE, 0L, 0f)
+                        .build()
+                )
+                session.isActive = false
+            }
+        }
+        MediaPlaybackService.stop(removeNotification = true)
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         try {
             notificationManager.cancel(notificationId)
         } catch (_: Exception) {}
+    }
+
+    fun release() {
+        cancelNotification()
 
         if (isReceiverRegistered) {
             try {

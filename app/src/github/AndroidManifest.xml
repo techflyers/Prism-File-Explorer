@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Mirrors src/rootfs/AndroidManifest.xml (built-in Ubuntu rootfs terminal) plus
+         ML Kit auto-init removal and explicit companion plugin package visibility. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"
+        tools:targetApi="34" />
+
+    <queries>
+        <package android:name="com.techflyers.prism.plugin.latex" />
+        <package android:name="com.techflyers.prism.plugin.magick" />
+        <package android:name="com.techflyers.prism.plugin.vlc" />
+        <package android:name="com.techflyers.prism.plugin.office" />
+    </queries>
+
+    <application>
+        <!-- Terminal Emulator -->
+        <activity
+            android:name=".screen.terminal.TerminalActivity"
+            android:exported="false"
+            android:label="Terminal"
+            android:theme="@style/Theme.FileExplorer"
+            android:windowSoftInputMode="adjustResize|stateVisible"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <service
+            android:name=".screen.terminal.TerminalSessionService"
+            android:foregroundServiceType="specialUse"
+            tools:targetApi="34">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="terminal" />
+        </service>
+
+        <!-- Remove ML Kit auto-merged discovery/init; initialized via MlKitInitializer. -->
+        <service
+            android:name="com.google.mlkit.common.internal.MlKitComponentDiscoveryService"
+            tools:node="remove" />
+        <provider
+            android:name="com.google.mlkit.common.internal.MlKitInitProvider"
+            android:authorities="${applicationId}.mlkitinitprovider"
+            tools:node="remove" />
+    </application>
+</manifest>

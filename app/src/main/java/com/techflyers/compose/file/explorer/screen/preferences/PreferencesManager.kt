@@ -190,6 +190,12 @@ class PreferencesManager {
         getPreferencesKey = { stringPreferencesKey(it) }
     )
 
+    var ocrInContentSearch by prefMutableState(
+        keyName = "ocrInContentSearch",
+        defaultValue = false,
+        getPreferencesKey = { booleanPreferencesKey(it) }
+    )
+
     var disableTabBar by prefMutableState(
         keyName = "disableTabBar",
         defaultValue = false,

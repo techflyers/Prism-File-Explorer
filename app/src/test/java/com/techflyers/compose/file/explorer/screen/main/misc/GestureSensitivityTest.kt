@@ -34,4 +34,13 @@ class GestureSensitivityTest {
         assertEquals(75, GestureSensitivity.roundPercent(73f))
         assertTrue(GestureSensitivity.scaledDistance(160f, 50) > GestureSensitivity.scaledDistance(160f, 100))
     }
+
+    @Test
+    fun drawerEdgeZoneClearsSystemGestureInsetAndClamps() {
+        assertEquals(48f, GestureSensitivity.drawerEdgeZoneDp(0f), 0.001f)
+        assertEquals(48f, GestureSensitivity.drawerEdgeZoneDp(-10f), 0.001f)
+        assertEquals(48f, GestureSensitivity.drawerEdgeZoneDp(24f), 0.001f)
+        assertEquals(52f, GestureSensitivity.drawerEdgeZoneDp(32f), 0.001f)
+        assertEquals(72f, GestureSensitivity.drawerEdgeZoneDp(80f), 0.001f)
+    }
 }

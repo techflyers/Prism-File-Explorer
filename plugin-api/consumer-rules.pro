@@ -1,0 +1,2 @@
+-keep class com.techflyers.prism.plugin.api.** { *; }
+-keep interface com.techflyers.prism.plugin.api.** { *; }

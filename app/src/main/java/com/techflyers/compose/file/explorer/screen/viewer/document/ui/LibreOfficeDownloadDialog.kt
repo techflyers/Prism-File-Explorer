@@ -42,7 +42,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.techflyers.compose.file.explorer.BuildConfig
 import com.techflyers.compose.file.explorer.office.OfficeEngineState
+import com.techflyers.compose.file.explorer.plugin.PluginInstallDialog
+import com.techflyers.prism.plugin.api.PrismPlugin
 
 @Composable
 fun LibreOfficeDownloadDialog(
@@ -55,6 +58,16 @@ fun LibreOfficeDownloadDialog(
     onDismiss: () -> Unit
 ) {
     if (!visible) return
+    if (!BuildConfig.ALLOW_RUNTIME_ENGINE_DOWNLOAD) {
+        PluginInstallDialog(
+            plugin = PrismPlugin.OFFICE,
+            secondaryFallbackLabel = "View with Built-in Fallback",
+            onSecondaryFallback = onUseFallbackClick,
+            onPluginReady = onReloadWithEngine,
+            onDismiss = onDismiss
+        )
+        return
+    }
     val context = LocalContext.current
 
     LaunchedEffect(engineState) {

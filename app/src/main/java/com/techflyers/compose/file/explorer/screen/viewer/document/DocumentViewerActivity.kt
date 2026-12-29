@@ -34,6 +34,7 @@ import com.techflyers.compose.file.explorer.common.ui.SafeSurface
 import com.techflyers.compose.file.explorer.office.OfficeEngine
 import com.techflyers.compose.file.explorer.screen.viewer.ViewerActivity
 import com.techflyers.compose.file.explorer.screen.viewer.ViewerInstance
+import com.techflyers.compose.file.explorer.screen.viewer.document.ui.DocumentPasswordDialog
 import com.techflyers.compose.file.explorer.screen.viewer.document.ui.LibreOfficeDownloadDialog
 import com.techflyers.compose.file.explorer.screen.viewer.document.ui.OfficeConversionProgressScreen
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.ui.EnhancedPdfViewerContent
@@ -66,7 +67,7 @@ class DocumentViewerActivity : ViewerActivity() {
                     val engineState by installer.state.collectAsState()
 
                     AnimatedContent(
-                        targetState = Triple(state.isLoading, state.activePdfUri != null, state.error != null),
+                        targetState = Triple(state.isLoading, state.canDisplayPdf, state.error != null && !state.showPasswordDialog),
                         transitionSpec = { fadeIn() togetherWith fadeOut() },
                         label = "doc_viewer_content"
                     ) { (isLoading, hasPdf, hasError) ->
@@ -118,17 +119,29 @@ class DocumentViewerActivity : ViewerActivity() {
                                     }
                                 }
                             }
-                            hasPdf -> {
+                            hasPdf && state.activePdfUri != null -> {
                                 EnhancedPdfViewerContent(
                                     documentUri = state.activePdfUri!!,
                                     fileName = state.fileName,
                                     isOfficeConverted = state.isOfficeDocument,
+                                    renderedByLibreOffice = state.renderedByLibreOffice,
                                     originalSourceUri = state.originalUri,
                                     onBackPress = { finish() }
                                 )
                             }
                         }
                     }
+
+                    // Password Unlock Dialog (encrypted Office documents and encrypted PDFs)
+                    DocumentPasswordDialog(
+                        visible = state.showPasswordDialog,
+                        errorMessage = state.error,
+                        onSubmit = { password -> viewModel.unlockPasswordProtected(password) },
+                        onCancel = {
+                            viewModel.setShowPasswordDialog(false)
+                            finish()
+                        }
+                    )
 
                     // LibreOffice On-Demand Download Prompt Dialog
                     LibreOfficeDownloadDialog(

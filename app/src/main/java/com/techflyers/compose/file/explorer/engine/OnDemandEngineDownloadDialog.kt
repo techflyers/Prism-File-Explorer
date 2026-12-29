@@ -35,7 +35,7 @@ import kotlin.math.roundToInt
 
 /**
  * Reusable on-demand download & installation dialog following Prism's LibreOffice / Tectonic
- * engine UX for optional native engines (LibVLC, Google Filament 3D).
+ * engine UX for optional native engines (LibVLC, ImageMagick, Tectonic).
  */
 @Composable
 fun OnDemandEngineDownloadDialog(

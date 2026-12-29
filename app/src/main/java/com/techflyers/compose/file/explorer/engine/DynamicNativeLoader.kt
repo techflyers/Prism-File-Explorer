@@ -5,8 +5,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Resolves `System.loadLibrary(...)` calls rewritten at build time inside on-demand native
- * engine packages (`org.videolan.libvlc.*`, `com.google.android.filament.*`) to `.so` files
- * downloaded into app-private `noBackupFilesDir`.
+ * engine packages (`org.videolan.libvlc.*`, ImageMagick) to `.so` files downloaded into
+ * app-private `noBackupFilesDir`.
  */
 object DynamicNativeLoader {
 
@@ -18,9 +18,6 @@ object DynamicNativeLoader {
         "c++_shared",
         "vlc",
         "vlcjni",
-        "filament-jni",
-        "gltfio-jni",
-        "filament-utils-jni",
         "omp",
         "magickcore-7",
         "magickwand-7"
@@ -29,8 +26,6 @@ object DynamicNativeLoader {
     init {
         dependencies["vlc"] = listOf("c++_shared")
         dependencies["vlcjni"] = listOf("c++_shared", "vlc")
-        dependencies["gltfio-jni"] = listOf("filament-jni")
-        dependencies["filament-utils-jni"] = listOf("filament-jni", "gltfio-jni")
         dependencies["magickcore-7"] = listOf("c++_shared", "omp")
         dependencies["magickwand-7"] = listOf("c++_shared", "omp", "magickcore-7")
     }
@@ -41,13 +36,18 @@ object DynamicNativeLoader {
     }
 
     @Synchronized
-    fun registerDirectory(libDir: File) {
+    fun registerDirectory(libDir: File, allowedFileNames: Collection<String>? = null) {
         if (!libDir.isDirectory) return
-        libDir.listFiles { f -> f.isFile && f.name.startsWith("lib") && f.name.endsWith(".so") }
-            ?.forEach { file ->
-                val libName = file.name.removePrefix("lib").removeSuffix(".so")
-                registeredPaths[libName] = file.absolutePath
-            }
+        val allowSet = allowedFileNames?.toSet()
+        libDir.listFiles { f ->
+            f.isFile &&
+                f.name.startsWith("lib") &&
+                f.name.endsWith(".so") &&
+                (allowSet == null || f.name in allowSet)
+        }?.forEach { file ->
+            val libName = file.name.removePrefix("lib").removeSuffix(".so")
+            registeredPaths[libName] = file.absolutePath
+        }
     }
 
     @Synchronized
@@ -69,8 +69,8 @@ object DynamicNativeLoader {
             if (!soFile.isFile) {
                 throw UnsatisfiedLinkError("On-demand native library missing at $registeredPath")
             }
-            if (soFile.canWrite()) {
-                soFile.setWritable(false, false)
+            if (soFile.canWrite() && !soFile.setWritable(false, false)) {
+                throw UnsatisfiedLinkError("Failed to mark on-demand native library read-only: $registeredPath")
             }
             System.load(soFile.absolutePath)
             loadedLibs.add(libName)

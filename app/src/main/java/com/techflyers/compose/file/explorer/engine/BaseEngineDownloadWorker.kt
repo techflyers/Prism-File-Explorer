@@ -57,7 +57,9 @@ abstract class BaseEngineDownloadWorker(
             version = engineVersion,
             abi = abi,
             totalBytes = targets.sumOf { it.uncompressedSizeBytes },
-            libraries = targets.map { it.outputFileName }
+            libraries = targets.map { it.outputFileName },
+            fileSizes = targets.associate { it.outputFileName to it.uncompressedSizeBytes },
+            fileSha256s = targets.associate { it.outputFileName to it.expectedSha256 }
         )
     }
 
@@ -149,7 +151,7 @@ abstract class BaseEngineDownloadWorker(
                 "On-Demand Engines",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Downloads optional native engines such as LibVLC, Filament 3D, ImageMagick, and Tectonic"
+                description = "Downloads optional native engines such as LibVLC, ImageMagick, and Tectonic"
             }
             manager.createNotificationChannel(channel)
         }

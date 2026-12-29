@@ -211,6 +211,7 @@ class LocalFileHolder(
 
         // Right side: date formatted according to preferences
         val rightSide = lastModified.toFormattedDate()
+
         val leftSide = if (isFolder) {
             if (prefs.showFolderContentCount && canRead) {
                 val count = getContentCount()
@@ -856,6 +857,12 @@ class LocalFileHolder(
             setClassName(packageName, className)
             // Pass the real file path so viewers can resolve the parent folder (e.g. audio queue)
             putExtra("extra_file_path", file.absolutePath)
+            if (packageName == context.packageName && className == LatexViewerActivity::class.java.name) {
+                putExtra(
+                    LatexViewerActivity.EXTRA_INTERNAL_LAUNCH_TOKEN,
+                    LatexViewerActivity.createInternalLaunchToken()
+                )
+            }
         }
 
         if (packageName == context.packageName || intent.resolveActivity(globalClass.packageManager) != null) {

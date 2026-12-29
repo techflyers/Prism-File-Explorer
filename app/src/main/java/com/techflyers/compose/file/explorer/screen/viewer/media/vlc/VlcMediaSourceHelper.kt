@@ -98,13 +98,26 @@ object VlcMediaSourceHelper {
         val dir = File(context.cacheDir, "vlc_stream_cache").apply { mkdirs() }
         val ext = uri.lastPathSegment?.substringAfterLast('.', "")?.takeIf { it.length in 1..6 } ?: "bin"
         val outFile = File(dir, "${System.currentTimeMillis()}.$ext")
-        return runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
+        return try {
+            val stream = context.contentResolver.openInputStream(uri)
+            if (stream == null) {
+                outFile.delete()
+                return null
+            }
+            stream.use { input ->
                 FileOutputStream(outFile).use { output ->
                     input.copyTo(output)
                 }
             }
-            outFile.takeIf { it.isFile && it.length() > 0L }
-        }.getOrNull()
+            if (outFile.isFile && outFile.length() > 0L) {
+                outFile
+            } else {
+                outFile.delete()
+                null
+            }
+        } catch (_: Throwable) {
+            outFile.delete()
+            null
+        }
     }
 }

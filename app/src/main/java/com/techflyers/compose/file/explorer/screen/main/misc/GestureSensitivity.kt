@@ -12,11 +12,24 @@ object GestureSensitivity {
     const val DEFAULT_PERCENT = 100
 
     const val BASE_NEW_TAB_OVERSCROLL_DP = 160f
-    const val BASE_DRAWER_OPEN_DP = 104f
+    const val BASE_DRAWER_OPEN_DP = 64f
+    const val BASE_DRAWER_PULL_OPEN_DP = 96f
+    const val BASE_DRAWER_VELOCITY_DP = 260f
     const val BASE_DRAWER_VELOCITY_PX = 760f
+    const val BASE_DRAWER_EDGE_MIN_DP = 48f
+    const val BASE_DRAWER_EDGE_CLEARANCE_DP = 20f
+    const val BASE_DRAWER_EDGE_MAX_DP = 72f
     const val BASE_AREA_SWIPE_DP = 112f
     const val BASE_CATEGORIES_SWIPE_DP = 80f
     const val BASE_TAB_CLOSE_SWIPE_DP = 80f
+
+    /**
+     * Left-edge trigger width in dp, extending past the system back-gesture inset so edge
+     * swipes can start just inside the OS back zone without eating middle-screen drags.
+     */
+    fun drawerEdgeZoneDp(systemGestureLeftDp: Float): Float =
+        maxOf(BASE_DRAWER_EDGE_MIN_DP, systemGestureLeftDp.coerceAtLeast(0f) + BASE_DRAWER_EDGE_CLEARANCE_DP)
+            .coerceAtMost(BASE_DRAWER_EDGE_MAX_DP)
 
     fun normalizePercent(percent: Int): Int =
         percent.coerceIn(MIN_PERCENT, MAX_PERCENT)

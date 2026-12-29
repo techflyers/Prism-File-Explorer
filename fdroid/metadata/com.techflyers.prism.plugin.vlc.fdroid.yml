@@ -1,0 +1,70 @@
+Categories:
+  - Multimedia
+  - System
+License: GPL-3.0-only
+AuthorName: TechFlyers
+SourceCode: https://github.com/techflyers/Prism-File-Explorer
+IssueTracker: https://github.com/techflyers/Prism-File-Explorer/issues
+Changelog: https://github.com/techflyers/Prism-File-Explorer/releases
+
+AutoName: Prism LibVLC Plugin
+Summary: Isolated LibVLC media playback plugin for Prism+
+
+Description: |-
+  Companion plugin APK for Prism File Explorer+ providing headless LibVLC 3.7.8
+  software playback over Binder/Surface IPC (with fallback `VlcPlayerActivity`).
+  Declares `WAKE_LOCK` only — zero storage permissions and no `INTERNET`.
+
+  Compiles LibVLC from VideoLAN's official `vlc-android` repository at tag
+  `libvlc-3.7.8` (`2ddfc41b3fbb07c29a79d08db0f14f73f663e18e`) via
+  `plugins/vlc/build-native.sh` (wrapping `buildsystem/compile.sh -l -r -a <arch>`)
+  and injects the locally built AAR via `-Pprism.vlcLibAar=...`, bypassing the
+  prebuilt Maven Central `org.videolan.android:libvlc-all` AAR.
+
+  Requires the host app's F-Droid signing cert SHA-256 via
+  `-Pprism.hostCerts.fdroid`.
+
+RepoType: git
+Repo: https://github.com/techflyers/Prism-File-Explorer.git
+
+Builds:
+  - versionName: 3.7.8-1
+    versionCode: 1
+    # Matches release tag v2.8 (replace with full commit SHA if required by fdroiddata).
+    commit: v2.8
+    subdir: plugins/vlc
+    gradle:
+      - fdroid
+    ndk: 28.2.13676358
+    srclibs:
+      # Defined in fdroid/srclibs/vlc-android.yml.
+      - vlc-android@2ddfc41b3fbb07c29a79d08db0f14f73f663e18e
+    rm:
+      # Unrelated host AAR in monorepo; remove so fdroid scanner passes on plugin builds too.
+      - app/libs/mupdf-fitz-slim.aar
+    output: build/outputs/apk/fdroid/release/vlc-fdroid-release.apk
+    gradleprops:
+      - abis=all
+      # REQUIRED after step 1 publishes the host app on F-Droid (fail-closed mutual trust):
+      # - prism.hostCerts.fdroid=<HOST_FDROID_CERT_SHA256>
+    sudo:
+      - apt-get update
+      - apt-get install -y --no-install-recommends ant autoconf automake autopoint bison build-essential cmake curl flex g++ gettext git libtool m4 make nasm patch pkg-config protobuf-compiler python3 ragel subversion tar unzip xz-utils zip
+    prebuild:
+      - sed -i '/^org\.gradle\.java\.home=/d' ../../gradle.properties
+    build:
+      # Note: VideoLAN's buildsystem/compile.sh clones libvlcjni (0c32e70aff29b01a67f5c734f9f7fd72070bbe7b)
+      # and vlc (via get-vlc.sh). For offline fdroiddata builds, pre-stage them as srclibs and pass
+      # VLC_LIBJNI_PATH and VLC_SRC_DIR (plus Gradle wrapper/offline Maven repo if required).
+      - >-
+        cd ../.. &&
+        OUT_AAR="$PWD/.fdroid-native/libvlc/libvlc-all-3.7.8.aar" &&
+        VLC_ANDROID_SRC_DIR=$$vlc-android$$
+        ABIS="arm64-v8a armeabi-v7a x86_64"
+        bash plugins/vlc/build-native.sh "$OUT_AAR" &&
+        printf '\nprism.vlcLibAar=%s\n' "$OUT_AAR" >> gradle.properties
+
+AutoUpdateMode: None
+UpdateCheckMode: None
+CurrentVersion: 3.7.8-1
+CurrentVersionCode: 1

@@ -73,8 +73,7 @@ class ModelViewerInstance(
         val ext = rawName.substringAfterLast('.', "").lowercase()
         val textCapable = ext in setOf("obj", "gltf", "stl", "ply", "off")
 
-        FilamentEngine.refreshState(context)
-        if (!FilamentEngine.isInstalled(context)) {
+        if (!FilamentEngine.ensureLoaded(context)) {
             _loadedPayload.value = null
             _state.update {
                 it.copy(
@@ -84,24 +83,9 @@ class ModelViewerInstance(
                     isLoaded = false,
                     hasGyroSensor = hasGyro,
                     canOpenAsText = textCapable,
-                    showEngineDownloadDialog = true,
-                    errorMessage = null
-                )
-            }
-            return
-        }
-
-        if (!FilamentEngine.ensureLoaded(context)) {
-            _state.update {
-                it.copy(
-                    currentIndex = safeIdx,
-                    title = rawName,
-                    isLoading = false,
-                    isLoaded = false,
-                    hasGyroSensor = hasGyro,
-                    canOpenAsText = textCapable,
-                    showEngineDownloadDialog = true,
-                    errorMessage = "Filament native libraries could not be initialized."
+                    errorMessage = FilamentEngine.lastError()
+                        ?.let { err -> "Filament native libraries could not be initialized: $err" }
+                        ?: "Filament native libraries could not be initialized."
                 )
             }
             return
@@ -122,7 +106,6 @@ class ModelViewerInstance(
                     errorMessage = null,
                     hasGyroSensor = hasGyro,
                     canOpenAsText = textCapable,
-                    showEngineDownloadDialog = false,
                     animationNames = emptyList(),
                     materialVariants = emptyList()
                 )
@@ -167,19 +150,6 @@ class ModelViewerInstance(
                 }
             }
         }
-    }
-
-    fun onEngineInstalledReady(context: Context) {
-        _state.update { it.copy(showEngineDownloadDialog = false) }
-        loadModel(context, _state.value.currentIndex)
-    }
-
-    fun dismissDownloadDialog() {
-        _state.update { it.copy(showEngineDownloadDialog = false) }
-    }
-
-    fun promptDownloadEngine() {
-        _state.update { it.copy(showEngineDownloadDialog = true) }
     }
 
     fun onSceneMetadataReady(

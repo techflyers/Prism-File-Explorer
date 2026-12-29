@@ -259,10 +259,14 @@ fun ConvertImageFormatDialog(
                     }
 
                     if (MagickEngine.requiresMagickForSaving(selectedExtension) &&
-                        !MagickEngine.isInstalled(context)
+                        !MagickEngine.isEngineAvailable(context)
                     ) {
                         Text(
-                            text = "${selectedExtension.uppercase()} uses the on-demand ImageMagick SW engine when converting.",
+                            text = if (com.techflyers.compose.file.explorer.BuildConfig.ALLOW_RUNTIME_ENGINE_DOWNLOAD) {
+                                "${selectedExtension.uppercase()} uses the on-demand ImageMagick SW engine when converting."
+                            } else {
+                                "${selectedExtension.uppercase()} uses the ImageMagick companion plugin when converting."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary
                         )

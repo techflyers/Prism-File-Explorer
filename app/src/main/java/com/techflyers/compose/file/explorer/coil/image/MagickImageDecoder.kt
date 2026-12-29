@@ -52,7 +52,7 @@ class MagickImageDecoder(
         if (!canUseMagickInCoil(context)) return@withContext null
 
         val isEps = EpsPreviewExtractor.isEpsFile(source)
-        val magickInstalled = MagickEngine.isInstalledFast(context)
+        val magickInstalled = MagickEngine.isEngineAvailableFast(context)
         if (!magickInstalled && !isEps) return@withContext null
 
         if (isThumbnail) {
@@ -152,7 +152,7 @@ class MagickImageDecoder(
             }
 
             val ext = file.extension.lowercase(Locale.ROOT)
-            val magickInstalled = MagickEngine.isInstalledFast(ctx)
+            val magickInstalled = MagickEngine.isEngineAvailableFast(ctx)
 
             if (isThumb) {
                 // Never hijack or fall back on standard/built-in image formats during thumbnail loading.
@@ -258,7 +258,7 @@ class MagickImageDecoder(
             val prefs = runCatching { App.globalClass.preferencesManager }.getOrNull() ?: return false
             if (!prefs.magickThumbnailPreviews) return false
             if (!canUseMagickInCoil(context)) return false
-            return MagickEngine.isInstalledFast(context)
+            return MagickEngine.isEngineAvailableFast(context)
         }
 
         fun wasDecodedByMagick(filePath: String?, uri: Uri?): Boolean =

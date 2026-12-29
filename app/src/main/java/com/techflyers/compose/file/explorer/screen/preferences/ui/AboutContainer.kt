@@ -67,6 +67,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
+import com.techflyers.compose.file.explorer.BuildConfig
 import com.techflyers.compose.file.explorer.R
 import com.techflyers.compose.file.explorer.common.showMsg
 import com.techflyers.compose.file.explorer.screen.main.ui.AppInfoDialog
@@ -115,7 +116,11 @@ private val ossLibraries = listOf(
     OssLicenseEntry("LibVLC Android", "3.7.8", "LGPL-2.1+"),
     OssLicenseEntry("Filament (3D Viewer)", "1.82.0", "Apache-2.0"),
     OssLicenseEntry("ONNX Runtime Android", "1.23.2", "MIT"),
-    OssLicenseEntry("Google ML Kit Text Recognition", "16.0.1", "Google ML Kit Terms"),
+    if (BuildConfig.DISTRIBUTION_FLAVOR == "fdroid") {
+        OssLicenseEntry("Tesseract4Android", "4.9.0", "Apache-2.0")
+    } else {
+        OssLicenseEntry("Google ML Kit Text Recognition", "16.0.1", "Google ML Kit Terms")
+    },
     OssLicenseEntry("Android apksig", "9.5.3", "Apache-2.0"),
     OssLicenseEntry("desugar_jdk_libs", "2.1.5", "GPL-2.0 w/ Classpath Exception")
 )
@@ -202,7 +207,7 @@ fun AboutContainer() {
         AppInfoDialog(
             show = true,
             onDismiss = { showAppInfoDialog = false },
-            hasNewUpdate = globalClass.mainActivityManager.newUpdate != null
+            hasNewUpdate = BuildConfig.DISTRIBUTION_FLAVOR == "github" && globalClass.mainActivityManager.newUpdate != null
         )
     }
 
@@ -222,10 +227,15 @@ fun AboutContainer() {
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
+                    val networkClause = if (BuildConfig.DISTRIBUTION_FLAVOR == "github") {
+                        "remote servers (SMB/FTP/SFTP/WebDAV), update checks against GitHub Releases, or optional on-demand engine downloads."
+                    } else {
+                        "remote servers (SMB/FTP/SFTP/WebDAV) or optional on-demand engine downloads."
+                    }
                     Text(
                         text = "• No analytics, tracking, telemetry, or advertising SDKs are included.\n" +
                             "• Your files, bookmarks, tags, hidden lists, and preferences stay exclusively on your device.\n" +
-                            "• Network access is used only when you explicitly initiate it: remote servers (SMB/FTP/SFTP/WebDAV), update checks against GitHub Releases, or optional on-demand engine downloads.\n" +
+                            "• Network access is used only when you explicitly initiate it: $networkClause\n" +
                             "• Remote server passwords are encrypted at rest with Android Keystore AES-256-GCM.\n" +
                             "• Storage, Shizuku, and USB permissions are requested strictly to browse and manage files you select.",
                         style = MaterialTheme.typography.bodyMedium
@@ -485,7 +495,11 @@ fun AboutContainer() {
                         style = MaterialTheme.typography.bodyLarge
                     )
                     Text(
-                        text = "Tap for app info & updates • Long-press to copy version, OS & plugins",
+                        text = if (BuildConfig.DISTRIBUTION_FLAVOR == "github") {
+                            "Tap for app info & updates • Long-press to copy version, OS & plugins"
+                        } else {
+                            "Tap for app info • Long-press to copy version, OS & plugins"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -493,17 +507,19 @@ fun AboutContainer() {
             }
         }
 
-        PreferenceDivider()
+        if (BuildConfig.DISTRIBUTION_FLAVOR == "github") {
+            PreferenceDivider()
 
-        PreferenceItem(
-            label = "Check for Updates",
-            supportingText = "Check GitHub Releases for newer versions",
-            icon = Icons.Rounded.Update,
-            onClick = {
-                globalClass.mainActivityManager.checkForUpdate()
-                showAppInfoDialog = true
-            }
-        )
+            PreferenceItem(
+                label = "Check for Updates",
+                supportingText = "Check GitHub Releases for newer versions",
+                icon = Icons.Rounded.Update,
+                onClick = {
+                    globalClass.mainActivityManager.checkForUpdate()
+                    showAppInfoDialog = true
+                }
+            )
+        }
 
         PreferenceDivider()
 

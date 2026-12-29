@@ -94,11 +94,19 @@ internal object OfficeEngineRuntime {
         val outUrl = Uri.fromFile(output).toString()
 
         var requestedPassword = false
+        var passwordAttempted = false
         office.setOptionalFeatures(Office.FEATURE_DOCUMENT_PASSWORD)
-        office.callback = { type, _ ->
+        office.callback = { type, payload ->
             if (type == Office.LOK_CALLBACK_DOCUMENT_PASSWORD) {
                 requestedPassword = true
-                office.setDocumentPassword(inUrl, password)
+                val url = payload?.takeIf { it.isNotBlank() } ?: inUrl
+                val reply = if (!passwordAttempted && !password.isNullOrEmpty()) {
+                    passwordAttempted = true
+                    password
+                } else {
+                    null
+                }
+                office.setDocumentPassword(url, reply)
             }
         }
         val doc = try {

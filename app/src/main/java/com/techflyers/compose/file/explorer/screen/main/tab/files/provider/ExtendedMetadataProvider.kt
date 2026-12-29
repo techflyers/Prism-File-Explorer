@@ -464,7 +464,7 @@ object ExtendedMetadataProvider {
         }
 
         // 1b. ImageMagick SW metadata fallback when BitmapFactory cannot inspect format (PSD, TIFF, TGA, XCF, ...)
-        if (fields.none { it.label == "Dimensions" } && MagickEngine.isInstalled(globalClass)) {
+        if (fields.none { it.label == "Dimensions" } && MagickEngine.isEngineAvailable(globalClass)) {
             MagickEngine.pingFileBlocking(globalClass, file)?.let { meta ->
                 val w = meta.width
                 val h = meta.height

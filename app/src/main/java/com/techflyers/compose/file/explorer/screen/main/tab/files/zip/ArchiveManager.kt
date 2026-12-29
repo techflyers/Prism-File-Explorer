@@ -1,6 +1,7 @@
 package com.techflyers.compose.file.explorer.screen.main.tab.files.zip
 
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
+import com.techflyers.compose.file.explorer.BuildConfig
 import com.techflyers.compose.file.explorer.common.NativeBinaryExecutor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -70,7 +71,7 @@ object ArchiveManager {
         "ext", "fat", "gpt", "hfs", "ihex", "iso", "lzh", "lzma",
         "mbr", "msi", "nsis", "ntfs", "qcow2", "rar", "rpm", "squashfs",
         "udf", "uefi", "vdi", "vhd", "vhdx", "vmdk", "xar", "z",
-        // ZSTD (unpack since 7-Zip 24.00; this binary is 24.08)
+        // ZSTD (unpack since 7-Zip 24.00; source-built from 7-Zip 26.06)
         "zst", "zstd", "tzst",
         // LZ4 (via Apache Commons Compress fallback)
         "lz4",
@@ -737,6 +738,28 @@ object ArchiveManager {
      * Quick probe: run `7za l -slt <path> -p-` and treat non-access errors as "openable".
      * We only care that the file itself is reachable, not that the format is valid.
      */
+    private fun ensureRarSupported(path: String) {
+        if (BuildConfig.SUPPORTS_RAR) return
+        val name = File(path).name.lowercase(Locale.ROOT)
+        val isRarExt = name.endsWith(".rar") || RAR_PART_REGEX.matches(name) ||
+            OLD_RAR_PART_REGEX.matches(name)
+        val hasRarMagic = runCatching {
+            val f = File(path)
+            if (!f.isFile || f.length() < 6L) return@runCatching false
+            val header = ByteArray(6)
+            f.inputStream().use { it.read(header) } == 6 &&
+                header[0] == 0x52.toByte() && header[1] == 0x61.toByte() &&
+                header[2] == 0x72.toByte() && header[3] == 0x21.toByte() &&
+                header[4] == 0x1A.toByte() && header[5] == 0x07.toByte()
+        }.getOrDefault(false)
+        if (isRarExt || hasRarMagic) {
+            throw ArchiveOperationException(
+                summary = "RAR archives are not supported in this build (unRAR decoder is excluded for F-Droid compliance).",
+                diagnosticLog = "BuildConfig.SUPPORTS_RAR is false; cannot open $name"
+            )
+        }
+    }
+
     private suspend fun tryNativeOpen(path: String): Boolean {
         return try {
             val result = NativeBinaryExecutor.run(
@@ -764,6 +787,7 @@ object ArchiveManager {
      */
     suspend fun listArchive(archivePath: String, password: String? = null): List<ArchiveEntry> = withContext(Dispatchers.IO) {
         val accessiblePath = resolveAccessibleArchivePath(archivePath)
+        ensureRarSupported(accessiblePath)
 
         // 1. Handle LZ4 formats (pure Java / stream fallback)
         if (isLz4Archive(accessiblePath)) {
@@ -977,6 +1001,7 @@ object ArchiveManager {
         onProgress: ((progressPercent: Float, currentFile: String) -> Unit)? = null
     ) = withContext(Dispatchers.IO) {
         val accessiblePath = resolveAccessibleArchivePath(archivePath)
+        ensureRarSupported(accessiblePath)
 
         if (isLz4Archive(accessiblePath)) {
             extractAllLz4(accessiblePath, archivePath, destinationDir, isAborted, onProgress)
@@ -1219,6 +1244,7 @@ object ArchiveManager {
     ) = withContext(Dispatchers.IO) {
         if (internalPaths.isEmpty()) return@withContext
         val accessiblePath = resolveAccessibleArchivePath(archivePath)
+        ensureRarSupported(accessiblePath)
 
         if (isLz4Archive(accessiblePath)) {
             extractMembersLz4(accessiblePath, archivePath, internalPaths, destinationDir)

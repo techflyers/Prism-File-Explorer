@@ -31,11 +31,13 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.width
@@ -80,8 +82,35 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Collections
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class LatexViewerActivity : ViewerActivity() {
+    companion object {
+        const val EXTRA_INTERNAL_LAUNCH_TOKEN = "extra_internal_launch_token"
+        private const val INTERNAL_TOKEN_TTL_MS = 60_000L
+        private const val MAX_INTERNAL_TOKENS = 64
+        private val internalLaunchTokens = ConcurrentHashMap<String, Long>()
+
+        fun createInternalLaunchToken(): String {
+            val now = System.currentTimeMillis()
+            internalLaunchTokens.entries.removeIf { now - it.value > INTERNAL_TOKEN_TTL_MS }
+            if (internalLaunchTokens.size >= MAX_INTERNAL_TOKENS) {
+                internalLaunchTokens.clear()
+            }
+            val token = UUID.randomUUID().toString()
+            internalLaunchTokens[token] = now
+            return token
+        }
+
+        internal fun consumeInternalLaunchToken(token: String?): Boolean {
+            if (token.isNullOrBlank()) return false
+            val issuedAt = internalLaunchTokens.remove(token) ?: return false
+            return System.currentTimeMillis() - issuedAt <= INTERNAL_TOKEN_TTL_MS
+        }
+    }
+
     override fun onCreateNewInstance(uri: Uri, uid: String): ViewerInstance {
         return LatexViewerInstance(uri, uid)
     }
@@ -246,24 +275,57 @@ private fun LatexViewerScreen(
         }
     }
     val baseName = remember(fileName) {
-        val name = fileName.ifEmpty { "document" }
-        if (name.contains('.')) name.substringBeforeLast('.') else name
+        sanitizeTexBaseName(fileName)
     }
     val targetTexName = "$baseName.tex"
     val targetPdfName = "$baseName.pdf"
+    val activity = context as? android.app.Activity
+    val launchToken = activity?.intent?.getStringExtra(LatexViewerActivity.EXTRA_INTERNAL_LAUNCH_TOKEN)
+    val isTrustedInternalLaunch = rememberSaveable {
+        val caller = activity?.callingPackage
+        !extraPath.isNullOrBlank() && (
+            caller == context.packageName ||
+                LatexViewerActivity.consumeInternalLaunchToken(launchToken)
+            )
+    }
+    val appDataRoot = remember {
+        runCatching { File(context.applicationInfo.dataDir).canonicalPath }.getOrNull()
+    }
 
     // Compile function; a new compile (open, resume, retry) cancels the one still running
     var compileJob by remember { mutableStateOf<Job?>(null) }
+    val activePluginRequestIds = remember {
+        Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
+    }
+    fun cancelActivePluginRequests() {
+        activePluginRequestIds.toList().forEach { id ->
+            if (activePluginRequestIds.remove(id)) {
+                com.techflyers.compose.file.explorer.plugin.LatexPluginClient.cancelCompile(id)
+            }
+        }
+    }
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    DisposableEffect(Unit) {
+        onDispose {
+            cancelActivePluginRequests()
+            compileJob?.cancel()
+        }
+    }
     fun compile() {
-        val tectonicBinary = TectonicEngine.resolveBinary(context)
-        if (tectonicBinary == null) {
+        val pluginAvailable = com.techflyers.compose.file.explorer.plugin.LatexPluginClient.isTrustedPluginAvailable(context)
+        val tectonicBinary = if (pluginAvailable) null else TectonicEngine.resolveBinary(context)
+        if (!pluginAvailable && tectonicBinary == null) {
             TectonicEngine.refreshState(context)
             showTectonicDownloadDialog = true
             viewState = LatexViewState.SOURCE
             return
         }
 
+        // Cancel the remote plugin process immediately; Job.invokeOnCompletion without
+        // onCancelling only runs after the blocking Binder call returns.
+        cancelActivePluginRequests()
         val previous = compileJob
+        previous?.cancel()
         compileJob = scope.launch {
             // Wait for the old run to stop, so its Tectonic process and relay port are released
             previous?.cancelAndJoin()
@@ -273,90 +335,161 @@ private fun LatexViewerScreen(
             errorLog = ""
 
             try {
-                // Drop work folders from earlier compiles; the PDF being shown lives in the newest one
-                withContext(Dispatchers.IO) {
+                // Run file staging, relay startup, and plugin/binary execution off the main thread
+                // so Companion plugin Binder calls never violate main-thread bind guards.
+                val (workDir, result) = withContext(Dispatchers.IO) {
+                    // Drop work folders from earlier compiles; the PDF being shown lives in the newest one
                     context.cacheDir.listFiles { f -> f.isDirectory && f.name.startsWith("latex_work_") }
                         ?.forEach { it.deleteRecursively() }
-                }
 
-                // Create work directory
-                val workDir = File(context.cacheDir, "latex_work_${System.currentTimeMillis()}")
-                workDir.mkdirs()
+                    // Create work directory
+                    val dir = File(context.cacheDir, "latex_work_${System.currentTimeMillis()}")
+                    dir.mkdirs()
 
-                // Copy source file to workDir/targetTexName to avoid scoped storage restrictions
-                val localTexFile = File(workDir, targetTexName)
-                val realFile = File(filePath)
-                val tempTex = File(context.cacheDir, targetTexName)
-                if (realFile.exists()) {
-                    realFile.copyTo(localTexFile, overwrite = true)
-                } else if (tempTex.exists()) {
-                    tempTex.copyTo(localTexFile, overwrite = true)
-                } else if (sourceContent.isNotEmpty()) {
-                    localTexFile.writeText(sourceContent)
-                } else {
-                    context.contentResolver.openInputStream(instance.uri)?.use { input ->
-                        localTexFile.outputStream().use { output ->
-                            input.copyTo(output)
-                        }
+                    // Copy source file to workDir/targetTexName to avoid scoped storage restrictions
+                    val localTexFile = File(dir, targetTexName)
+                    check(localTexFile.canonicalPath.startsWith(dir.canonicalPath + File.separator)) {
+                        "Invalid LaTeX document filename"
                     }
-                }
-
-                // Run tectonic; it downloads missing TeX files through the relay and caches them
-                val result = withContext(Dispatchers.IO) {
-                    TectonicRelay.start().also { TectonicRelay.seedCacheEntry(context.filesDir, it.bundleUrl) }
-                }.use { relay ->
-                    val arguments = buildList {
-                        add("--bundle"); add(relay.bundleUrl)
-                        // Let \input, images and .bib files next to the document be found
-                        realFile.takeIf { it.exists() }?.parentFile?.let { add("-Z"); add("search-path=${it.absolutePath}") }
-                        add("--outdir"); add(workDir.absolutePath)
-                        add(localTexFile.absolutePath)
-                    }
-                    var downloads = 0
-                    val onLine: (String) -> Unit = { line ->
-                        when {
-                            line.startsWith("note: downloading ") -> {
-                                downloads++
-                                statusMessage = "Downloading LaTeX packages (first use)…\n" +
-                                    "$downloads files · ${line.removePrefix("note: downloading ")}"
-                            }
-                            line.startsWith("note: Running xdvipdfmx") -> statusMessage = "Writing PDF…"
-                        }
-                    }
-                    val execSpec = TectonicEngine.buildExecution(context, tectonicBinary)
-                    val firstRun = NativeBinaryExecutor.run(
-                        context = context,
-                        binaryName = TectonicEngineManifest.BINARY_FILE_NAME,
-                        arguments = arguments,
-                        workingDir = workDir.absolutePath,
-                        isAborted = { !compileContext.isActive },
-                        onOutputLine = onLine,
-                        binaryFile = execSpec.binaryFile,
-                        commandPrefix = execSpec.commandPrefix,
-                        extraEnv = execSpec.extraEnv
-                    )
-                    if (!firstRun.success &&
-                        firstRun.output.contains("PROOT_NO_SECCOMP", ignoreCase = true)
-                    ) {
-                        val fallbackSpec = TectonicEngine.buildExecution(
-                            context = context,
-                            binaryFile = tectonicBinary,
-                            disableSeccomp = true
-                        )
-                        NativeBinaryExecutor.run(
-                            context = context,
-                            binaryName = TectonicEngineManifest.BINARY_FILE_NAME,
-                            arguments = arguments,
-                            workingDir = workDir.absolutePath,
-                            isAborted = { !compileContext.isActive },
-                            onOutputLine = onLine,
-                            binaryFile = fallbackSpec.binaryFile,
-                            commandPrefix = fallbackSpec.commandPrefix,
-                            extraEnv = fallbackSpec.extraEnv
-                        )
+                    val realFile = File(filePath)
+                    val tempTex = File(context.cacheDir, targetTexName)
+                    val isRealFileOutsideAppData = realFile.exists() && runCatching {
+                        val canon = realFile.canonicalPath
+                        appDataRoot != null && !canon.startsWith("$appDataRoot/") && canon != appDataRoot
+                    }.getOrDefault(false)
+                    val allowSiblingSearchPath = isTrustedInternalLaunch && isRealFileOutsideAppData
+                    if (realFile.exists()) {
+                        realFile.copyTo(localTexFile, overwrite = true)
+                    } else if (tempTex.exists()) {
+                        tempTex.copyTo(localTexFile, overwrite = true)
+                    } else if (sourceContent.isNotEmpty()) {
+                        localTexFile.writeText(sourceContent)
                     } else {
-                        firstRun
+                        context.contentResolver.openInputStream(instance.uri)?.use { input ->
+                            localTexFile.outputStream().use { output ->
+                                input.copyTo(output)
+                            }
+                        }
                     }
+
+                    // Run tectonic; it downloads missing TeX files through the relay and caches them
+                    val pluginRequestId = if (pluginAvailable) {
+                        com.techflyers.compose.file.explorer.plugin.LatexPluginClient.nextRequestId().also {
+                            activePluginRequestIds.add(it)
+                        }
+                    } else 0L
+                    val compileResult = try {
+                        if (!compileContext.isActive && pluginRequestId > 0L) {
+                            if (activePluginRequestIds.remove(pluginRequestId)) {
+                                com.techflyers.compose.file.explorer.plugin.LatexPluginClient.cancelCompile(pluginRequestId)
+                            }
+                            throw CancellationException("LaTeX compilation cancelled")
+                        }
+                        TectonicRelay.start().use { relay ->
+                            val arguments = buildList {
+                                add("--bundle"); add(relay.bundleUrl)
+                                if (!allowSiblingSearchPath) {
+                                    // Disable extra search paths and insecure features for untrusted/external inputs.
+                                    add("--untrusted")
+                                } else {
+                                    // Let \input, images and .bib files next to the document be found
+                                    realFile.parentFile?.let { add("-Z"); add("search-path=${it.absolutePath}") }
+                                }
+                                add("--outdir"); add(dir.absolutePath)
+                                add(localTexFile.absolutePath)
+                            }
+                            var downloads = 0
+                            val onLine: (String) -> Unit = { line ->
+                                val nextStatus = when {
+                                    line.startsWith("note: downloading ") -> {
+                                        downloads++
+                                        "Downloading LaTeX packages (first use)…\n" +
+                                            "$downloads files · ${line.removePrefix("note: downloading ")}"
+                                    }
+                                    line.startsWith("note: Running xdvipdfmx") -> "Writing PDF…"
+                                    else -> null
+                                }
+                                if (nextStatus != null) {
+                                    mainHandler.post {
+                                        if (compileContext.isActive) statusMessage = nextStatus
+                                    }
+                                }
+                            }
+                            val pluginPdf = File(dir, targetPdfName)
+                            val pluginResult = if (pluginAvailable) {
+                                com.techflyers.compose.file.explorer.plugin.LatexPluginClient.compile(
+                                    context = context,
+                                    inputTex = localTexFile,
+                                    outputPdf = pluginPdf,
+                                    jobName = baseName,
+                                    siblingDir = if (allowSiblingSearchPath) realFile.parentFile else null,
+                                    untrusted = !allowSiblingSearchPath,
+                                    bundleUrl = relay.bundleUrl,
+                                    requestId = pluginRequestId,
+                                    onStatus = { msg ->
+                                        mainHandler.post {
+                                            if (compileContext.isActive) statusMessage = msg
+                                        }
+                                    },
+                                    onOutputLine = onLine
+                                )
+                            } else null
+                            if (pluginResult != null) {
+                                pluginResult
+                            } else {
+                                val resolvedBin = tectonicBinary ?: TectonicEngine.resolveBinary(context)
+                                    ?: return@use com.techflyers.compose.file.explorer.common.NativeBinaryResult(
+                                        exitCode = -1,
+                                        output = if (pluginAvailable) {
+                                            "Tectonic native binary is not bundled in this plugin build (run plugins/latex/build-native.sh)."
+                                        } else {
+                                            "Tectonic engine is not installed."
+                                        }
+                                    )
+                                // Host cache seeding applies only to the legacy in-process Tectonic fallback.
+                                TectonicRelay.seedCacheEntry(context.filesDir, relay.bundleUrl)
+                                val execSpec = TectonicEngine.buildExecution(context, resolvedBin)
+                                val firstRun = NativeBinaryExecutor.run(
+                                    context = context,
+                                    binaryName = TectonicEngineManifest.BINARY_FILE_NAME,
+                                    arguments = arguments,
+                                    workingDir = dir.absolutePath,
+                                    isAborted = { !compileContext.isActive },
+                                    onOutputLine = onLine,
+                                    binaryFile = execSpec.binaryFile,
+                                    commandPrefix = execSpec.commandPrefix,
+                                    extraEnv = execSpec.extraEnv
+                                )
+                                if (!firstRun.success &&
+                                    firstRun.output.contains("PROOT_NO_SECCOMP", ignoreCase = true)
+                                ) {
+                                    val fallbackSpec = TectonicEngine.buildExecution(
+                                        context = context,
+                                        binaryFile = resolvedBin,
+                                        disableSeccomp = true
+                                    )
+                                    NativeBinaryExecutor.run(
+                                        context = context,
+                                        binaryName = TectonicEngineManifest.BINARY_FILE_NAME,
+                                        arguments = arguments,
+                                        workingDir = dir.absolutePath,
+                                        isAborted = { !compileContext.isActive },
+                                        onOutputLine = onLine,
+                                        binaryFile = fallbackSpec.binaryFile,
+                                        commandPrefix = fallbackSpec.commandPrefix,
+                                        extraEnv = fallbackSpec.extraEnv
+                                    )
+                                } else {
+                                    firstRun
+                                }
+                            }
+                        }
+                    } finally {
+                        if (pluginRequestId > 0L) {
+                            activePluginRequestIds.remove(pluginRequestId)
+                        }
+                    }
+                    dir to compileResult
                 }
 
                 if (result.success) {
@@ -442,7 +575,9 @@ private fun LatexViewerScreen(
                         } catch (_: Exception) {}
                     }
                     withContext(Dispatchers.Main) {
-                        if (TectonicEngine.isInstalled(context)) {
+                        if (TectonicEngine.isInstalled(context) ||
+                            com.techflyers.compose.file.explorer.plugin.LatexPluginClient.isTrustedPluginAvailable(context)
+                        ) {
                             compile()
                         }
                     }
@@ -627,6 +762,16 @@ private fun LatexViewerScreen(
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                                 modifier = Modifier.padding(horizontal = 24.dp)
                             )
+                            Spacer(Modifier.height(16.dp))
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = {
+                                    cancelActivePluginRequests()
+                                    compileJob?.cancel()
+                                    viewState = LatexViewState.SOURCE
+                                }
+                            ) {
+                                Text("Cancel")
+                            }
                         }
                     }
 
@@ -735,7 +880,7 @@ private fun LatexViewerScreen(
         )
     }
 
-    // Convertio dialogs
+// Convertio dialogs
     if (ConvertioService.showApiKeyDialog) {
         ConvertioApiKeyDialog(
             onDismiss = { ConvertioService.showApiKeyDialog = false },
@@ -752,4 +897,22 @@ private fun LatexViewerScreen(
             }
         }
     }
+}
+
+internal fun sanitizeTexBaseName(rawName: String): String {
+    val leaf = rawName.substringAfterLast('/').substringAfterLast('\\')
+    val stem = if (leaf.contains('.')) leaf.substringBeforeLast('.') else leaf
+    val cleaned = buildString(stem.length) {
+        for (ch in stem) {
+            if (ch.code >= 0x20 && ch != '/' && ch != '\\' && ch != '\u0000' && ch != ':') {
+                append(ch)
+            } else {
+                append('_')
+            }
+        }
+    }.trim().trim('.')
+    if (cleaned.isEmpty() || cleaned == "." || cleaned == ".." || cleaned.contains("..")) {
+        return "document"
+    }
+    return cleaned.take(120)
 }

@@ -1017,7 +1017,7 @@ object PdfOperations {
     ): Boolean = withContext(Dispatchers.IO) {
         val bitmap = decodeBitmap(context, sourceUri)
         if (bitmap == null) {
-            if (MagickEngine.isInstalled(context)) {
+            if (MagickEngine.isEngineAvailable(context)) {
                 val res = MagickEngine.convertFile(
                     context = context,
                     sourceUri = sourceUri,
@@ -1078,7 +1078,7 @@ object PdfOperations {
 
         // When Magick is installed and either source or destination benefits from ImageMagick,
         // execute a direct native conversion (preserves full resolution and avoids unnecessary Bitmap copies).
-        if (MagickEngine.isInstalled(context) && (needsMagickTarget || sourceIsSpecialty)) {
+        if (MagickEngine.isEngineAvailable(context) && (needsMagickTarget || sourceIsSpecialty)) {
             val res = MagickEngine.convertFile(
                 context = context,
                 sourceUri = Uri.fromFile(sourceFile),
@@ -1095,7 +1095,7 @@ object PdfOperations {
         // Decode bitmap via built-in / Coil decoders (handles JXL, AVIF, SVG, HEIC, JPEG, PNG, WEBP, etc.)
         val decoded = decodeBitmapWithoutRecycleSharing(context, Uri.fromFile(sourceFile), sourceFile)
         if (decoded == null) {
-            if (!MagickEngine.isInstalled(context)) {
+            if (!MagickEngine.isEngineAvailable(context)) {
                 return@withContext ImageConvertResult(
                     success = false,
                     requiresMagickEngine = true,
@@ -1135,7 +1135,7 @@ object PdfOperations {
                 }
             }
 
-            if (!MagickEngine.isInstalled(context)) {
+            if (!MagickEngine.isEngineAvailable(context)) {
                 return@withContext ImageConvertResult(
                     success = false,
                     requiresMagickEngine = true,
@@ -1200,7 +1200,7 @@ object PdfOperations {
         }
 
         // Direct MagickEngine fallback when installed
-        if (MagickEngine.isInstalled(context)) {
+        if (MagickEngine.isEngineAvailable(context)) {
             val magickFrame = MagickEngine.decodeToBitmap(
                 context = context,
                 uri = uri,

@@ -151,14 +151,7 @@ object TerminalLauncher {
     }
 
     fun openBuiltInTerminal(context: Context, path: String) {
-        openFolderInTerminal(context, path)
-        val intent = Intent(context, TerminalActivity::class.java).apply {
-            putExtra("cwd", path)
-            if (context !is Activity) {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        }
-        context.startActivity(intent)
+        BuiltinTerminalBridge.openFolder(context, path)
     }
 
     private fun buildTermuxRunCommandIntent(

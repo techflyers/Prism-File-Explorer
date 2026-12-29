@@ -19,11 +19,13 @@ class MediaPlaybackService : Service() {
         @Volatile private var pending: Pair<Int, Notification>? = null
         @Volatile private var running: MediaPlaybackService? = null
         @Volatile private var stopRequested: Boolean = false
+        @Volatile private var removeNotificationOnStop: Boolean = false
 
         // shortcut: one foreground notification at a time; with audio and video playing together the
         // last one to start playing wins. Give each player its own service if that ever matters.
         fun start(context: Context, notificationId: Int, notification: Notification) {
             stopRequested = false
+            removeNotificationOnStop = false
             pending = notificationId to notification
             running?.let { it.promote(); return }
             try {
@@ -33,12 +35,18 @@ class MediaPlaybackService : Service() {
             }
         }
 
-        /** Leaves foreground but keeps the notification, so a paused player can still be resumed from it. */
-        fun stop() {
+        /** Leaves foreground; optionally removes the notification atomically when playback ends/disconnects. */
+        fun stop(removeNotification: Boolean = false) {
             stopRequested = true
+            removeNotificationOnStop = removeNotification
             running?.let {
                 pending = null
-                runCatching { ServiceCompat.stopForeground(it, ServiceCompat.STOP_FOREGROUND_DETACH) }
+                val mode = if (removeNotification) {
+                    ServiceCompat.STOP_FOREGROUND_REMOVE
+                } else {
+                    ServiceCompat.STOP_FOREGROUND_DETACH
+                }
+                runCatching { ServiceCompat.stopForeground(it, mode) }
                 it.stopSelf()
             }
         }
@@ -54,7 +62,12 @@ class MediaPlaybackService : Service() {
         if (!promoted || stopRequested) {
             pending = null
             if (promoted) {
-                runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH) }
+                val mode = if (removeNotificationOnStop) {
+                    ServiceCompat.STOP_FOREGROUND_REMOVE
+                } else {
+                    ServiceCompat.STOP_FOREGROUND_DETACH
+                }
+                runCatching { ServiceCompat.stopForeground(this, mode) }
             }
             stopSelf()
         }

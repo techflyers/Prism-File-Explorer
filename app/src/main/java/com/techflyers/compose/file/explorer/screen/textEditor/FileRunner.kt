@@ -7,10 +7,8 @@ import com.techflyers.compose.file.explorer.common.appJson
 import com.techflyers.compose.file.explorer.R
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
 import com.techflyers.compose.file.explorer.screen.preferences.constant.TerminalAppPreference
-import com.techflyers.compose.file.explorer.screen.terminal.TerminalActivity
-import com.techflyers.compose.file.explorer.screen.terminal.TerminalCommand
+import com.techflyers.compose.file.explorer.screen.terminal.BuiltinTerminalBridge
 import com.techflyers.compose.file.explorer.screen.terminal.TerminalLauncher
-import com.techflyers.compose.file.explorer.screen.terminal.pendingTerminalCommand
 import com.techflyers.compose.file.explorer.screen.viewer.html.HtmlLivePreviewActivity
 import com.techflyers.compose.file.explorer.screen.viewer.html.LocalHtmlPreviewServer
 import java.io.File
@@ -35,7 +33,7 @@ object FileRunner {
             TerminalAppPreference.TERMUX.ordinal -> "Termux"
             TerminalAppPreference.CUSTOM.ordinal ->
                 prefs.customTerminalPackage.ifBlank { "Custom Terminal" }
-            else -> "Built-in Terminal"
+            else -> if (BuiltinTerminalBridge.isAvailable) "Built-in Terminal" else "Termux"
         }
     }
 
@@ -43,11 +41,8 @@ object FileRunner {
      * Normalizes a native Android file path for use inside the proot sandbox.
      * /storage/emulated/0/... → /sdcard/... since proot binds /sdcard directly.
      */
-    private fun normalizePathForTerminal(path: String): String {
-        return path
-            .replace("/storage/emulated/0/", "/sdcard/")
-            .replace("/storage/emulated/0", "/sdcard")
-    }
+    private fun normalizePathForTerminal(path: String): String =
+        BuiltinTerminalBridge.normalizePath(path)
 
     fun runFile(context: Context, file: File) = run(context, file)
 
@@ -62,7 +57,8 @@ object FileRunner {
         }
 
         val prefs = globalClass.preferencesManager
-        val useExternalTermux = prefs.terminalApp == TerminalAppPreference.TERMUX.ordinal ||
+        val useExternalTermux = !BuiltinTerminalBridge.isAvailable ||
+            prefs.terminalApp == TerminalAppPreference.TERMUX.ordinal ||
             prefs.terminalApp == TerminalAppPreference.CUSTOM.ordinal
 
         val command = commandFor(file, forTermux = useExternalTermux)
@@ -87,24 +83,12 @@ object FileRunner {
                 )
             }
             else -> {
-                // Built-in Ubuntu proot terminal
-                val nativePath = normalizePathForTerminal(file.absolutePath)
-                val workingDir = File(nativePath).parent ?: nativePath
-                val quotedDir = "'" + workingDir.replace("'", "'\"'\"'") + "'"
-                pendingTerminalCommand = TerminalCommand(
-                    sandbox = true,
-                    exe = "/bin/bash",
-                    args = arrayOf("-lc", "cd $quotedDir && $command; exec bash"),
-                    id = "run-${file.nameWithoutExtension}",
-                    workingDir = workingDir
-                )
-                context.startActivity(
-                    Intent(context, TerminalActivity::class.java).apply {
-                        putExtra("cwd", workingDir)
-                        if (context !is android.app.Activity) {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                    }
+                val workingDir = BuiltinTerminalBridge.workingDirFor(file)
+                BuiltinTerminalBridge.runFileCommand(
+                    context = context,
+                    workingDir = workingDir,
+                    command = command,
+                    fileBaseName = file.nameWithoutExtension
                 )
             }
         }
@@ -144,7 +128,11 @@ object FileRunner {
         val parentDir = File(targetPath).parent ?: "."
         val quotedParent = shellQuote(parentDir)
         val safeBinName = file.nameWithoutExtension.replace(Regex("[^A-Za-z0-9_.-]"), "_").ifBlank { "a.out" }
-        val tmpOut = if (forTermux) "\${TMPDIR:-/data/data/com.termux/files/usr/tmp}/$safeBinName" else "/tmp/$safeBinName"
+        val tmpOut = if (forTermux) {
+            "\${TMPDIR:-/data/data/com.termux/files/usr/tmp}/$safeBinName"
+        } else {
+            BuiltinTerminalBridge.tempOutPath(safeBinName)
+        }
 
         // Check custom runners first (user-defined overrides)
         val customRunners = getCustomRunners()

@@ -14,6 +14,7 @@ import android.os.Message
 import android.os.Messenger
 import android.os.Process
 import android.util.Log
+import com.techflyers.compose.file.explorer.plugin.OfficePluginClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import java.io.File
@@ -52,7 +53,8 @@ object OfficeEngineClient {
     ): Result {
         if (Looper.myLooper() == Looper.getMainLooper()) return Result(null, "Called on the main thread")
         val app = context.applicationContext
-        if (!OfficeEngineStore.isInstalled(app)) return Result(null, "Office engine is not installed")
+        val hasPlugin = OfficePluginClient.isTrustedPluginAvailable(app)
+        if (!hasPlugin && !OfficeEngineStore.isInstalled(app)) return Result(null, "Office engine is not installed")
         val ext = fileName.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }.take(8)
         if (ext.isEmpty()) return Result(null, "Unknown file type")
 
@@ -72,7 +74,11 @@ object OfficeEngineClient {
                     }
                 }
             } ?: return Result(null, "Cannot open file")
-            digest.update("$ext|$format|${OfficeEngineStore.installedVersion(app)}|fonts2".toByteArray())
+            val engineVersion = buildList {
+                if (hasPlugin) OfficePluginClient.installedCacheVersion(app)?.let(::add)
+                OfficeEngineStore.installedVersion(app)?.let { add("store:$it") }
+            }.joinToString("|")
+            digest.update("$ext|$format|$engineVersion|fonts2".toByteArray())
             val key = digest.digest().joinToString("") { "%02x".format(it) }.take(40)
             val cached = File(cacheDir, "$key.$format")
             if (password == null && cached.isFile && cached.length() > 0) {
@@ -81,12 +87,38 @@ object OfficeEngineClient {
             }
             val output = if (password == null) cached else File(cacheDir, "pw-${System.nanoTime()}.$format")
             val partial = File(cacheDir, "${output.name}.part")
-            val result = synchronized(lock) { runInService(app, input, partial, password, timeoutMs, format) }
+            val pluginOutcome = OfficePluginClient.convertBlocking(
+                context = app,
+                inputFile = input,
+                outputFile = partial,
+                fileExt = ext,
+                format = format,
+                password = password,
+                timeoutMs = timeoutMs
+            )
+            val result = if (pluginOutcome != null && !pluginOutcome.binaryMissing) {
+                if (pluginOutcome.success) Result(partial)
+                else Result(null, pluginOutcome.error, pluginOutcome.needsPassword)
+            } else {
+                if (!OfficeEngineStore.isInstalled(app)) {
+                    val fallbackError = pluginOutcome?.error ?: if (hasPlugin) {
+                        "Office plugin could not open document streams"
+                    } else {
+                        "Office engine is not installed"
+                    }
+                    Result(null, fallbackError)
+                } else {
+                    synchronized(lock) { runInService(app, input, partial, password, timeoutMs, format) }
+                }
+            }
             if (result.pdf == null) {
                 partial.delete()
                 return result
             }
-            if (!partial.renameTo(output)) return Result(null, "Cannot store converted PDF")
+            if (!partial.renameTo(output)) {
+                partial.delete()
+                return Result(null, "Cannot store converted ${format.uppercase()}")
+            }
             trimCache(cacheDir)
             return Result(output)
         } catch (e: InterruptedException) {

@@ -49,6 +49,11 @@ object OfficeEngineStore {
         }
         if (!File(staging, "program/fundamentalrc").isFile) throw IOException("Engine bundle is missing its runtime")
         OfficeEngineRelocation.patchLibraries(lib, OfficeEngineManifest.RELOCATE_FROM)
+        lib.listFiles { f -> f.isFile && f.name.endsWith(".so") }?.forEach { so ->
+            if (!so.setReadable(true, true) || !so.setWritable(false, false)) {
+                throw IOException("Cannot mark ${so.name} read-only")
+            }
+        }
         File(staging, READY).writeText(OfficeEngineManifest.VERSION)
 
         val root = root(context)

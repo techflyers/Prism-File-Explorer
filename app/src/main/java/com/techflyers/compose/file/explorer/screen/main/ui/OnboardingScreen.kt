@@ -474,17 +474,29 @@ private fun rememberSlides(): List<OnboardingSlide> {
                 accentEnd = green,
                 title = "Premium Built-in Viewers",
                 body = "Open almost any file without leaving the app. No third-party apps required.",
-                bullets = listOf(
-                    "Jetpack PDF viewer — native rendering, text selection, search, highlights",
-                    "Excel (.xls/.xlsx) spreadsheet viewer with coordinate headers",
-                    "Office documents (Word / PowerPoint) — layout via Alldocumentsreader (limited fidelity)",
-                    "E-Book reader: EPUB, MOBI, AZW, FB2, RTF",
-                    "Comic viewer: CBZ, CBR, CB7, CBT",
-                    "Image viewer + merger (stitch images vertically/horizontally)",
-                    "Audio player with directory scanning and track queue",
-                    "Video player with PiP, speed control, gesture brightness/volume",
-                    "Markdown, HTML live preview, LaTeX compiler (on-demand Tectonic; downloads packages on first use)"
-                )
+                bullets = buildList {
+                    add("Jetpack PDF viewer — native rendering, text selection, search, highlights")
+                    add("Excel (.xls/.xlsx) spreadsheet viewer with coordinate headers")
+                    add("Office documents (Word / PowerPoint) — layout via Alldocumentsreader (limited fidelity)")
+                    add("E-Book reader: EPUB, MOBI, AZW, FB2, RTF")
+                    add(
+                        if (com.techflyers.compose.file.explorer.BuildConfig.SUPPORTS_RAR) {
+                            "Comic viewer: CBZ, CBR, CB7, CBT"
+                        } else {
+                            "Comic viewer: CBZ, CB7, CBT (ZIP-backed CBR)"
+                        }
+                    )
+                    add("Image viewer + merger (stitch images vertically/horizontally)")
+                    add("Audio player with directory scanning and track queue")
+                    add("Video player with PiP, speed control, gesture brightness/volume")
+                    add(
+                        if (com.techflyers.compose.file.explorer.BuildConfig.ALLOW_RUNTIME_ENGINE_DOWNLOAD) {
+                            "Markdown, HTML live preview, LaTeX compiler (on-demand Tectonic; downloads packages on first use)"
+                        } else {
+                            "Markdown, HTML live preview, LaTeX viewer (compile via Prism LaTeX Plugin)"
+                        }
+                    )
+                }
             ),
 
             // 4 – Archive Manager
@@ -494,14 +506,20 @@ private fun rememberSlides(): List<OnboardingSlide> {
                 accentEnd = amber,
                 title = "Comprehensive Archive Manager",
                 body = "Extract and create archives in a huge range of formats, powered by the lib7za native binary.",
-                bullets = listOf(
-                    "Extract: ZIP, 7z, RAR, TAR, GZ, BZ2, XZ, ZST, LZ4, ISO, DMG, MSI, CAB, ARJ and more",
-                    "Compound archives: .tar.gz, .tar.xz, .tar.bz2, .tar.zst, .tgz, .tbz2, …",
-                    "Create: ZIP, 7z, TAR and tar-compressed variants",
-                    "AES-256 encryption when creating ZIP / 7z archives",
-                    "In-place edit: add, delete, rename files inside ZIP / 7z / TAR",
-                    "Browse encrypted archives with password entry"
-                )
+                bullets = buildList {
+                    add(
+                        if (com.techflyers.compose.file.explorer.BuildConfig.SUPPORTS_RAR) {
+                            "Extract: ZIP, 7z, RAR, TAR, GZ, BZ2, XZ, ZST, LZ4, ISO, DMG, MSI, CAB, ARJ and more"
+                        } else {
+                            "Extract: ZIP, 7z, TAR, GZ, BZ2, XZ, ZST, LZ4, ISO, DMG, MSI, CAB, ARJ and more (no unRAR in F-Droid builds)"
+                        }
+                    )
+                    add("Compound archives: .tar.gz, .tar.xz, .tar.bz2, .tar.zst, .tgz, .tbz2, …")
+                    add("Create: ZIP, 7z, TAR and tar-compressed variants")
+                    add("AES-256 encryption when creating ZIP / 7z archives")
+                    add("In-place edit: add, delete, rename files inside ZIP / 7z / TAR")
+                    add("Browse encrypted archives with password entry")
+                }
             ),
 
             // 5 – Servers & Remote
@@ -525,14 +543,22 @@ private fun rememberSlides(): List<OnboardingSlide> {
                 accentStart = green,
                 accentEnd = teal,
                 title = "Terminal & Smart Search",
-                body = "Built-in terminal emulator and AI-powered file search, all on-device.",
-                bullets = listOf(
-                    "Full terminal emulator with session persistence",
-                    "Ubuntu/PRoot container provisioning for a Linux environment",
-                    "Run scripts directly from the built-in text editor",
-                    "Split APK bundle installation (.apks, .xapk, .apkm)",
-                    "AI Semantic Search with OCR support and similarity scores"
-                )
+                body = if (com.techflyers.compose.file.explorer.BuildConfig.HAS_BUILTIN_TERMINAL) {
+                    "Built-in terminal emulator and AI-powered file search, all on-device."
+                } else {
+                    "Termux integration and AI-powered file search, all on-device."
+                },
+                bullets = buildList {
+                    if (com.techflyers.compose.file.explorer.BuildConfig.HAS_BUILTIN_TERMINAL) {
+                        add("Full terminal emulator with session persistence")
+                        add("Ubuntu/PRoot container provisioning (SHA-256 verified) for a Linux environment")
+                    } else {
+                        add("Termux integration via RUN_COMMAND (no built-in Linux rootfs in Play builds)")
+                    }
+                    add("Run scripts directly from the built-in text editor")
+                    add("Split APK bundle installation (.apks, .xapk, .apkm)")
+                    add("AI Semantic Search with OCR support and similarity scores")
+                }
             ),
 
             // 7 – Permissions & Privacy
@@ -542,16 +568,30 @@ private fun rememberSlides(): List<OnboardingSlide> {
                 accentEnd = teal,
                 title = "Privacy & Permissions",
                 body = "Prism is open-source (GPLv3). Here's exactly why each permission and component is needed:",
-                bullets = listOf(
-                    "MANAGE_EXTERNAL_STORAGE — full file access for a file manager",
-                    "FOREGROUND_SERVICE / DATA_SYNC — background copy/move tasks",
-                    "FOREGROUND_SERVICE_SPECIAL_USE — required by the terminal service on Android 14+",
-                    "ACCESS_WIFI_STATE — read local IP address for FTP/Web-Sharing server",
-                    "CHANGE_WIFI_MULTICAST_STATE — mDNS discovery for SMB/LAN connections",
-                    "WAKE_LOCK — keeps terminal sessions alive while screen is off",
-                    "moe.shizuku.manager.permission.API_V23 — bind to Shizuku for privileged file access",
-                    "MlKitComponentDiscoveryService / MlKitInitProvider — on-device AI Semantic Search; no data leaves your device"
-                )
+                bullets = buildList {
+                    add("MANAGE_EXTERNAL_STORAGE — full file access for a file manager")
+                    add("REQUEST_INSTALL_PACKAGES — user-initiated APK and split-bundle installs")
+                    add("QUERY_ALL_PACKAGES — installed Apps manager and app folder icons")
+                    add("FOREGROUND_SERVICE / DATA_SYNC — background copy/move tasks")
+                    if (com.techflyers.compose.file.explorer.BuildConfig.HAS_BUILTIN_TERMINAL) {
+                        add("FOREGROUND_SERVICE_SPECIAL_USE — required by the terminal service on Android 14+")
+                    }
+                    add("ACCESS_WIFI_STATE — read local IP address for FTP/Web-Sharing server")
+                    add("CHANGE_WIFI_MULTICAST_STATE — mDNS discovery for SMB/LAN connections")
+                    add(
+                        if (com.techflyers.compose.file.explorer.BuildConfig.HAS_BUILTIN_TERMINAL) {
+                            "WAKE_LOCK — keeps active playback or terminal sessions alive while screen is off"
+                        } else {
+                            "WAKE_LOCK — keeps active media playback alive while screen is off"
+                        }
+                    )
+                    add("moe.shizuku.manager.permission.API_V23 — bind to Shizuku for privileged file access")
+                    if (com.techflyers.compose.file.explorer.BuildConfig.DISTRIBUTION_FLAVOR == "fdroid") {
+                        add("Tesseract4Android — on-device FLOSS OCR; no image data leaves your device")
+                    } else {
+                        add("MlKitComponentDiscoveryService / MlKitInitProvider — on-device OCR; no image data leaves your device")
+                    }
+                }
             )
         )
     }

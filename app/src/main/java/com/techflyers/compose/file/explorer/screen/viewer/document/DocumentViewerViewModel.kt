@@ -46,6 +46,7 @@ data class DocumentViewerUiState(
     val error: String? = null,
     val isEncrypted: Boolean = false,
     val passwordRequired: Boolean = false,
+    val officePasswordRequired: Boolean = false,
     val renderedByLibreOffice: Boolean = false,
     val isOfficeDocument: Boolean = false,
     val showOfficeDownloadPrompt: Boolean = false,
@@ -70,7 +71,24 @@ data class DocumentViewerUiState(
     val showInfoDialog: Boolean = false,
     val showJumpDialog: Boolean = false,
     val showPasswordDialog: Boolean = false
-)
+) {
+    /**
+     * Prevents mounting `EnhancedPdfViewerContent` / `androidx.pdf` while a PDF still requires
+     * unlocking, which would otherwise trigger a duplicate system password dialog over ours.
+     */
+    internal val canDisplayPdf: Boolean
+        get() = shouldDisplayPdf(
+            hasActivePdf = activePdfUri != null,
+            passwordRequired = passwordRequired,
+            showPasswordDialog = showPasswordDialog
+        )
+}
+
+internal fun shouldDisplayPdf(
+    hasActivePdf: Boolean,
+    passwordRequired: Boolean,
+    showPasswordDialog: Boolean
+): Boolean = hasActivePdf && !passwordRequired && !showPasswordDialog
 
 class DocumentViewerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -145,7 +163,17 @@ class DocumentViewerViewModel(application: Application) : AndroidViewModel(appli
         conversionProgressJob?.cancel()
         loadDocumentJob?.cancel()
         OfficeEngine.installer(context).cancel()
-        _uiState.update { it.copy(showOfficeDownloadPrompt = false, error = null) }
+        _uiState.update {
+            it.copy(
+                activePdfUri = null,
+                isEncrypted = false,
+                passwordRequired = false,
+                officePasswordRequired = false,
+                showPasswordDialog = false,
+                showOfficeDownloadPrompt = false,
+                error = null
+            )
+        }
         val uri = _uiState.value.originalUri ?: return
         loadDocument(uri, preferLibreOffice = false)
     }
@@ -158,6 +186,11 @@ class DocumentViewerViewModel(application: Application) : AndroidViewModel(appli
         OfficeEngine.resetEngine(context)
         _uiState.update {
             it.copy(
+                activePdfUri = null,
+                isEncrypted = false,
+                passwordRequired = false,
+                officePasswordRequired = false,
+                showPasswordDialog = false,
                 isLoading = false,
                 progress = null,
                 error = null,
@@ -278,7 +311,20 @@ class DocumentViewerViewModel(application: Application) : AndroidViewModel(appli
         conversionProgressJob?.cancel()
         loadDocumentJob?.cancel()
         loadDocumentJob = viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(isLoading = true, progress = 0.10f, loadingMessage = "Preparing document…", error = null) }
+            _uiState.update {
+                it.copy(
+                    activePdfUri = null,
+                    isEncrypted = false,
+                    passwordRequired = false,
+                    officePasswordRequired = false,
+                    showPasswordDialog = false,
+                    renderedByLibreOffice = false,
+                    isLoading = true,
+                    progress = 0.10f,
+                    loadingMessage = "Preparing document…",
+                    error = null
+                )
+            }
 
             conversionProgressJob = viewModelScope.launch {
                 val stages = listOf(
@@ -305,15 +351,53 @@ class DocumentViewerViewModel(application: Application) : AndroidViewModel(appli
                 if (!UniversalDocumentConverter.isPdf(context, sourceUri)) {
                     val name = UniversalDocumentConverter.getFileName(context, sourceUri)
                     if (preferLibreOffice && OfficeEngine.isInstalled(context)) {
-                        val libreConverted = OfficeEngine.tryConvert(context, sourceUri, name)
-                        if (libreConverted != null) {
-                            activePdfUri = Uri.fromFile(libreConverted)
-                            renderedByLibre = true
-                        } else {
-                            activePdfUri = UniversalDocumentConverter.convertToPdf(context, sourceUri)
+                        when (val outcome = OfficeEngine.classifyConversionResult(
+                            OfficeEngine.tryConvertResult(context, sourceUri, name)
+                        )) {
+                            is OfficeEngine.ConversionOutcome.Success -> {
+                                activePdfUri = Uri.fromFile(outcome.file)
+                                renderedByLibre = true
+                            }
+                            is OfficeEngine.ConversionOutcome.PasswordRequired -> {
+                                conversionProgressJob?.cancel()
+                                _uiState.update {
+                                    it.copy(
+                                        activePdfUri = null,
+                                        isEncrypted = true,
+                                        passwordRequired = true,
+                                        officePasswordRequired = true,
+                                        showPasswordDialog = true,
+                                        renderedByLibreOffice = true,
+                                        isLoading = false,
+                                        error = null
+                                    )
+                                }
+                                return@launch
+                            }
+                            is OfficeEngine.ConversionOutcome.Failed -> {
+                                conversionProgressJob?.cancel()
+                                _uiState.update {
+                                    it.copy(
+                                        isLoading = false,
+                                        error = outcome.error
+                                    )
+                                }
+                                return@launch
+                            }
+                            OfficeEngine.ConversionOutcome.Unavailable -> {
+                                activePdfUri = UniversalDocumentConverter.convertToPdf(
+                                    context,
+                                    sourceUri,
+                                    tryLibreOffice = false
+                                )
+                            }
                         }
                     } else {
-                        activePdfUri = UniversalDocumentConverter.convertToPdf(context, sourceUri)
+                        activePdfUri = UniversalDocumentConverter.convertToPdf(
+                            context,
+                            sourceUri,
+                            tryLibreOffice = false
+                        )
                     }
                 }
 
@@ -327,8 +411,11 @@ class DocumentViewerViewModel(application: Application) : AndroidViewModel(appli
                             activePdfUri = activePdfUri,
                             isEncrypted = true,
                             passwordRequired = true,
+                            officePasswordRequired = false,
                             showPasswordDialog = true,
-                            isLoading = false
+                            renderedByLibreOffice = renderedByLibre,
+                            isLoading = false,
+                            error = null
                         )
                     }
                     return@launch
@@ -349,20 +436,116 @@ class DocumentViewerViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun unlockPasswordProtected(password: String) {
-        val uri = _uiState.value.activePdfUri ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(isLoading = true, loadingMessage = "Unlocking document…") }
+        val state = _uiState.value
+        val isOfficeUnlock = state.officePasswordRequired ||
+            (state.isOfficeDocument && state.activePdfUri == null && state.passwordRequired)
+        if (isOfficeUnlock) {
+            val origUri = state.originalUri ?: return
+            val name = state.fileName.ifBlank { UniversalDocumentConverter.getFileName(context, origUri) }
+            conversionProgressJob?.cancel()
+            loadDocumentJob?.cancel()
+            loadDocumentJob = viewModelScope.launch(Dispatchers.IO) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = true,
+                        progress = null,
+                        loadingMessage = "Unlocking document…",
+                        showPasswordDialog = false,
+                        error = null
+                    )
+                }
+                when (val outcome = OfficeEngine.classifyConversionResult(
+                    OfficeEngine.tryConvertResult(context, origUri, name, password = password)
+                )) {
+                    is OfficeEngine.ConversionOutcome.Success -> {
+                        val unlockedUri = Uri.fromFile(outcome.file)
+                        val pdfEncrypted = runCatching {
+                            PdfSecurityService.isPasswordProtected(context, unlockedUri)
+                        }.getOrDefault(false)
+                        if (pdfEncrypted) {
+                            _uiState.update {
+                                it.copy(
+                                    activePdfUri = unlockedUri,
+                                    isEncrypted = true,
+                                    passwordRequired = true,
+                                    officePasswordRequired = false,
+                                    showPasswordDialog = true,
+                                    renderedByLibreOffice = true,
+                                    isLoading = false,
+                                    error = null
+                                )
+                            }
+                        } else {
+                            openPdfInternal(unlockedUri, renderedByLibreOffice = true)
+                        }
+                    }
+                    is OfficeEngine.ConversionOutcome.PasswordRequired -> {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                isEncrypted = true,
+                                passwordRequired = true,
+                                officePasswordRequired = true,
+                                showPasswordDialog = true,
+                                error = outcome.error ?: "Incorrect password. Please try again."
+                            )
+                        }
+                    }
+                    is OfficeEngine.ConversionOutcome.Failed -> {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                showPasswordDialog = false,
+                                error = outcome.error
+                            )
+                        }
+                    }
+                    OfficeEngine.ConversionOutcome.Unavailable -> {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                showPasswordDialog = false,
+                                error = "Office engine is unavailable"
+                            )
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        val uri = state.activePdfUri ?: return
+        conversionProgressJob?.cancel()
+        loadDocumentJob?.cancel()
+        loadDocumentJob = viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    progress = null,
+                    loadingMessage = "Unlocking document…",
+                    showPasswordDialog = false,
+                    error = null
+                )
+            }
             try {
                 val decryptedFile = PdfSecurityService.decryptToCache(context, uri, password)
                 val unlockedUri = Uri.fromFile(decryptedFile)
-                openPdfInternal(unlockedUri, _uiState.value.renderedByLibreOffice)
-                _uiState.update { it.copy(showPasswordDialog = false, passwordRequired = false) }
+                openPdfInternal(unlockedUri, state.renderedByLibreOffice)
+            } catch (_: PdfSecurityService.PasswordRequiredException) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        passwordRequired = true,
+                        showPasswordDialog = true,
+                        error = "Incorrect password. Please try again."
+                    )
+                }
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        showPasswordDialog = true,
-                        error = "Incorrect password. Please try again."
+                        showPasswordDialog = false,
+                        error = e.message ?: "Failed to unlock PDF document"
                     )
                 }
             }
@@ -381,6 +564,10 @@ class DocumentViewerViewModel(application: Application) : AndroidViewModel(appli
                     pageCount = doc.pageCount,
                     fileSizeString = sizeStr,
                     renderedByLibreOffice = renderedByLibreOffice,
+                    showPasswordDialog = false,
+                    passwordRequired = false,
+                    officePasswordRequired = false,
+                    error = null,
                     isLoading = false
                 )
             }
