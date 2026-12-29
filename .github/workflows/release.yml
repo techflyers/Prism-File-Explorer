@@ -196,8 +196,8 @@ jobs:
         run: |
           mkdir -p "$HOME/.gradle"
           cat >> "$HOME/.gradle/gradle.properties" <<'EOF'
-          org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8
-          kotlin.daemon.jvmargs=-Xmx6g
+          org.gradle.jvmargs=-Xmx8g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8
+          kotlin.daemon.jvmargs=-Xmx8g
           org.gradle.workers.max=2
           EOF
 
@@ -280,16 +280,17 @@ jobs:
           if [ "${BUILD_FDROID_APK:-true}" != "false" ]; then
             TASKS+=(":app:assembleFdroidRelease")
           fi
-          if [ "${BUILD_PLUGINS:-true}" != "false" ]; then
-            TASKS+=(
-              ":plugins:latex:assembleRelease"
-              ":plugins:magick:assembleRelease"
-              ":plugins:vlc:assembleRelease"
-            )
-          fi
 
           ./gradlew "${GRADLE_ARGS[@]}" "${TASKS[@]}"
-
+          # Plugins get their own Gradle process, so the large VLC libraries are
+          # never packaged while the app is still being built.
+          if [ "${BUILD_PLUGINS:-true}" != "false" ]; then
+            ./gradlew "${GRADLE_ARGS[@]}" \
+              :plugins:latex:assembleRelease \
+              :plugins:magick:assembleRelease \
+              :plugins:vlc:assembleRelease
+          fi
+          
           # Build :plugins:office separately so PRISM_OFFICE_NATIVE_DIR can ship arm64-v8a-only
           # without failing the per-ABI guard when armeabi-v7a/x86_64 are deferred.
           if [ "${BUILD_PLUGINS:-true}" != "false" ]; then
