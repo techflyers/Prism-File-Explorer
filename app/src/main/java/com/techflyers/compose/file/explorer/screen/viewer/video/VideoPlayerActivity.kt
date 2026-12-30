@@ -301,6 +301,11 @@ class VideoPlayerActivity : ViewerActivity() {
         }
     }
 
+    override fun onStop() {
+        activeInstance?.persistPlaybackPosition()
+        super.onStop()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         try {

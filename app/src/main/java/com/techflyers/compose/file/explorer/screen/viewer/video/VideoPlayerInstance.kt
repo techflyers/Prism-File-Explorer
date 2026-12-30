@@ -145,6 +145,8 @@ class VideoPlayerInstance(
     @Volatile
     private var lastVlcDurationMs: Long = 0L
     @Volatile
+    private var lastPluginSaveElapsedMs: Long = 0L
+    @Volatile
     private var vlcPlayingState: Boolean = false
     @Volatile
     private var vlcVolumeLevel: Float = 1f
@@ -482,17 +484,20 @@ class VideoPlayerInstance(
                 val mediaItems = uris.map { itemUri ->
                     buildMediaItemWithSubtitles(context, itemUri)
                 }
-                setMediaItems(mediaItems)
-                repeatMode = _playerState.value.repeatMode
-                setPlaybackSpeed(_playerState.value.playbackSpeed)
-
                 val startIndex = preservePlaylistIndex
                     ?: uris.indexOfFirst { it == uri }.coerceAtLeast(0)
                 val initialUri = uris.getOrNull(startIndex) ?: uri
                 val (initialSubs, initialSelectedSub) = discoverSubtitlesForVideo(context, initialUri)
 
                 val resumeMs = if (preservePlaybackPositionMs == null) savedPositionFor(initialUri) else 0L
-                seekTo(startIndex, preservePlaybackPositionMs ?: resumeMs)
+                val startPosMs = (preservePlaybackPositionMs ?: resumeMs).coerceAtLeast(0L)
+                setMediaItems(mediaItems, startIndex, startPosMs)
+                repeatMode = _playerState.value.repeatMode
+                setPlaybackSpeed(_playerState.value.playbackSpeed)
+                android.util.Log.d(
+                    "VideoPlayerResume",
+                    "initExo: enabled=${globalClass.preferencesManager.resumeVideoPlayback} key=${resumeKeyFor(initialUri)} preserve=$preservePlaybackPositionMs resumeMs=$resumeMs startPosMs=$startPosMs"
+                )
                 if (resumeMs > 0L) globalClass.showMsg("Resuming from ${formatResumeTime(resumeMs)}")
                 prepare()
                 pauseAtEndOfMediaItems = com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager
@@ -746,7 +751,8 @@ class VideoPlayerInstance(
             val ctx = appContext
             if (ctx != null && vlcFallbackRetriedForIndex != currentIdx) {
                 val hwReason = "Unsupported video codec $codecLabel$dims"
-                if (handleHwDecoderFailure(ctx, currentIdx, 0L, hwReason)) {
+                val currentPos = exoPlayer?.currentPosition?.takeIf { it > 0L }
+                if (handleHwDecoderFailure(ctx, currentIdx, currentPos, hwReason)) {
                     return
                 }
             }
@@ -774,7 +780,8 @@ class VideoPlayerInstance(
             val currentIdx = exoPlayer?.currentMediaItemIndex ?: 0
             val ctx = appContext
             if (ctx != null && vlcFallbackRetriedForIndex != currentIdx) {
-                if (handleHwDecoderFailure(ctx, currentIdx, 0L, "Unsupported audio codec $audioCodec")) {
+                val currentPos = exoPlayer?.currentPosition?.takeIf { it > 0L }
+                if (handleHwDecoderFailure(ctx, currentIdx, currentPos, "Unsupported audio codec $audioCodec")) {
                     return
                 }
             }
@@ -809,7 +816,7 @@ class VideoPlayerInstance(
     private fun handleHwDecoderFailure(
         ctx: Context,
         currentIdx: Int,
-        currentPos: Long,
+        currentPos: Long?,
         hwReason: String
     ): Boolean {
         val policy = globalClass.preferencesManager.libVlcFallbackPolicy
@@ -867,7 +874,7 @@ class VideoPlayerInstance(
     private fun handlePlaybackException(error: PlaybackException) {
         val player = exoPlayer
         val currentIdx = player?.currentMediaItemIndex ?: 0
-        val currentPos = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        val currentPos = player?.currentPosition?.takeIf { it > 0L }
         val ctx = appContext
 
         val isDecoderFailure = error.errorCode in setOf(
@@ -1287,11 +1294,27 @@ class VideoPlayerInstance(
         return _playerState.value.playlist.ifEmpty { listOf(uri) }.getOrNull(index) ?: uri
     }
 
+    private fun resumeKeyFor(itemUri: Uri): String {
+        val ctx = appContext
+        val resolvedPath = if (ctx != null) {
+            VideoPlayerActivity.resolveFilePath(ctx, itemUri, null)
+        } else {
+            itemUri.takeIf { it.scheme == "file" }?.path
+        }
+        return VideoResumePolicy.canonicalKey(itemUri.toString(), resolvedPath)
+    }
+
+    fun persistPlaybackPosition() {
+        savePlaybackPosition()
+    }
+
     // shortcut: positions are kept forever per URI; prune old entries if this file ever grows noticeably.
     private fun savePlaybackPosition() {
         if (!globalClass.preferencesManager.resumeVideoPlayback) return
         val prefs = resumePrefs ?: return
-        val key = currentItemUri().toString()
+        val itemUri = currentItemUri()
+        val key = resumeKeyFor(itemUri)
+        val rawKey = itemUri.toString()
         val position = if (_playerState.value.isUsingLibVlc) {
             lastVlcPositionMs.coerceAtLeast(0L)
         } else {
@@ -1302,19 +1325,32 @@ class VideoPlayerInstance(
             if (d <= 0L) return
             d
         } else {
-            exoPlayer?.duration ?: return
+            val d = exoPlayer?.duration ?: return
+            if (d == TIME_UNSET) return
+            d
         }
-        // Nothing worth resuming: unknown length, short clips, barely started or (almost) finished.
-        if (duration == TIME_UNSET || duration < 60_000 || position < 5_000 || position > duration - 10_000) {
-            prefs.edit().remove(key).apply()
+        if (!VideoResumePolicy.shouldSavePosition(duration, position)) {
+            prefs.edit().remove(key).remove(rawKey).apply()
+            android.util.Log.d(
+                "VideoPlayerResume",
+                "clear: key=$key pos=$position dur=$duration"
+            )
         } else {
             prefs.edit().putLong(key, position).apply()
+            android.util.Log.d(
+                "VideoPlayerResume",
+                "save: key=$key pos=$position dur=$duration"
+            )
         }
     }
 
     private fun savedPositionFor(itemUri: Uri): Long {
         if (!globalClass.preferencesManager.resumeVideoPlayback) return 0L
-        return resumePrefs?.getLong(itemUri.toString(), 0L) ?: 0L
+        val prefs = resumePrefs ?: return 0L
+        val key = resumeKeyFor(itemUri)
+        val pos = prefs.getLong(key, 0L)
+        if (pos > 0L) return pos
+        return prefs.getLong(itemUri.toString(), 0L)
     }
 
     private fun formatResumeTime(ms: Long): String {
@@ -1855,9 +1891,12 @@ class VideoPlayerInstance(
         val appCtx = context.applicationContext
         appContext = appCtx
 
-        val pos = preservePositionMs
-            ?: exoPlayer?.currentPosition?.coerceAtLeast(0L)
+        val activePos = exoPlayer?.currentPosition
             ?: (if (_playerState.value.isUsingLibVlc) lastVlcPositionMs else _playerState.value.currentPosition)
+        val pos = VideoResumePolicy.resolveSwitchPosition(
+            explicitPreserveMs = preservePositionMs,
+            activePositionMs = activePos
+        )
         val idx = preserveIndex
             ?: exoPlayer?.currentMediaItemIndex
             ?: _playerState.value.currentPlaylistIndex
@@ -1869,9 +1908,13 @@ class VideoPlayerInstance(
         }
         if (!hasInProcessVlc(appCtx)) {
             if (VlcPluginLauncher.isTrustedPluginAvailable(appCtx)) {
+                val uris = playlist.ifEmpty { listOf(uri) }
+                val safeIdx = idx.coerceIn(0, uris.lastIndex)
+                val fallbackPos = pos ?: savedPositionFor(uris[safeIdx])
                 exoPlayer?.pause()
                 _playerState.update {
                     it.copy(
+                        currentPosition = fallbackPos,
                         isPlaying = false,
                         isLoading = false,
                         pendingVlcActivityFallback = true
@@ -1886,7 +1929,7 @@ class VideoPlayerInstance(
         startInProcessLibVlcSwitch(appCtx, pos, idx)
     }
 
-    private fun startVlcPluginSwitch(appCtx: Context, pos: Long, idx: Int) {
+    private fun startVlcPluginSwitch(appCtx: Context, pos: Long?, idx: Int) {
         val startSwitch = {
             positionTrackingJob?.cancel()
             exoPlayer?.release()
@@ -1897,8 +1940,9 @@ class VideoPlayerInstance(
             val sessionId = vlcExecutor.beginSession()
             vlcSessionId = sessionId
             vlcPlaylistIndex = safeIdx
-            lastVlcPositionMs = pos.coerceAtLeast(0L)
+            lastVlcPositionMs = pos?.coerceAtLeast(0L) ?: 0L
             lastVlcDurationMs = 0L
+            lastPluginSaveElapsedMs = 0L
             vlcPlayingState = true
             vlcLoadInProgress = true
             suppressStaleEndReached = false
@@ -2000,7 +2044,7 @@ class VideoPlayerInstance(
 
     private fun startInProcessLibVlcSwitch(
         appCtx: Context,
-        pos: Long,
+        pos: Long?,
         idx: Int
     ) {
         val startSwitch = {
@@ -2013,7 +2057,7 @@ class VideoPlayerInstance(
             val sessionId = vlcExecutor.beginSession()
             vlcSessionId = sessionId
             vlcPlaylistIndex = safeIdx
-            lastVlcPositionMs = pos.coerceAtLeast(0L)
+            lastVlcPositionMs = pos?.coerceAtLeast(0L) ?: 0L
             lastVlcDurationMs = 0L
             vlcPlayingState = true
             vlcLoadInProgress = true
@@ -2257,6 +2301,13 @@ class VideoPlayerInstance(
                 if (!vlcExecutor.isSessionCurrent(expectedSessionId) || !isVlcPluginActive || vlcLoadInProgress) return
                 lastVlcPositionMs = positionMs.coerceAtLeast(0L)
                 if (durationMs > 0L) lastVlcDurationMs = durationMs
+                if (isPlaying) {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - lastPluginSaveElapsedMs >= VideoResumePolicy.PLUGIN_SAVE_INTERVAL_MS) {
+                        lastPluginSaveElapsedMs = now
+                        savePlaybackPosition()
+                    }
+                }
                 _playerState.update {
                     it.copy(
                         currentPosition = lastVlcPositionMs,
@@ -2381,7 +2432,11 @@ class VideoPlayerInstance(
         } ?: globalClass.getString(R.string.unknown)
 
         val (subs, selectedSub) = discoverSubtitlesForVideo(context, itemUri)
-        val startPos = preservePositionMs ?: savedPositionFor(itemUri)
+        val resumeMs = if (preservePositionMs == null) savedPositionFor(itemUri) else 0L
+        val startPos = (preservePositionMs ?: resumeMs).coerceAtLeast(0L)
+        if (resumeMs > 0L) {
+            mainHandler.post { globalClass.showMsg("Resuming from ${formatResumeTime(resumeMs)}") }
+        }
         lastVlcPositionMs = startPos
         lastVlcDurationMs = 0L
 
@@ -2593,7 +2648,11 @@ class VideoPlayerInstance(
         } ?: globalClass.getString(R.string.unknown)
 
         val (subs, selectedSub) = discoverSubtitlesForVideo(context, itemUri)
-        val startPos = preservePositionMs ?: savedPositionFor(itemUri)
+        val resumeMs = if (preservePositionMs == null) savedPositionFor(itemUri) else 0L
+        val startPos = (preservePositionMs ?: resumeMs).coerceAtLeast(0L)
+        if (resumeMs > 0L) {
+            mainHandler.post { globalClass.showMsg("Resuming from ${formatResumeTime(resumeMs)}") }
+        }
         pendingVlcSeekPositionMs = startPos
         lastVlcPositionMs = startPos
         lastVlcDurationMs = 0L
