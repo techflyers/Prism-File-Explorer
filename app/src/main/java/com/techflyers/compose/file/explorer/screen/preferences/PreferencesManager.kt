@@ -503,6 +503,18 @@ class PreferencesManager {
         getPreferencesKey = { booleanPreferencesKey(it) }
     )
 
+    var resumeVideoPlayback by prefMutableState(
+        keyName = "resumeVideoPlayback",
+        defaultValue = false,
+        getPreferencesKey = { booleanPreferencesKey(it) }
+    )
+
+    var shizukuAccessMode by prefMutableState(
+        keyName = "shizukuAccessMode",
+        defaultValue = "NONE",
+        getPreferencesKey = { stringPreferencesKey(it) }
+    )
+
     var videoDecoderMode by prefMutableState(
         keyName = "videoDecoderMode",
         defaultValue = VideoDecoderMode.AUTO.ordinal,

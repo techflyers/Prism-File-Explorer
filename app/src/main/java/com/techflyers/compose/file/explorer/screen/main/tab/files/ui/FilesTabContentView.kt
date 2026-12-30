@@ -97,6 +97,76 @@ fun ColumnScope.FilesTabContentView(tab: FilesTab) {
                 }
             }
             InfoRow()
+            val isRestrictedOrShizuku = tab.activeFolder is com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder ||
+                (tab.activeFolder is LocalFileHolder && SafStorageManager.isRestrictedAndroidFolder(tab.activeFolder.uniquePath))
+            if (isRestrictedOrShizuku && !ShizukuManager.isPrivileged) {
+                val context = LocalContext.current
+                val bannerText = when {
+                    ShizukuManager.isBinderAlive && !ShizukuManager.isShizukuGranted ->
+                        stringResource(R.string.shizuku_banner_authorize, ShizukuManager.detectedManagerName)
+                    ShizukuManager.isShizukuInstalled ->
+                        stringResource(R.string.shizuku_banner_disconnected, ShizukuManager.detectedManagerName)
+                    else ->
+                        stringResource(R.string.shizuku_banner_restricted)
+                }
+                val actionLabel = when {
+                    ShizukuManager.isBinderAlive && !ShizukuManager.isShizukuGranted ->
+                        stringResource(R.string.shizuku_action_authorize)
+                    ShizukuManager.isShizukuInstalled ->
+                        stringResource(R.string.shizuku_action_open_manager, ShizukuManager.detectedManagerName)
+                    else ->
+                        stringResource(R.string.shizuku_action_settings)
+                }
+                androidx.compose.material3.Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = bannerText,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                when {
+                                    ShizukuManager.isBinderAlive && !ShizukuManager.isShizukuGranted -> {
+                                        tab.pendingShizukuPermissionFolder = tab.activeFolder
+                                        ShizukuManager.requestShizukuPermission()
+                                    }
+                                    ShizukuManager.isShizukuInstalled -> {
+                                        tab.pendingShizukuPermissionFolder = tab.activeFolder
+                                        if (!ShizukuManager.openManagerApp(context)) {
+                                            context.startActivity(
+                                                android.content.Intent(
+                                                    context,
+                                                    com.techflyers.compose.file.explorer.screen.preferences.PreferencesActivity::class.java
+                                                )
+                                            )
+                                        }
+                                    }
+                                    else -> {
+                                        context.startActivity(
+                                            android.content.Intent(
+                                                context,
+                                                com.techflyers.compose.file.explorer.screen.preferences.PreferencesActivity::class.java
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        ) {
+                            Text(actionLabel)
+                        }
+                    }
+                }
+            }
             if (tab.showTextFilterBar && tab.activeFolder !is VirtualFileHolder) {
                 Row(
                     modifier = Modifier
@@ -176,7 +246,10 @@ fun Dialogs(tab: FilesTab) {
     )
 
     OpenWithAppListDialog(
-        show = dialogsState.value.showOpenWithDialog && tab.targetFile != null && tab.targetFile!! is LocalFileHolder,
+        show = dialogsState.value.showOpenWithDialog && tab.targetFile != null && (
+            tab.targetFile is LocalFileHolder ||
+                tab.targetFile is com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder
+            ),
         tab = tab,
         onDismissRequest = { tab.toggleOpenWithDialog(false) }
     )

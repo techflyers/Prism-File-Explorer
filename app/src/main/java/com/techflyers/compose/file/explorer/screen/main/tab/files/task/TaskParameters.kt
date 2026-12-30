@@ -19,7 +19,10 @@ data class CompressTaskParameters(
     val destPath: String,
     val password: String? = null,
     val compressionLevel: Int = 5,
-    val splitVolumeSize: String? = null
+    val splitVolumeSize: String? = null,
+    val destSafFolder: com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder? = null,
+    val destShizukuFolder: com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder? = null,
+    val destFileName: String? = null
 ) : TaskParameters
 
 data class RenameTaskParameters(

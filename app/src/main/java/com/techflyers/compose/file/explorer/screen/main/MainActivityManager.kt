@@ -42,6 +42,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.net.ConnectException
 import java.net.HttpURLConnection
@@ -57,13 +59,24 @@ class MainActivityManager {
 
     var newUpdate: GithubRelease? = null
 
-    /**\
-     * Loads available storage devices (Internal Storage, SD cards, etc)
+    private val storageDevicesMutex = Mutex()
+
+    /**
+     * Loads available storage devices (Internal Storage, SD cards, etc),
+     * coalescing concurrent startup refreshes.
      */
     suspend fun updateStorageDevices() {
-        val devices = StorageProvider.getStorageDevices(globalClass)
-        _state.update {
-            it.copy(storageDevices = devices)
+        if (!storageDevicesMutex.tryLock()) return
+        try {
+            val devices = StorageProvider.getStorageDevices(globalClass)
+            _state.update {
+                it.copy(storageDevices = devices)
+            }
+        } catch (t: Throwable) {
+            logger.logError(t)
+            logger.recordBreadcrumb("Storage", "updateStorageDevices threw ${t::class.java.simpleName}: ${t.message}")
+        } finally {
+            storageDevicesMutex.unlock()
         }
     }
 
@@ -104,6 +117,39 @@ class MainActivityManager {
         managerScope.launch {
             if (UsbOtgManager.ejectVolume(volumeId)) {
                 showMsg("USB drive safely ejected")
+            }
+        }
+    }
+
+    fun addCustomSafStorage(context: Context, onOpened: () -> Unit = {}) {
+        val baseActivity = (context as? com.techflyers.compose.file.explorer.base.BaseActivity)
+            ?: com.techflyers.compose.file.explorer.saf.SafStorageManager.activeActivity()
+        if (baseActivity == null) {
+            showMsg("Unable to open system Files picker")
+            return
+        }
+        val launched = baseActivity.launchCustomSafRootPicker { entry ->
+            if (entry != null) {
+                refreshStorageDevices()
+                managerScope.launch(Dispatchers.Main) {
+                    replaceCurrentTabWith(
+                        FilesTab(com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder.rootHolder(entry)),
+                        keepCurrentTabAsParent = true
+                    )
+                    onOpened()
+                }
+            }
+        }
+        if (!launched) {
+            showMsg("System Files app not found")
+        }
+    }
+
+    fun removeCustomSafStorage(context: Context, rootId: String) {
+        managerScope.launch {
+            if (com.techflyers.compose.file.explorer.saf.SafRootStore.removeRoot(context, rootId)) {
+                updateStorageDevices()
+                showMsg("Removed storage shortcut")
             }
         }
     }

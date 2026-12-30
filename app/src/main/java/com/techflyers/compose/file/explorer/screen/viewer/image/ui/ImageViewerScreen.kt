@@ -1586,14 +1586,13 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                                 uri = openUri,
                                 fallbackName = currentResolvedPath ?: imageInfo?.name
                             )
-                            val openIntent = Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(openUri, mimeType)
-                                clipData = ClipData.newRawUri(imageInfo?.name ?: "Image", openUri)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
+                            val openIntent = com.techflyers.compose.file.explorer.common.IntentUriHelper.buildViewIntent(
+                                uri = openUri,
+                                mimeType = mimeType
+                            )
                             runCatching {
                                 context.startActivity(
-                                    Intent.createChooser(
+                                    com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
                                         openIntent,
                                         context.getString(R.string.open_with)
                                     )
@@ -1910,13 +1909,15 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                     if (forceMagickSwGlobal && bypassMagickByUri[dialogUriKey] != true) {
                         bypassMagickByUri[dialogUriKey] = true
                     } else {
-                        val openIntent = Intent(Intent.ACTION_VIEW).apply {
-                            data = currentUri
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
+                        val openUri = com.techflyers.compose.file.explorer.common.IntentUriHelper.toShareableUri(context, currentUri)
+                        val mimeType = com.techflyers.compose.file.explorer.common.IntentUriHelper.resolveMimeType(context, openUri, "image/*")
+                        val openIntent = com.techflyers.compose.file.explorer.common.IntentUriHelper.buildViewIntent(openUri, mimeType)
                         runCatching {
                             context.startActivity(
-                                Intent.createChooser(openIntent, context.getString(R.string.open_with))
+                                com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
+                                    openIntent,
+                                    context.getString(R.string.open_with)
+                                )
                             )
                         }
                     }

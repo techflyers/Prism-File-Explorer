@@ -25,8 +25,8 @@ class BrightnessControlHelperTest {
     @Test
     fun entersAutomaticBelowZeroAndStaysManualAtMin() {
         val minStep = BrightnessControlHelper.computeNextBrightness(
-            baseBrightness = 0.02f,
-            deltaFraction = 0.01f,
+            baseBrightness = 0.015f,
+            deltaFraction = 0.004f,
             systemBrightness = 0.4f,
             wasAutomatic = false,
             reachedAutoDuringGesture = false
@@ -44,5 +44,19 @@ class BrightnessControlHelperTest {
         )
         assertTrue(autoStep.isAutomatic)
         assertEquals(-1f, autoStep.appliedValue, 0.0001f)
+    }
+
+    @Test
+    fun reachesFullBrightnessInLessThanHalfScreenSwipe() {
+        val step = BrightnessControlHelper.computeNextBrightness(
+            baseBrightness = 0.0f,
+            deltaFraction = -0.42f,
+            systemBrightness = 0.5f,
+            wasAutomatic = false,
+            reachedAutoDuringGesture = false
+        )
+        assertFalse(step.isAutomatic)
+        assertEquals(1.0f, step.appliedValue, 0.0001f)
+        assertEquals(1.0f, step.hudFraction, 0.0001f)
     }
 }

@@ -80,6 +80,9 @@ class TerminalActivity : AppCompatActivity() {
     fun handleIntent(intent: Intent?) {
         if (intent == null) return
         val pwd = intent.getStringExtra("cwd") ?: return
+        val binder = sessionBinder?.get() ?: return
+        if (terminalView.get() == null) return
+
         intent.removeExtra("cwd")
         this.intent = intent
 
@@ -88,8 +91,6 @@ class TerminalActivity : AppCompatActivity() {
         if (pendingTerminalCommand == null) {
             openFolderInTerminal(this, pwd)
         }
-        val binder = sessionBinder?.get() ?: return
-        if (terminalView.get() == null) return
 
         lifecycleScope.launch(Dispatchers.Main) {
             val client = TerminalBackEnd()

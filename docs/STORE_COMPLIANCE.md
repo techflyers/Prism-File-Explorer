@@ -84,7 +84,7 @@ The workflow extracts the keystore's SHA-256 fingerprint automatically for `gith
 - **`plugins/magick`**: full static ImageMagick + delegates build script ready (`plugins/magick/build-native.sh`, `PRISM_MAGICK_STATIC_LINK` path in `magick_wand_jni.c`).
 - **`plugins/latex`**: full static C/C++ deps + Tectonic `cargo-ndk` build script ready (`plugins/latex/build-native.sh`).
 - **`plugins/vlc`**: headless `VlcPlaybackService` + fallback `VlcPlayerActivity` wired against `org.videolan.android:libvlc-all:3.7.8` (16 KB aligned; `ALLOW_CPPSHARED=1 ALLOW_LIBVLC=1`).
-- **`plugins/office`**: IPC/service scaffolding complete; LibreOffice core cross-compile remains pending (Linux `x86_64` host toolchain required).
+- **`plugins/office`**: IPC/service scaffolding, `org.libreoffice.kit` bindings, asset unpack, and native build script implemented and verified for `arm64-v8a` (`LibreOffice 26.8.4.1`, static `-nostdlib++`, 16 KB aligned, zero `libc++_shared.so`); `armeabi-v7a` and `x86_64` are intentionally deferred.
 
 ---
 

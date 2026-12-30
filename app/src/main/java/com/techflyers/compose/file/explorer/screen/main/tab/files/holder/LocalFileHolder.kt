@@ -109,13 +109,47 @@ class LocalFileHolder(
         } else null
     }
 
+    private fun resolveSandboxLinkStat(startPath: String, sandboxRoot: String): android.system.StructStat? {
+        var currentPath = startPath
+        val visited = HashSet<String>()
+        repeat(16) {
+            if (!visited.add(currentPath)) return null
+            val st = try {
+                Os.lstat(currentPath)
+            } catch (_: Exception) {
+                return null
+            }
+            if (!OsConstants.S_ISLNK(st.st_mode)) {
+                return st
+            }
+            val rawTarget = try {
+                Os.readlink(currentPath)
+            } catch (_: Exception) {
+                return null
+            }
+            currentPath = com.techflyers.compose.file.explorer.screen.main.tab.files.misc.UserlandPathResolver
+                .resolveSymlinkTarget(currentPath, rawTarget, sandboxRoot)
+        }
+        return null
+    }
+
     override val isSymbolicLinkBroken: Boolean by lazy {
         if (isSymbolicLink) {
-            try {
-                Os.stat(file.absolutePath)
-                false
-            } catch (_: Exception) {
-                true
+            val sandboxRoot = if (com.techflyers.compose.file.explorer.App.isInitialized) {
+                com.techflyers.compose.file.explorer.screen.main.tab.files.misc.UserlandPathResolver.sandboxRoot(globalClass)
+            } else null
+            if (!sandboxRoot.isNullOrBlank() &&
+                com.techflyers.compose.file.explorer.screen.main.tab.files.misc.UserlandPathResolver
+                    .isInsideSandbox(file.absolutePath, sandboxRoot)
+            ) {
+                resolveSandboxLinkStat(file.absolutePath, sandboxRoot) == null
+            } else {
+                try {
+                    Os.stat(file.absolutePath)
+                    false
+                } catch (_: Exception) {
+                    true
+                }
             }
         } else false
     }
@@ -458,11 +492,18 @@ class LocalFileHolder(
         }
 
         if (children != null) {
+            val sandboxRoot = if (com.techflyers.compose.file.explorer.App.isInitialized) {
+                com.techflyers.compose.file.explorer.screen.main.tab.files.misc.UserlandPathResolver.sandboxRoot(globalClass)
+            } else null
+            val insideSandbox = !sandboxRoot.isNullOrBlank() &&
+                com.techflyers.compose.file.explorer.screen.main.tab.files.misc.UserlandPathResolver
+                    .isInsideSandbox(file.absolutePath, sandboxRoot)
             val entries = children.filter { child ->
                 val n = child.name
                 n != com.techflyers.compose.file.explorer.screen.main.tab.files.service.FolderLockStore.LOCK_META_FILE &&
                     n != ".prism_lock_nomedia" &&
-                    (!inRecycleBin || n != "metadata.json")
+                    (!inRecycleBin || n != "metadata.json") &&
+                    (!insideSandbox || !com.techflyers.compose.file.explorer.screen.main.tab.files.misc.UserlandPathResolver.isLink2SymlinkArtifact(n))
             }
             // parallel only above 1,000 entries so nested runBlocking callers can't starve Dispatchers.IO; use a dedicated pool if that ever shows up.
             val result: List<LocalFileHolder> = if (entries.size <= 1000) {
@@ -496,16 +537,36 @@ class LocalFileHolder(
         } catch (_: Exception) {
             return LocalFileHolder(child, child.name, child.isDirectory, child.length(), child.lastModified(), null)
         }
+        var effectiveStat = stat
         val isDir = if (OsConstants.S_ISLNK(stat.st_mode)) {
-            try {
-                OsConstants.S_ISDIR(Os.stat(child.absolutePath).st_mode)
-            } catch (_: Exception) {
-                false
+            val sandboxRoot = if (com.techflyers.compose.file.explorer.App.isInitialized) {
+                com.techflyers.compose.file.explorer.screen.main.tab.files.misc.UserlandPathResolver.sandboxRoot(globalClass)
+            } else null
+            if (!sandboxRoot.isNullOrBlank() &&
+                com.techflyers.compose.file.explorer.screen.main.tab.files.misc.UserlandPathResolver
+                    .isInsideSandbox(child.absolutePath, sandboxRoot)
+            ) {
+                val rawTarget = runCatching { Os.readlink(child.absolutePath) }.getOrNull()
+                val resolvedStat = resolveSandboxLinkStat(child.absolutePath, sandboxRoot)
+                if (resolvedStat != null &&
+                    com.techflyers.compose.file.explorer.screen.main.tab.files.misc.UserlandPathResolver
+                        .pointsToLink2SymlinkBacking(rawTarget)
+                ) {
+                    // Simulated PRoot hard link: present the backing file's metadata instead of the link name length.
+                    effectiveStat = resolvedStat
+                }
+                resolvedStat?.let { OsConstants.S_ISDIR(it.st_mode) } ?: false
+            } else {
+                try {
+                    OsConstants.S_ISDIR(Os.stat(child.absolutePath).st_mode)
+                } catch (_: Exception) {
+                    false
+                }
             }
         } else {
             OsConstants.S_ISDIR(stat.st_mode)
         }
-        return LocalFileHolder(child, child.name, isDir, stat.st_size, stat.st_mtime * 1000L, stat)
+        return LocalFileHolder(child, child.name, isDir, effectiveStat.st_size, effectiveStat.st_mtime * 1000L, effectiveStat)
     }
 
     override suspend fun getParent(): ContentHolder? =
@@ -533,10 +594,12 @@ class LocalFileHolder(
         }
 
         Intent(Intent.ACTION_VIEW).let { newIntent ->
+            val fileUri = createUri()
             newIntent.setDataAndType(
-                createUri(),
+                fileUri,
                 customMimeType ?: if (anonymous) anyFileType else file.mimeType
             )
+            newIntent.clipData = android.content.ClipData.newRawUri(displayName, fileUri)
 
             newIntent.addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK
@@ -744,8 +807,10 @@ class LocalFileHolder(
         val packageManager: PackageManager = globalClass.packageManager
         val effectiveMime = mimeType.ifEmpty { this@LocalFileHolder.mimeType }
 
+        val fileUri = createUri()
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(createUri(), effectiveMime)
+            setDataAndType(fileUri, effectiveMime)
+            clipData = android.content.ClipData.newRawUri(displayName, fileUri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
         }
@@ -846,6 +911,7 @@ class LocalFileHolder(
 
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, effectiveMime)
+            clipData = android.content.ClipData.newRawUri(displayName, uri)
             addFlags(
                 // No MULTIPLE_TASK: reopening the same file switches to its open viewer instead of stacking copies (#123).
                 Intent.FLAG_ACTIVITY_NEW_TASK
@@ -853,7 +919,6 @@ class LocalFileHolder(
                         or Intent.FLAG_GRANT_READ_URI_PERMISSION
                         or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
-            setPackage(packageName)
             setClassName(packageName, className)
             // Pass the real file path so viewers can resolve the parent folder (e.g. audio queue)
             putExtra("extra_file_path", file.absolutePath)

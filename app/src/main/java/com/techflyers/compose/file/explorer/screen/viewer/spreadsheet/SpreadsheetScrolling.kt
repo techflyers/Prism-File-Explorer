@@ -233,7 +233,11 @@ internal fun shareFile(context: Context, uri: Uri) {
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = context.contentResolver.getType(shareUri) ?: "application/octet-stream"
         putExtra(Intent.EXTRA_STREAM, shareUri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        com.techflyers.compose.file.explorer.common.IntentUriHelper.ensureShareGrant(this)
     }
-    runCatching { context.startActivity(Intent.createChooser(intent, null)) }
+    runCatching {
+        context.startActivity(
+            com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(intent, null)
+        )
+    }
 }

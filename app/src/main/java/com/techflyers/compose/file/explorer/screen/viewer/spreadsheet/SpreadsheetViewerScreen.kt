@@ -789,12 +789,16 @@ fun SpreadsheetViewerScreen(
                                 leadingIcon = { Icon(Icons.Rounded.OpenWith, contentDescription = null) },
                                 onClick = {
                                     showOverflowMenu = false
-                                    val sendIntent = Intent(Intent.ACTION_VIEW).apply {
-                                        setDataAndType(instance.uri, context.contentResolver.getType(instance.uri) ?: "application/vnd.ms-excel")
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
+                                    val openUri = com.techflyers.compose.file.explorer.common.IntentUriHelper.toShareableUri(context, instance.uri)
+                                    val mime = com.techflyers.compose.file.explorer.common.IntentUriHelper.resolveMimeType(context, openUri, "application/vnd.ms-excel")
+                                    val sendIntent = com.techflyers.compose.file.explorer.common.IntentUriHelper.buildViewIntent(openUri, mime)
                                     runCatching {
-                                        context.startActivity(Intent.createChooser(sendIntent, "Open with"))
+                                        context.startActivity(
+                                            com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
+                                                sendIntent,
+                                                "Open with"
+                                            )
+                                        )
                                     }
                                 }
                             )

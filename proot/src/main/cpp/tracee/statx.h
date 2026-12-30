@@ -25,6 +25,9 @@ struct statx_syscall_state {
 	 * and needs to be copied back to tracee
 	 */
 	bool updated_stats;
+
+	/* True when the tracee requested AT_SYMLINK_NOFOLLOW. */
+	bool do_lstat;
 };
 
 int handle_statx_syscall(Tracee *tracee, bool from_sigsys);

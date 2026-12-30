@@ -613,11 +613,21 @@ fun BehaviorContainer() {
         PreferenceDivider()
 
         PreferenceItem(
-            label = "Autoplay media queue",
-            supportingText = "Automatically open and advance to the next item in a media queue",
+            label = stringResource(R.string.autoplay_media_queue),
+            supportingText = stringResource(R.string.autoplay_media_queue_desc),
             icon = Icons.Rounded.PlayArrow,
             switchState = prefs.mediaQueueAutoplay,
             onSwitchChange = { prefs.mediaQueueAutoplay = it }
+        )
+
+        PreferenceDivider()
+
+        PreferenceItem(
+            label = stringResource(R.string.resume_video_playback),
+            supportingText = stringResource(R.string.resume_video_playback_desc),
+            icon = Icons.Rounded.PlayArrow,
+            switchState = prefs.resumeVideoPlayback,
+            onSwitchChange = { prefs.resumeVideoPlayback = it }
         )
 
         PreferenceDivider()

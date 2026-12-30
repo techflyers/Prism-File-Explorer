@@ -668,15 +668,15 @@ private fun LatexViewerScreen(
                     }
                     // Open With
                     IconButton(onClick = {
-                        val openIntent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
-                            data = instance.uri
-                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
+                        val openUri = com.techflyers.compose.file.explorer.common.IntentUriHelper.toShareableUri(context, instance.uri)
+                        val mime = com.techflyers.compose.file.explorer.common.IntentUriHelper.resolveMimeType(context, openUri, "text/x-tex")
+                        val openIntent = com.techflyers.compose.file.explorer.common.IntentUriHelper.buildViewIntent(openUri, mime)
                         context.startActivity(
-                            android.content.Intent.createChooser(
+                            com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
                                 openIntent,
-                                context.getString(com.techflyers.compose.file.explorer.R.string.open_with)
-                            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.getString(com.techflyers.compose.file.explorer.R.string.open_with),
+                                extraFlags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                            )
                         )
                     }) {
                         Icon(Icons.Rounded.OpenInNew, contentDescription = "Open with")

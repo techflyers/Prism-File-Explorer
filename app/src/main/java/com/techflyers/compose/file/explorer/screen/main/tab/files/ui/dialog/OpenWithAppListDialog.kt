@@ -85,17 +85,84 @@ fun OpenWithAppListDialog(
     onDismissRequest: () -> Unit
 ) {
     if (show) {
-        val contentHolder = tab.targetFile!! as LocalFileHolder
-        val context = LocalContext.current
-        val extension = contentHolder.extension.lowercase()
-
-        val appsList = remember {
-            mutableStateListOf<OpenWithActivityHolder>()
+        val rawTarget = tab.targetFile ?: return
+        var stagedHolder by remember(rawTarget.uniquePath) {
+            mutableStateOf<LocalFileHolder?>(
+                when (rawTarget) {
+                    is LocalFileHolder -> rawTarget
+                    is com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder -> {
+                        val directFile = java.io.File(rawTarget.uniquePath)
+                        if (directFile.exists() && directFile.canRead()) LocalFileHolder(directFile) else null
+                    }
+                    else -> null
+                }
+            )
         }
-
         val loading = remember {
             mutableStateOf(true)
         }
+        val appsList = remember {
+            mutableStateListOf<OpenWithActivityHolder>()
+        }
+        val scope = rememberCoroutineScope()
+        fun loadActivitiesFor(holder: LocalFileHolder, mimeType: String) {
+            loading.value = true
+            scope.launch(Dispatchers.IO) {
+                val list = holder.getAppsHandlingFile(mimeType)
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    appsList.clear()
+                    appsList.addAll(list)
+                    loading.value = false
+                }
+            }
+        }
+        LaunchedEffect(rawTarget.uniquePath) {
+            if (stagedHolder == null &&
+                rawTarget is com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder
+            ) {
+                val safeName = rawTarget.displayName.substringAfterLast('/').replace('/', '_').ifBlank { "file" }
+                val copied = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    val tempFile = java.io.File(
+                        globalClass.cleanOnExitDir.file,
+                        "${System.currentTimeMillis()}_$safeName"
+                    )
+                    if (com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.copyToLocal(
+                            rawTarget.uniquePath,
+                            tempFile
+                        )
+                    ) LocalFileHolder(tempFile) else null
+                }
+                if (copied != null) {
+                    stagedHolder = copied
+                } else {
+                    globalClass.showMsg(R.string.file_not_found)
+                    onDismissRequest()
+                    return@LaunchedEffect
+                }
+            }
+            stagedHolder?.let { loadActivitiesFor(it, emptyString) }
+        }
+        val contentHolder = stagedHolder
+        if (contentHolder == null) {
+            BottomSheetDialog(onDismissRequest = onDismissRequest) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 20.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.open_with),
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Space(size = 12.dp)
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+            return
+        }
+        val context = LocalContext.current
+        val extension = rawTarget.extension.lowercase()
 
         var searchQuery by remember { mutableStateOf("") }
         var sortOption by remember { mutableStateOf(OpenWithSort.RECENT) }
@@ -103,20 +170,8 @@ fun OpenWithAppListDialog(
             mutableStateOf(false)
         }
 
-        val scope = rememberCoroutineScope()
-
         fun loadActivities(mimeType: String) {
-            loading.value = true
-            scope.launch(Dispatchers.IO) {
-                val list = contentHolder.getAppsHandlingFile(mimeType)
-                appsList.clear()
-                appsList.addAll(list)
-                loading.value = false
-            }
-        }
-
-        LaunchedEffect(Unit) {
-            loadActivities(emptyString)
+            loadActivitiesFor(contentHolder, mimeType)
         }
 
         val recentHistory: RecentOpenWithApps =

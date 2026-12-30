@@ -16,7 +16,7 @@ import kotlin.math.roundToInt
  * modes apply cleanly.
  */
 object BrightnessControlHelper {
-    const val DRAG_SENSITIVITY = 1.35f
+    const val DRAG_SENSITIVITY = 2.4f
     const val MAX_SNAP_THRESHOLD = 0.985f
     const val MIN_MANUAL_BRIGHTNESS = 0.01f
 

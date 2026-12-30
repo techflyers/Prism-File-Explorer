@@ -227,15 +227,15 @@ private fun HtmlViewerScreen(
                         )
                     }
                     IconButton(onClick = {
-                        val openIntent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
-                            data = instance.uri
-                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
+                        val openUri = com.techflyers.compose.file.explorer.common.IntentUriHelper.toShareableUri(globalClass, instance.uri)
+                        val mime = com.techflyers.compose.file.explorer.common.IntentUriHelper.resolveMimeType(globalClass, openUri, "text/html")
+                        val openIntent = com.techflyers.compose.file.explorer.common.IntentUriHelper.buildViewIntent(openUri, mime)
                         globalClass.startActivity(
-                            android.content.Intent.createChooser(
+                            com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
                                 openIntent,
-                                globalClass.getString(com.techflyers.compose.file.explorer.R.string.open_with)
-                            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                globalClass.getString(com.techflyers.compose.file.explorer.R.string.open_with),
+                                extraFlags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                            )
                         )
                     }) {
                         Icon(Icons.Rounded.OpenInNew, contentDescription = "Open with")

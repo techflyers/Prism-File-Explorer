@@ -469,7 +469,8 @@ fun FileOptionsMenuDialog(
                 val mostRecentCopyTask = remember(version) {
                     globalClass.taskManager.pendingTasks.filterIsInstance<CopyTask>().lastOrNull()
                 }
-                if (mostRecentCopyTask != null) {
+                val pasteDestination = FilesTab.resolvePasteDestination(tab.activeFolder, tab.selectedCategory)
+                if (mostRecentCopyTask != null && pasteDestination != null) {
                     FileOption(
                         Icons.Rounded.ContentPaste,
                         stringResource(if (mostRecentCopyTask.deleteSourceFiles) R.string.move_here else R.string.paste_here)
@@ -477,7 +478,7 @@ fun FileOptionsMenuDialog(
                         onDismissRequest()
                         globalClass.taskManager.runTask(
                             mostRecentCopyTask.id,
-                            CopyTaskParameters(tab.activeFolder)
+                            CopyTaskParameters(pasteDestination)
                         )
                         tab.unselectAllFiles()
                     }
@@ -495,15 +496,22 @@ fun FileOptionsMenuDialog(
                 }
 
                 // Open in Terminal
-                if (targetContentHolder is LocalFileHolder) {
+                val terminalPath = when (targetContentHolder) {
+                    is LocalFileHolder -> targetContentHolder.file.absolutePath
+                    is com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder -> targetContentHolder.uniquePath
+                    else -> null
+                }
+                if (terminalPath != null) {
                     FileOption(
                         Icons.Rounded.Terminal,
                         stringResource(R.string.open_in_terminal)
                     ) {
                         onDismissRequest()
-                        TerminalLauncher.openTerminal(context, targetContentHolder.file.absolutePath)
+                        TerminalLauncher.openTerminal(context, terminalPath)
                         tab.unselectAllFiles()
                     }
+                }
+                if (targetContentHolder is LocalFileHolder) {
 
                     val hasLock = com.techflyers.compose.file.explorer.screen.main.tab.files.service.FolderLockStore.hasLock(targetContentHolder.uniquePath)
                     val isCurrentlyLocked = com.techflyers.compose.file.explorer.screen.main.tab.files.service.FolderLockStore.isLocked(targetContentHolder.uniquePath)
@@ -543,7 +551,11 @@ fun FileOptionsMenuDialog(
                 }
             }
 
-            if (isSingleFile && targetContentHolder is LocalFileHolder) {
+            if (isSingleFile && (
+                    targetContentHolder is LocalFileHolder ||
+                        targetContentHolder is com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder
+                    )
+            ) {
                 FileOption(
                     Icons.AutoMirrored.Rounded.OpenInNew,
                     stringResource(R.string.open_with)
@@ -600,6 +612,7 @@ fun FileOptionsMenuDialog(
             }
 
             if (tab.activeFolder is LocalFileHolder ||
+                tab.activeFolder is com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder ||
                 (tab.activeFolder is VirtualFileHolder && (tab.activeFolder as VirtualFileHolder).type isNot VirtualFileHolder.BOOKMARKS)
             ) {
                 FileOption(Icons.Rounded.BookmarkAdd, stringResource(R.string.add_to_bookmarks)) {
@@ -621,7 +634,12 @@ fun FileOptionsMenuDialog(
                 }
             }
 
-            val isPinable = targetFiles.isNotEmpty() && targetFiles.all { it is LocalFileHolder }
+            val isPinable = targetFiles.isNotEmpty() && targetFiles.all {
+                it is LocalFileHolder || (
+                    it is com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder &&
+                        java.io.File(it.uniquePath).let { f -> f.exists() && f.canRead() }
+                    )
+            }
             if (isPinable) {
                 val pinnedFiles = globalClass.preferencesManager.pinnedFiles
                 val allPinned = targetFiles.all { it.uniquePath in pinnedFiles }
@@ -647,7 +665,11 @@ fun FileOptionsMenuDialog(
                 }
             }
 
-            if (isRequestPinShortcutSupported(context) && tab.activeFolder is LocalFileHolder && (isSingleFile || isSingleFolder)) {
+            if (isRequestPinShortcutSupported(context) &&
+                tab.activeFolder is LocalFileHolder &&
+                targetContentHolder is LocalFileHolder &&
+                (isSingleFile || isSingleFolder)
+            ) {
                 var showShortcutNameDialog by remember { mutableStateOf(false) }
 
                 FileOption(Icons.Rounded.Home, stringResource(R.string.add_to_home_screen)) {
@@ -688,47 +710,64 @@ fun FileOptionsMenuDialog(
                 }
             }
 
-            if (isSingleFile && targetContentHolder is LocalFileHolder) {
+            if (isSingleFile && (
+                    targetContentHolder is LocalFileHolder ||
+                        targetContentHolder is com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder
+                    )
+            ) {
                 FileOption(Icons.Rounded.EditNote, stringResource(R.string.edit_with_text_editor)) {
                     onDismissRequest()
-                    globalClass.textEditorManager.openTextEditor(targetContentHolder, context)
+                    val editorTarget = when (targetContentHolder) {
+                        is LocalFileHolder -> targetContentHolder
+                        else -> LocalFileHolder(java.io.File(targetContentHolder.uniquePath))
+                    }
+                    globalClass.textEditorManager.openTextEditor(
+                        editorTarget,
+                        context,
+                        knownSize = targetContentHolder.size
+                    )
                     tab.unselectAllFiles()
                 }
-                if (!targetContentHolder.isFolder) {
-                    FileOption(Icons.Rounded.Image, "Open in Image Viewer") {
-                        onDismissRequest()
-                        targetContentHolder.openFileWithPackage(
-                            context,
-                            context.packageName,
-                            com.techflyers.compose.file.explorer.screen.viewer.image.ImageViewerActivity::class.java.name
-                        )
-                        tab.unselectAllFiles()
-                    }
-                }
-
-                if (com.techflyers.compose.file.explorer.screen.textEditor.FileRunner.isRunnable(targetContentHolder.file)) {
-                    FileOption(Icons.Rounded.Terminal, "Run (${com.techflyers.compose.file.explorer.screen.textEditor.FileRunner.getRunnerLabel(targetContentHolder.file)})") {
-                        onDismissRequest()
-                        com.techflyers.compose.file.explorer.screen.textEditor.FileRunner.runFile(context, targetContentHolder.file)
-                        tab.unselectAllFiles()
-                    }
-                }
-
-                if (targetContentHolder.isApkBundle()) {
-                    FileOption(Icons.Rounded.Merge, stringResource(R.string.convert_to_apk)) {
-                        onDismissRequest()
-                        globalClass.taskManager.addTaskAndRun(
-                            ApksMergeTask(targetContentHolder),
-                            ApksMergeTaskParameters(
-                                globalClass.preferencesManager.signMergedApkBundleFiles
+                if (targetContentHolder is LocalFileHolder) {
+                    if (!targetContentHolder.isFolder) {
+                        FileOption(Icons.Rounded.Image, "Open in Image Viewer") {
+                            onDismissRequest()
+                            targetContentHolder.openFileWithPackage(
+                                context,
+                                context.packageName,
+                                com.techflyers.compose.file.explorer.screen.viewer.image.ImageViewerActivity::class.java.name
                             )
-                        )
-                        tab.unselectAllFiles()
+                            tab.unselectAllFiles()
+                        }
+                    }
+
+                    if (com.techflyers.compose.file.explorer.screen.textEditor.FileRunner.isRunnable(targetContentHolder.file)) {
+                        FileOption(Icons.Rounded.Terminal, "Run (${com.techflyers.compose.file.explorer.screen.textEditor.FileRunner.getRunnerLabel(targetContentHolder.file)})") {
+                            onDismissRequest()
+                            com.techflyers.compose.file.explorer.screen.textEditor.FileRunner.runFile(context, targetContentHolder.file)
+                            tab.unselectAllFiles()
+                        }
+                    }
+
+                    if (targetContentHolder.isApkBundle()) {
+                        FileOption(Icons.Rounded.Merge, stringResource(R.string.convert_to_apk)) {
+                            onDismissRequest()
+                            globalClass.taskManager.addTaskAndRun(
+                                ApksMergeTask(targetContentHolder),
+                                ApksMergeTaskParameters(
+                                    globalClass.preferencesManager.signMergedApkBundleFiles
+                                )
+                            )
+                            tab.unselectAllFiles()
+                        }
                     }
                 }
             }
 
-            if (tab.activeFolder is LocalFileHolder) {
+            if (tab.activeFolder is LocalFileHolder ||
+                tab.activeFolder is com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder ||
+                tab.activeFolder is com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder
+            ) {
                 FileOption(Icons.Rounded.Compress, stringResource(R.string.compress)) {
                     CompressTask(targetFiles).let { task ->
                         globalClass.taskManager.addTask(task, false)
@@ -743,7 +782,9 @@ fun FileOptionsMenuDialog(
                 val isArchive = targetFiles.isNotEmpty() && targetFiles.all {
                     when (it) {
                         is LocalFileHolder -> com.techflyers.compose.file.explorer.screen.main.tab.files.zip.ArchiveManager.isSupportedArchiveFile(it.file)
-                        is UsbFileHolder -> !it.isFolder && (
+                        is UsbFileHolder,
+                        is com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder,
+                        is com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder -> !it.isFolder && (
                             com.techflyers.compose.file.explorer.screen.main.tab.files.zip.ArchiveManager.isNativeArchivePath(it.displayName) ||
                                 com.techflyers.compose.file.explorer.screen.main.tab.files.zip.ArchiveManager.isNativeArchive(it.extension)
                             )

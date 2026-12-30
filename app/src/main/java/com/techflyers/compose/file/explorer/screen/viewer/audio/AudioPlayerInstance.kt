@@ -612,11 +612,19 @@ class AudioPlayerInstance(
                             appContext?.let { enqueueVlcTrackLoad(it, vlcTrackIndex, preservePositionMs = 0L) }
                         }
                         else -> {
+                            val shouldPause = com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager
+                                .shouldPauseAtEndOfQueueItem(
+                                    isFromMediaQueue = isFromMediaQueue,
+                                    queueSize = mediaQueueSize,
+                                    autoplayEnabled = globalClass.preferencesManager.mediaQueueAutoplay
+                                )
                             val uris = playlist.ifEmpty { listOf(uri) }
-                            if (vlcTrackIndex + 1 < uris.size || _playerState.value.repeatMode == Player.REPEAT_MODE_ALL) {
+                            if (!shouldPause && (vlcTrackIndex + 1 < uris.size || _playerState.value.repeatMode == Player.REPEAT_MODE_ALL)) {
                                 skipNext()
                             } else {
-                                releaseVlcAudioFocusAndWakeLock()
+                                if (!shouldPause) {
+                                    releaseVlcAudioFocusAndWakeLock()
+                                }
                                 updateNotification()
                             }
                         }
@@ -1320,6 +1328,41 @@ class AudioPlayerInstance(
             return
         }
         exoPlayer?.seekTo(position)
+    }
+
+    /**
+     * Seeks relative to the current playback position, clamping to `[0, duration]`
+     * when duration is known. Returns `(previousPositionMs, targetPositionMs)`.
+     */
+    fun seekBy(offsetMs: Long): Pair<Long, Long> {
+        if (_playerState.value.isUsingLibVlc) {
+            val (prev, clamped) = computeSeekTargetMs(
+                currentPositionMs = lastVlcPositionMs,
+                offsetMs = offsetMs,
+                durationMs = lastVlcDurationMs.takeIf { it > 0L } ?: C.TIME_UNSET
+            )
+            seekTo(clamped)
+            return prev to clamped
+        }
+        val player = exoPlayer ?: return 0L to 0L
+        val (prev, clamped) = computeSeekTargetMs(
+            currentPositionMs = player.currentPosition,
+            offsetMs = offsetMs,
+            durationMs = player.duration
+        )
+        player.seekTo(clamped)
+        _playerState.update { it.copy(currentPosition = clamped) }
+        return prev to clamped
+    }
+
+    fun setQueueAutoplay(enabled: Boolean) {
+        globalClass.preferencesManager.mediaQueueAutoplay = enabled
+        exoPlayer?.pauseAtEndOfMediaItems = com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager
+            .shouldPauseAtEndOfQueueItem(
+                isFromMediaQueue = isFromMediaQueue,
+                queueSize = mediaQueueSize,
+                autoplayEnabled = enabled
+            )
     }
 
     fun skipNext() {
@@ -2039,6 +2082,32 @@ class AudioPlayerInstance(
         mediaNotificationHelper = null
         exoPlayer?.release()
         exoPlayer = null
+    }
+
+    companion object {
+        /**
+         * Clamps a relative seek target to `[0, durationMs]` (or `[0, Long.MAX_VALUE]` when
+         * duration is unknown / negative / [C.TIME_UNSET]), guarding against signed overflow.
+         * Returns `(clampedPreviousMs, clampedTargetMs)`.
+         */
+        internal fun computeSeekTargetMs(
+            currentPositionMs: Long,
+            offsetMs: Long,
+            durationMs: Long
+        ): Pair<Long, Long> {
+            val prev = currentPositionMs.coerceAtLeast(0L)
+            val rawTarget = when {
+                offsetMs > 0L && prev > Long.MAX_VALUE - offsetMs -> Long.MAX_VALUE
+                offsetMs < 0L && prev < -offsetMs -> 0L
+                else -> (prev + offsetMs).coerceAtLeast(0L)
+            }
+            val clamped = if (durationMs != C.TIME_UNSET && durationMs >= 0L) {
+                rawTarget.coerceAtMost(durationMs)
+            } else {
+                rawTarget
+            }
+            return prev to clamped
+        }
     }
 }
 

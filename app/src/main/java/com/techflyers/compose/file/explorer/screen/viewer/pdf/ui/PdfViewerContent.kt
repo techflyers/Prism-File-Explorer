@@ -211,16 +211,20 @@ fun PdfViewerContent(instance: PdfViewerInstance, onBackPress: () -> Unit) {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 context.startActivity(
-                    Intent.createChooser(shareIntent, globalClass.getString(R.string.share))
+                    com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
+                        shareIntent,
+                        globalClass.getString(R.string.share)
+                    )
                 )
             },
             onOpenWithClick = {
-                val openIntent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(instance.uri, "application/pdf")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
+                val openUri = com.techflyers.compose.file.explorer.common.IntentUriHelper.toShareableUri(context, instance.uri)
+                val openIntent = com.techflyers.compose.file.explorer.common.IntentUriHelper.buildViewIntent(openUri, "application/pdf")
                 context.startActivity(
-                    Intent.createChooser(openIntent, globalClass.getString(R.string.open_with))
+                    com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
+                        openIntent,
+                        globalClass.getString(R.string.open_with)
+                    )
                 )
             }
         )

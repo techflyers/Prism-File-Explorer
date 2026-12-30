@@ -615,7 +615,12 @@ private fun shareModelUri(context: android.content.Context, uri: Uri) {
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     runCatching {
-        context.startActivity(Intent.createChooser(intent, context.getString(R.string.share)))
+        context.startActivity(
+            com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
+                intent,
+                context.getString(R.string.share)
+            )
+        )
     }.onFailure {
         globalClass.showMsg(R.string.no_app_can_open_file)
     }
@@ -623,12 +628,15 @@ private fun shareModelUri(context: android.content.Context, uri: Uri) {
 
 private fun openModelWith(context: android.content.Context, uri: Uri) {
     val openUri = resolveShareableUri(context, uri)
-    val intent = Intent(Intent.ACTION_VIEW).apply {
-        setDataAndType(openUri, "model/*")
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    }
+    val mime = com.techflyers.compose.file.explorer.common.IntentUriHelper.resolveMimeType(context, openUri, "model/*")
+    val intent = com.techflyers.compose.file.explorer.common.IntentUriHelper.buildViewIntent(openUri, mime)
     runCatching {
-        context.startActivity(Intent.createChooser(intent, context.getString(R.string.open_with)))
+        context.startActivity(
+            com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
+                intent,
+                context.getString(R.string.open_with)
+            )
+        )
     }.onFailure {
         globalClass.showMsg(R.string.no_app_can_open_file)
     }

@@ -21,4 +21,5 @@ object StorageDeviceType {
     const val EXTERNAL_STORAGE = 2
     const val REMOTE_STORAGE = 3
     const val USB_OTG = 4
+    const val SAF_STORAGE = 5
 }

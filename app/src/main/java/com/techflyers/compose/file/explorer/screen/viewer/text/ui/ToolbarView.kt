@@ -112,12 +112,14 @@ fun ToolbarView(
 
         val context = LocalContext.current
         IconButton(onClick = {
-            val openIntent = Intent(Intent.ACTION_VIEW).apply {
-                data = textViewerInstance.uri
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
+            val openUri = com.techflyers.compose.file.explorer.common.IntentUriHelper.toShareableUri(context, textViewerInstance.uri)
+            val mime = com.techflyers.compose.file.explorer.common.IntentUriHelper.resolveMimeType(context, openUri, "text/*")
+            val openIntent = com.techflyers.compose.file.explorer.common.IntentUriHelper.buildViewIntent(openUri, mime)
             context.startActivity(
-                Intent.createChooser(openIntent, globalClass.getString(R.string.open_with))
+                com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
+                    openIntent,
+                    globalClass.getString(R.string.open_with)
+                )
             )
         }) {
             Icon(imageVector = Icons.Rounded.OpenInNew, contentDescription = "Open with")

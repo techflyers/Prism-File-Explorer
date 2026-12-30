@@ -14,6 +14,7 @@ int handle_statx_syscall(Tracee *tracee, bool from_sigsys) {
 	/* Read arguments and translate path */
 	word_t flags = peek_reg(tracee, regVersion, SYSARG_3);
 	bool do_lstat = ((flags & AT_SYMLINK_NOFOLLOW) != 0);
+	state.do_lstat = do_lstat;
 	word_t mask = peek_reg(tracee, regVersion, SYSARG_4);
 	int status = read_string(tracee, guest_path, peek_reg(tracee, regVersion, SYSARG_2), PATH_MAX);
 	if (status < 0) {

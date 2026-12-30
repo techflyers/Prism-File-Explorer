@@ -28,6 +28,7 @@ import androidx.compose.foundation.combinedClickable
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -301,7 +302,7 @@ fun MusicPlayerScreen(
     var showDeleteConfirmationDialog by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    // Gesture state (horizontal seek & vertical volume)
+    // Gesture state (horizontal seek, vertical volume & double-tap seek)
     var playerWidth by remember { mutableIntStateOf(0) }
     var playerHeight by remember { mutableIntStateOf(0) }
     var activeGestureType by remember { mutableStateOf<String?>(null) } // "seek" or "volume"
@@ -313,6 +314,7 @@ fun MusicPlayerScreen(
     var seekTargetPositionMs by remember { mutableLongStateOf(0L) }
     var seekDeltaMs by remember { mutableLongStateOf(0L) }
     var seekAccumulatedDragX by remember { mutableFloatStateOf(0f) }
+    var lastDoubleTapSeekTimeMs by remember { mutableLongStateOf(0L) }
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
     LaunchedEffect(activeGestureType, gestureHudCount, isInteractingWithGestures) {
@@ -526,6 +528,31 @@ fun MusicPlayerScreen(
                         )
                     )
                 )
+                .pointerInput(gesturesEnabled, playerWidth) {
+                    if (!gesturesEnabled || playerWidth <= 0) return@pointerInput
+                    detectTapGestures(
+                        onDoubleTap = { offset ->
+                            val deltaOffsetMs = when {
+                                offset.x < playerWidth * 0.30f -> -10_000L
+                                offset.x > playerWidth * 0.70f -> 10_000L
+                                else -> return@detectTapGestures
+                            }
+                            val now = android.os.SystemClock.uptimeMillis()
+                            val (_, target) = audioPlayerInstance.seekBy(deltaOffsetMs)
+                            if (activeGestureType == "seek" && (now - lastDoubleTapSeekTimeMs) < 1200L &&
+                                (seekDeltaMs >= 0L) == (deltaOffsetMs >= 0L)
+                            ) {
+                                seekDeltaMs += deltaOffsetMs
+                            } else {
+                                seekDeltaMs = deltaOffsetMs
+                            }
+                            lastDoubleTapSeekTimeMs = now
+                            seekTargetPositionMs = target
+                            activeGestureType = "seek"
+                            gestureHudCount++
+                        }
+                    )
+                }
                 .pointerInput(gesturesEnabled, playerWidth, playerHeight) {
                     if (!gesturesEnabled || playerWidth <= 0 || playerHeight <= 0) return@pointerInput
                     awaitEachGesture {
@@ -698,12 +725,15 @@ fun MusicPlayerScreen(
                             currentTrackUri
                         }
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "audio/*"
+                            type = com.techflyers.compose.file.explorer.common.IntentUriHelper.resolveMimeType(context, shareUri, "audio/*")
                             putExtra(Intent.EXTRA_STREAM, shareUri)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
                         context.startActivity(
-                            Intent.createChooser(shareIntent, context.getString(R.string.share))
+                            com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
+                                shareIntent,
+                                context.getString(R.string.share)
+                            )
                         )
                     },
                     onDeleteClick = {
@@ -746,6 +776,7 @@ fun MusicPlayerScreen(
                                 metadata = metadata,
                                 audioPlayerColorScheme = customColorScheme,
                                 artSize = 210.dp,
+                                onClick = { audioPlayerInstance.playPause() },
                                 onLongClick = {
                                     audioPlayerInstance.seekTo(0L)
                                     globalClass.showMsg("Restarted track")
@@ -992,6 +1023,7 @@ fun MusicPlayerScreen(
                                 metadata = metadata,
                                 audioPlayerColorScheme = customColorScheme,
                                 artSize = 175.dp,
+                                onClick = { audioPlayerInstance.playPause() },
                                 onLongClick = {
                                     audioPlayerInstance.seekTo(0L)
                                     globalClass.showMsg("Restarted track")
@@ -1062,6 +1094,7 @@ fun MusicPlayerScreen(
                         metadata = metadata,
                         audioPlayerColorScheme = customColorScheme,
                         artSize = 280.dp,
+                        onClick = { audioPlayerInstance.playPause() },
                         onLongClick = {
                             audioPlayerInstance.seekTo(0L)
                             globalClass.showMsg("Restarted track")
@@ -1720,6 +1753,7 @@ fun AlbumArt(
     metadata: AudioMetadata,
     audioPlayerColorScheme: AudioPlayerColorScheme,
     artSize: Dp = 280.dp,
+    onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null
 ) {
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -1731,12 +1765,16 @@ fun AlbumArt(
                 .size(artSize)
                 .clip(CircleShape)
                 .then(
-                    if (onLongClick != null) {
+                    if (onClick != null || onLongClick != null) {
                         Modifier.combinedClickable(
-                            onClick = {},
-                            onLongClick = {
-                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                onLongClick()
+                            role = androidx.compose.ui.semantics.Role.Button,
+                            onClickLabel = if (isPlaying) "Pause" else "Play",
+                            onClick = { onClick?.invoke() },
+                            onLongClick = onLongClick?.let { handler ->
+                                {
+                                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                    handler()
+                                }
                             }
                         )
                     } else Modifier
@@ -2614,30 +2652,18 @@ fun PlaylistSheet(
 
 
 private fun openAudioWithExternalApp(context: android.content.Context, trackUri: Uri) {
-    val openUri = if (trackUri.scheme == "file") {
-        val file = File(trackUri.path ?: "")
-        if (file.exists()) {
-            try {
-                FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.provider",
-                    file
-                )
-            } catch (_: Exception) {
-                trackUri
-            }
-        } else {
-            trackUri
-        }
-    } else {
-        trackUri
-    }
-    val openIntent = Intent(Intent.ACTION_VIEW).apply {
-        setDataAndType(openUri, "audio/*")
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    }
+    val openUri = com.techflyers.compose.file.explorer.common.IntentUriHelper.toShareableUri(context, trackUri)
+    val mimeType = com.techflyers.compose.file.explorer.common.IntentUriHelper.resolveMimeType(
+        context,
+        openUri,
+        fallback = "audio/*"
+    )
+    val openIntent = com.techflyers.compose.file.explorer.common.IntentUriHelper.buildViewIntent(
+        uri = openUri,
+        mimeType = mimeType
+    )
     context.startActivity(
-        Intent.createChooser(
+        com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
             openIntent,
             context.getString(R.string.open_with)
         )

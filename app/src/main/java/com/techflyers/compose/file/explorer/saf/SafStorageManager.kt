@@ -78,6 +78,8 @@ object SafStorageManager {
         }
     }
 
+    fun activeActivity(): BaseActivity? = activeActivityRef?.get()
+
     private fun normalizePath(rawPath: String): String {
         var p = rawPath
         if (p.contains("storage_root")) {

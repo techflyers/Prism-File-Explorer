@@ -1123,11 +1123,41 @@ private fun StorageSection(
                     storageDevice = device,
                     onEject = device.usbVolumeId?.let { volId ->
                         { mainActivityManager.ejectUsbStorageDevice(volId) }
+                    },
+                    onRemove = device.safRootId?.let { rootId ->
+                        { mainActivityManager.removeCustomSafStorage(ctx, rootId) }
                     }
                 ) {
                     mainActivityManager.openStorageDevice(ctx, device)
                 }
-                if (index != storageList.lastIndex) HorizontalDivider(thickness = 0.5.dp)
+                HorizontalDivider(thickness = 0.5.dp)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { mainActivityManager.addCustomSafStorage(ctx) }
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Space(size = 16.dp)
+                Column {
+                    Text(
+                        text = "Add storage (System Files)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "OTG drives, Termux home, or app folders",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    )
+                }
             }
         }
     }

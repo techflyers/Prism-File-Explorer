@@ -412,14 +412,14 @@ fun ShareFolderCompressDialog(
                                             .intent
                                             .apply {
                                                 action = Intent.ACTION_SEND
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                com.techflyers.compose.file.explorer.common.IntentUriHelper.ensureShareGrant(this)
                                             }
 
-                                        val chooser = Intent.createChooser(shareIntent, "Share archive").apply {
-                                            if (context !is android.app.Activity) {
-                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            }
-                                        }
+                                        val chooser = com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
+                                            intent = shareIntent,
+                                            title = "Share archive",
+                                            extraFlags = if (context !is android.app.Activity) Intent.FLAG_ACTIVITY_NEW_TASK else 0
+                                        )
                                         context.startActivity(chooser)
                                     }
                                 } else if (isAborted) {

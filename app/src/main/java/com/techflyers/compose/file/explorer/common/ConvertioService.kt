@@ -222,11 +222,11 @@ object ConvertioService {
                 "${context.packageName}.provider",
                 pdfFile
             )
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/pdf")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
+            val intent = IntentUriHelper.buildViewIntent(
+                uri = uri,
+                mimeType = "application/pdf",
+                extraFlags = Intent.FLAG_ACTIVITY_NEW_TASK
+            )
             context.startActivity(intent)
         } catch (e: Exception) {
             globalClass.showMsg("Could not open PDF: ${e.message}")

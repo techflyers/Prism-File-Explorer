@@ -45,6 +45,26 @@ abstract class BaseActivity : AppCompatActivity() {
 
     private val permissionRequestCode = 2027
     private var safGrantCallback: ((Boolean) -> Unit)? = null
+    private var customSafRootCallback: ((com.techflyers.compose.file.explorer.saf.SafRootEntry?) -> Unit)? = null
+
+    private val customSafRootLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val treeUri = if (result.resultCode == RESULT_OK) result.data?.data else null
+            val entry = if (treeUri != null) {
+                com.techflyers.compose.file.explorer.saf.SafRootStore.addRoot(this, treeUri).also { added ->
+                    if (added == null) {
+                        com.techflyers.compose.file.explorer.App.globalClass.showMsg(
+                            "Could not persist folder permission from selected provider"
+                        )
+                    }
+                }
+            } else {
+                null
+            }
+            val cb = customSafRootCallback
+            customSafRootCallback = null
+            cb?.invoke(entry)
+        }
 
     private val checkPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { _ ->
@@ -92,6 +112,21 @@ abstract class BaseActivity : AppCompatActivity() {
             safGrantCallback = null
             SafStorageManager.onSafTreeResult(this, null)
             onResult?.invoke(false)
+            false
+        }
+    }
+
+    fun launchCustomSafRootPicker(
+        onResult: (com.techflyers.compose.file.explorer.saf.SafRootEntry?) -> Unit
+    ): Boolean {
+        return try {
+            customSafRootCallback = onResult
+            val intent = com.techflyers.compose.file.explorer.saf.SafRootStore.buildAnyDocumentTreeIntent(this)
+            customSafRootLauncher.launch(intent)
+            true
+        } catch (e: Exception) {
+            customSafRootCallback = null
+            onResult(null)
             false
         }
     }

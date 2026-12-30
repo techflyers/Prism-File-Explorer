@@ -4,6 +4,7 @@ import android.content.Context
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.App.Companion.logger
 import com.techflyers.compose.file.explorer.common.emptyString
+import com.techflyers.compose.file.explorer.common.toFormattedDate
 import com.techflyers.compose.file.explorer.common.toFormattedSize
 import com.techflyers.compose.file.explorer.screen.main.tab.files.FilesTab
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.ContentHolder
@@ -25,6 +26,23 @@ class ShizukuFileHolder(
 
     companion object {
         private val contentCountCache = android.util.LruCache<String, ContentCount>(1000)
+        private val detailsCache = android.util.LruCache<String, String>(2000)
+
+        fun getCachedDetails(path: String, lastModified: Long, sizeBytes: Long): String? {
+            val prefs = globalClass.preferencesManager
+            val cacheKey = "$path:$lastModified:$sizeBytes:${prefs.dateTimeFormat}:${prefs.use12HourFormat}:${prefs.showFolderContentCount}:${prefs.useDecimalFileSizes}:${prefs.hideFileExtensions}"
+            return detailsCache.get(cacheKey)
+        }
+
+        fun invalidateFolderCaches(parentPath: String) {
+            contentCountCache.remove(parentPath)
+            val prefix = "$parentPath:"
+            detailsCache.snapshot().keys.forEach { key ->
+                if (key.startsWith(prefix)) {
+                    detailsCache.remove(key)
+                }
+            }
+        }
 
         /**
          * Creates a root ShizukuFileHolder for a given path.
@@ -56,10 +74,13 @@ class ShizukuFileHolder(
         }
     override val lastModified: Long = entry.lastModified
     override val size: Long = entry.size
-    override val extension: String = if (isFolder) emptyString else entry.name.substringAfterLast(".", "")
+    override val extension: String
+        get() = if (isFolder) emptyString else entry.name.substringAfterLast(".", "").lowercase()
     override val canRead: Boolean = true
-    override val canWrite: Boolean = ShizukuManager.isPrivileged
-    override val canAddNewContent: Boolean = isFolder && ShizukuManager.isPrivileged
+    override val canWrite: Boolean
+        get() = ShizukuManager.isPrivileged
+    override val canAddNewContent: Boolean
+        get() = isFolder && ShizukuManager.isPrivileged
 
     override val isSymbolicLink: Boolean get() = entry.isSymbolicLink
     override val isSymbolicLinkBroken: Boolean
@@ -76,31 +97,53 @@ class ShizukuFileHolder(
     private var foldersCount = 0
 
     override suspend fun getDetails(): String {
-        val separator = " | "
-
+        val prefs = globalClass.preferencesManager
         if (entry.isSymbolicLink && resolvedIsDir == null) {
             val exists = ShizukuManager.exists(uniquePath)
             resolvedIsBroken = !exists
             resolvedIsDir = if (exists) ShizukuManager.isDirectory(uniquePath) else false
         }
 
-        if (details.isNotEmpty()) return details
-
-        return buildString {
-            append(getLastModifiedDate())
-            if (isFolder) {
-                if (globalClass.preferencesManager.showFolderContentCount) {
-                    append(separator)
-                    append(getFormattedFileCount())
-                }
-            } else {
-                append(separator)
-                append(size.toFormattedSize())
-                append(separator)
-                append(extension)
-            }
-        }.also {
+        val cacheKey = "$uniquePath:$lastModified:$size:${prefs.dateTimeFormat}:${prefs.use12HourFormat}:${prefs.showFolderContentCount}:${prefs.useDecimalFileSizes}:${prefs.hideFileExtensions}"
+        detailsCache.get(cacheKey)?.let {
             details = it
+            return it
+        }
+
+        // Match LocalFileHolder's dual-aligned "leftSide\trightSide" format so FilesList renders
+        // Shizuku entries identically to normal files.
+        val rightSide = if (lastModified > 0L) lastModified.toFormattedDate() else emptyString
+        val leftSide = if (isFolder) {
+            if (prefs.showFolderContentCount && ShizukuManager.isPrivileged) {
+                val count = getContentCount()
+                buildString {
+                    if (count.folders == 0 && count.files == 0) {
+                        append("Ø")
+                    } else {
+                        if (count.folders > 0) {
+                            append("${count.folders} folders")
+                            if (count.files > 0) append(" • ")
+                        }
+                        if (count.files > 0) {
+                            append("${count.files} files")
+                        }
+                    }
+                }
+            } else emptyString
+        } else {
+            val sizeStr = size.toFormattedSize()
+            if (prefs.hideFileExtensions && extension.isNotEmpty()) {
+                "$sizeStr • ${extension.uppercase()}"
+            } else {
+                sizeStr
+            }
+        }
+
+        return "$leftSide\t$rightSide".also {
+            details = it
+            if (!isFolder || ShizukuManager.isPrivileged) {
+                detailsCache.put(cacheKey, it)
+            }
         }
     }
 
@@ -125,12 +168,14 @@ class ShizukuFileHolder(
 
     override suspend fun getParent(): ContentHolder? {
         if (parentHolder != null) return parentHolder
-        val parentPath = uniquePath.substringBeforeLast("/", "")
-        if (parentPath.isEmpty() || parentPath == uniquePath) return null
-        return fromPath(if (parentPath.isEmpty()) "/" else parentPath)
+        val normalized = if (uniquePath.length > 1) uniquePath.trimEnd('/') else uniquePath
+        if (normalized.isEmpty() || normalized == "/") return null
+        val parentPath = normalized.substringBeforeLast("/", "")
+        return fromPath(parentPath.ifEmpty { "/" })
     }
 
     override suspend fun listContent(): ArrayList<out ContentHolder> {
+        if (!ShizukuManager.isPrivileged) return ArrayList()
         val entries = ShizukuManager.listFiles(uniquePath)
         var dirs = 0
         var files = 0
@@ -139,17 +184,22 @@ class ShizukuFileHolder(
             if (fileEntry.isDirectory) dirs++ else files++
             holders.add(ShizukuFileHolder(fileEntry, parentHolder = this))
         }
-        contentCountCache.put(uniquePath, ContentCount(folders = dirs, files = files))
+        if (ShizukuManager.isPrivileged) {
+            contentCountCache.put(uniquePath, ContentCount(folders = dirs, files = files))
+        }
         return holders
     }
 
     override suspend fun getContentCount(): ContentCount {
         contentCountCache.get(uniquePath)?.let { return it }
+        if (!ShizukuManager.isPrivileged) return ContentCount(folders = 0, files = 0)
         val entries = ShizukuManager.listFiles(uniquePath)
         val dirs = entries.count { it.isDirectory }
         val files = entries.count { !it.isDirectory }
         val count = ContentCount(folders = dirs, files = files)
-        contentCountCache.put(uniquePath, count)
+        if (ShizukuManager.isPrivileged) {
+            contentCountCache.put(uniquePath, count)
+        }
         return count
     }
 
@@ -164,6 +214,7 @@ class ShizukuFileHolder(
         val targetPath = if (uniquePath == "/") "/$name" else "$uniquePath/$name"
         val success = ShizukuManager.createFile(targetPath)
         if (success) {
+            invalidateFolderCaches(uniquePath)
             val newHolder = ShizukuFileHolder(
                 ShizukuFileEntry(
                     name = name,
@@ -189,6 +240,7 @@ class ShizukuFileHolder(
         val targetPath = if (uniquePath == "/") "/$name" else "$uniquePath/$name"
         val success = ShizukuManager.createDirectory(targetPath)
         if (success) {
+            invalidateFolderCaches(uniquePath)
             val newHolder = ShizukuFileHolder(
                 ShizukuFileEntry(
                     name = name,

@@ -15,6 +15,7 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.RemoteF
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.UsbFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.ZipFileHolder
 import com.techflyers.compose.file.explorer.usb.UsbPartitionVolume
+import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileEntry
 import com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager
@@ -172,7 +173,10 @@ class CopyTask(
     }
 
     private fun validateDestination(destHolder: ContentHolder): Boolean {
-        return true
+        if (destHolder is com.techflyers.compose.file.explorer.screen.main.tab.files.holder.VirtualFileHolder) {
+            return false
+        }
+        return destHolder.isFolder && destHolder.canAddNewContent && destHolder.canWrite
     }
 
     private fun executeTaskBasedOnSourceType() {
@@ -246,6 +250,39 @@ class CopyTask(
 
             sample is UsbFileHolder && destHolder is ShizukuFileHolder ->
                 copyUsbFilesToShizuku(sourcePath, destHolder)
+
+            sample is SafFileHolder && destHolder is LocalFileHolder ->
+                copySafToLocalFiles(sourcePath, destHolder)
+
+            sample is LocalFileHolder && destHolder is SafFileHolder ->
+                copyLocalToSafFiles(sourcePath, destHolder)
+
+            sample is SafFileHolder && destHolder is SafFileHolder ->
+                copySafToSafFiles(sourcePath, destHolder)
+
+            sample is SafFileHolder && destHolder is UsbFileHolder ->
+                copySafToUsbFiles(sourcePath, destHolder)
+
+            sample is SafFileHolder && destHolder is RemoteFileHolder ->
+                copySafToRemoteFiles(sourcePath, destHolder)
+
+            sample is SafFileHolder && destHolder is ZipFileHolder ->
+                copySafToZipFiles(sourcePath, destHolder)
+
+            sample is SafFileHolder && destHolder is ShizukuFileHolder ->
+                copySafToShizukuFiles(sourcePath, destHolder)
+
+            sample is UsbFileHolder && destHolder is SafFileHolder ->
+                copyOtherToSafFiles(sourcePath, destHolder)
+
+            sample is RemoteFileHolder && destHolder is SafFileHolder ->
+                copyOtherToSafFiles(sourcePath, destHolder)
+
+            sample is ZipFileHolder && destHolder is SafFileHolder ->
+                copyOtherToSafFiles(sourcePath, destHolder)
+
+            sample is ShizukuFileHolder && destHolder is SafFileHolder ->
+                copyOtherToSafFiles(sourcePath, destHolder)
 
             else ->
                 throw IllegalStateException(globalClass.getString(R.string.unsupported_source_destination_combination))
@@ -335,7 +372,9 @@ class CopyTask(
                             || (source is UsbFileHolder && destHolder is UsbFileHolder
                             && source.volume.volumeId == destHolder.volume.volumeId)
                             || (source is RemoteFileHolder && destHolder is RemoteFileHolder
-                            && source.connection.id == destHolder.connection.id))
+                            && source.connection.id == destHolder.connection.id)
+                            || (source is SafFileHolder && destHolder is SafFileHolder
+                            && source.treeUri == destHolder.treeUri))
                 ) {
                     val destPath = when {
                         source is RemoteFileHolder && destHolder is RemoteFileHolder -> destHolder.remotePath
@@ -347,7 +386,9 @@ class CopyTask(
                         is UsbFileHolder -> source.usbPath
                         else -> source.uniquePath
                     }
-                    if (!hasInvalidNesting && destPath.startsWith(sourcePathForNesting)) {
+                    val isNested = destPath == sourcePathForNesting ||
+                        destPath.startsWith(sourcePathForNesting.trimEnd('/') + "/")
+                    if (!hasInvalidNesting && isNested) {
                         hasInvalidNesting = true
                     } else {
                         pendingFiles.addAll(listFilesWithRelativePath(sourcePath, source, renameInSameFolder))
@@ -451,6 +492,15 @@ class CopyTask(
                     counter++
                 }
             }
+            is SafFileHolder -> {
+                val existing = kotlinx.coroutines.runBlocking {
+                    destHolder.listContent().map { it.displayName }.toSet()
+                }
+                while (candidate in existing) {
+                    candidate = "$folderName (copy $counter)"
+                    counter++
+                }
+            }
         }
         return candidate
     }
@@ -521,6 +571,764 @@ class CopyTask(
             is ZipFileHolder -> deleteZipSources(sample)
             is RemoteFileHolder -> deleteRemoteSources()
             is UsbFileHolder -> deleteUsbSources()
+            is SafFileHolder -> deleteSafSources()
+        }
+    }
+
+    private fun deleteSafSources() {
+        sourceFiles.forEach { content ->
+            val saf = content as SafFileHolder
+            if (hasUnfinishedItems(saf)) return@forEach
+            try {
+                saf.delete()
+            } catch (e: Exception) {
+                logger.logError(e)
+            }
+        }
+    }
+
+    private fun ensureSafSubFolder(root: SafFileHolder, relativeDir: String): SafFileHolder? {
+        val parts = relativeDir.split('/').filter { it.isNotBlank() && it != "." }
+        var current: SafFileHolder = root
+        for (part in parts) {
+            val found = kotlinx.coroutines.runBlocking { current.findFile(part) as? SafFileHolder }
+            current = if (found != null && found.isFolder) {
+                found
+            } else {
+                var created: SafFileHolder? = null
+                kotlinx.coroutines.runBlocking {
+                    current.createSubFolder(part) { created = it as? SafFileHolder }
+                }
+                created ?: return null
+            }
+        }
+        return current
+    }
+
+    private fun collectSafItems(
+        start: SafFileHolder,
+        renamedName: String
+    ): List<TaskContentItem> {
+        val collected = ArrayList<TaskContentItem>()
+        fun walk(holder: SafFileHolder, relative: String) {
+            collected.add(
+                TaskContentItem(
+                    content = holder,
+                    relativePath = relative,
+                    status = TaskContentStatus.PENDING,
+                    rootFolderName = renamedName
+                )
+            )
+            if (holder.isFolder) {
+                val children = kotlinx.coroutines.runBlocking {
+                    runCatching { holder.listContent().filterIsInstance<SafFileHolder>() }.getOrDefault(emptyList())
+                }
+                for (child in children) {
+                    walk(child, "$relative/${child.displayName}")
+                }
+            }
+        }
+        walk(start, renamedName)
+        return collected
+    }
+
+    private fun getUniqueSafName(parent: SafFileHolder, fileName: String): String {
+        val existing = kotlinx.coroutines.runBlocking {
+            parent.listContent().map { it.displayName }.toSet()
+        }
+        if (fileName !in existing) return fileName
+        val dot = fileName.lastIndexOf('.')
+        val base = if (dot > 0) fileName.substring(0, dot) else fileName
+        val ext = if (dot > 0) fileName.substring(dot) else ""
+        var candidate = "$base (copy)$ext"
+        var counter = 2
+        while (candidate in existing) {
+            candidate = "$base (copy $counter)$ext"
+            counter++
+        }
+        return candidate
+    }
+
+    private fun writeLocalFileToSaf(localFile: File, item: TaskContentItem, destinationHolder: SafFileHolder): Boolean {
+        var parentRel = item.relativePath.substringBeforeLast('/', "")
+        var leafName = item.relativePath.substringAfterLast('/')
+        var parentSaf = ensureSafSubFolder(destinationHolder, parentRel) ?: return false
+        var existing = kotlinx.coroutines.runBlocking { parentSaf.findFile(leafName) as? SafFileHolder }
+        if (existing != null && existing.isFolder) return false
+        if (item.status == TaskContentStatus.CONFLICT) {
+            if (!handleConflict(item)) return false
+            parentRel = item.relativePath.substringBeforeLast('/', "")
+            leafName = item.relativePath.substringAfterLast('/')
+            parentSaf = ensureSafSubFolder(destinationHolder, parentRel) ?: return false
+            existing = kotlinx.coroutines.runBlocking { parentSaf.findFile(leafName) as? SafFileHolder }
+            if (existing != null && existing.isFolder) return false
+        }
+        if (item.status == TaskContentStatus.PENDING && existing != null) {
+            if (!handleConflict(item)) return false
+            parentRel = item.relativePath.substringBeforeLast('/', "")
+            leafName = item.relativePath.substringAfterLast('/')
+            parentSaf = ensureSafSubFolder(destinationHolder, parentRel) ?: return false
+            existing = kotlinx.coroutines.runBlocking { parentSaf.findFile(leafName) as? SafFileHolder }
+            if (existing != null && existing.isFolder) return false
+        }
+        val target = when (item.status) {
+            TaskContentStatus.SKIP -> return true
+            TaskContentStatus.REPLACE -> existing ?: createSafChildFile(parentSaf, leafName)
+            TaskContentStatus.AUTO_RENAME -> createSafChildFile(parentSaf, getUniqueSafName(parentSaf, leafName))
+            TaskContentStatus.PENDING -> existing ?: createSafChildFile(parentSaf, leafName)
+            else -> return false
+        }
+        val out = target?.openOutputStream("wt") ?: return false
+        out.use { outs ->
+            localFile.inputStream().use { ins -> ins.copyTo(outs, bufferSize = 64 * 1024) }
+        }
+        return true
+    }
+
+    private fun createSafChildFile(parentSaf: SafFileHolder, name: String): SafFileHolder? {
+        var created: SafFileHolder? = null
+        kotlinx.coroutines.runBlocking { parentSaf.createSubFile(name) { created = it as? SafFileHolder } }
+        return created
+    }
+
+    companion object {
+        /**
+         * Splits only the leaf filename (after the last `/`) when inserting ` (copy)` / ` (copy N)`,
+         * so dots in parent directories (e.g. `/dir.v1/README`) are never treated as extensions.
+         */
+        internal fun buildCopyCandidatePath(path: String, attempt: Int): String {
+            val slash = path.lastIndexOf('/')
+            val parent = if (slash >= 0) path.substring(0, slash + 1) else ""
+            val leaf = if (slash >= 0) path.substring(slash + 1) else path
+            val dot = leaf.lastIndexOf('.')
+            val base = if (dot > 0) leaf.substring(0, dot) else leaf
+            val ext = if (dot > 0) leaf.substring(dot) else ""
+            val suffix = if (attempt <= 1) " (copy)" else " (copy $attempt)"
+            return "$parent$base$suffix$ext"
+        }
+
+        internal fun sanitizeTempFileName(displayName: String): String =
+            displayName.substringAfterLast('/').substringAfterLast('\\').ifBlank { "file" }
+    }
+
+    private fun uniquePathWithCopySuffix(path: String, exists: (String) -> Boolean): String {
+        if (!exists(path)) return path
+        var attempt = 1
+        var candidate = buildCopyCandidatePath(path, attempt)
+        while (exists(candidate)) {
+            attempt++
+            candidate = buildCopyCandidatePath(path, attempt)
+        }
+        return candidate
+    }
+
+    private fun copySafToLocalFiles(sourcePath: String, destinationHolder: LocalFileHolder) {
+        preparePendingFiles(sourcePath)
+        if (progressMonitor.status == TaskStatus.FAILED) return
+        val total = pendingFiles.size.coerceAtLeast(1)
+        pendingFiles.forEachIndexed { index, item ->
+            if (aborted) {
+                progressMonitor.status = TaskStatus.PAUSED
+                return
+            }
+            if (item.status != TaskContentStatus.PENDING &&
+                item.status != TaskContentStatus.REPLACE &&
+                item.status != TaskContentStatus.AUTO_RENAME &&
+                item.status != TaskContentStatus.CONFLICT
+            ) return@forEachIndexed
+            val source = item.content as SafFileHolder
+            var destFile = File(destinationHolder.file, item.relativePath)
+            if (item.status == TaskContentStatus.CONFLICT) {
+                if (!handleConflict(item)) return
+                destFile = File(destinationHolder.file, item.relativePath)
+            }
+            if (item.status == TaskContentStatus.PENDING) {
+                val conflictExists = !source.isFolder && destFile.exists() && destFile.isFile
+                if (conflictExists) {
+                    if (!handleConflict(item)) return
+                    destFile = File(destinationHolder.file, item.relativePath)
+                }
+            }
+            if (item.status == TaskContentStatus.SKIP) return@forEachIndexed
+            if (item.status == TaskContentStatus.AUTO_RENAME) {
+                destFile = getUniqueLocalFile(destFile)
+            } else if (item.status != TaskContentStatus.PENDING && item.status != TaskContentStatus.REPLACE) {
+                return@forEachIndexed
+            }
+            progressMonitor.apply {
+                contentName = source.displayName
+                remainingContent = pendingFiles.size - index
+                progress = (index.toFloat() / total).coerceIn(0f, 0.99f)
+                processName = "${globalClass.getString(R.string.copying)} (${((index.toFloat() / total) * 100).toInt()}%)"
+            }
+            try {
+                if (source.isFolder) {
+                    if (destFile.mkdirs() || destFile.isDirectory) {
+                        item.status = TaskContentStatus.SUCCESS
+                    } else {
+                        item.status = TaskContentStatus.FAILED
+                    }
+                } else {
+                    destFile.parentFile?.mkdirs()
+                    val input = source.openInputStream()
+                    if (input == null) {
+                        item.status = TaskContentStatus.FAILED
+                    } else {
+                        input.use { ins ->
+                            destFile.outputStream().use { outs ->
+                                ins.copyTo(outs, bufferSize = 64 * 1024)
+                            }
+                        }
+                        item.status = TaskContentStatus.SUCCESS
+                    }
+                }
+            } catch (e: Exception) {
+                logger.logError(e)
+                lastOperationException = e
+                item.status = TaskContentStatus.FAILED
+            }
+        }
+        if (pendingFiles.any { it.status == TaskContentStatus.FAILED }) {
+            markAsFailed(
+                globalClass.resources.getString(
+                    R.string.task_summary_failed,
+                    globalClass.getString(R.string.saf_copy_some_failed)
+                )
+            )
+        }
+    }
+
+    private fun copyLocalToSafFiles(sourcePath: String, destinationHolder: SafFileHolder) {
+        preparePendingFiles(sourcePath)
+        if (progressMonitor.status == TaskStatus.FAILED) return
+        val total = pendingFiles.size.coerceAtLeast(1)
+        pendingFiles.forEachIndexed { index, item ->
+            if (aborted) {
+                progressMonitor.status = TaskStatus.PAUSED
+                return
+            }
+            if (item.status != TaskContentStatus.PENDING &&
+                item.status != TaskContentStatus.REPLACE &&
+                item.status != TaskContentStatus.AUTO_RENAME &&
+                item.status != TaskContentStatus.CONFLICT
+            ) return@forEachIndexed
+            val source = item.content as LocalFileHolder
+            progressMonitor.apply {
+                contentName = source.displayName
+                remainingContent = pendingFiles.size - index
+                progress = (index.toFloat() / total).coerceIn(0f, 0.99f)
+                processName = "${globalClass.getString(R.string.copying)} (${((index.toFloat() / total) * 100).toInt()}%)"
+            }
+            try {
+                if (source.isFolder) {
+                    val parentRel = item.relativePath.substringBeforeLast('/', "")
+                    val leafName = item.relativePath.substringAfterLast('/')
+                    val parentSaf = ensureSafSubFolder(destinationHolder, parentRel)
+                    val created = parentSaf?.let { ensureSafSubFolder(it, leafName) }
+                    item.status = if (created != null) TaskContentStatus.SUCCESS else TaskContentStatus.FAILED
+                } else {
+                    val ok = writeLocalFileToSaf(source.file, item, destinationHolder)
+                    if (progressMonitor.status == TaskStatus.CONFLICT) return
+                    if (item.status != TaskContentStatus.SKIP) {
+                        item.status = if (ok) TaskContentStatus.SUCCESS else TaskContentStatus.FAILED
+                    }
+                }
+            } catch (e: Exception) {
+                logger.logError(e)
+                lastOperationException = e
+                item.status = TaskContentStatus.FAILED
+            }
+        }
+        if (pendingFiles.any { it.status == TaskContentStatus.FAILED }) {
+            markAsFailed(
+                globalClass.resources.getString(
+                    R.string.task_summary_failed,
+                    globalClass.getString(R.string.saf_copy_to_some_failed)
+                )
+            )
+        }
+    }
+
+    private fun copySafToSafFiles(sourcePath: String, destinationHolder: SafFileHolder) {
+        preparePendingFiles(sourcePath)
+        if (progressMonitor.status == TaskStatus.FAILED) return
+        val total = pendingFiles.size.coerceAtLeast(1)
+        pendingFiles.forEachIndexed { index, item ->
+            if (aborted) {
+                progressMonitor.status = TaskStatus.PAUSED
+                return
+            }
+            if (item.status != TaskContentStatus.PENDING &&
+                item.status != TaskContentStatus.REPLACE &&
+                item.status != TaskContentStatus.AUTO_RENAME &&
+                item.status != TaskContentStatus.CONFLICT
+            ) return@forEachIndexed
+            val source = item.content as SafFileHolder
+            var parentRel = item.relativePath.substringBeforeLast('/', "")
+            var leafName = item.relativePath.substringAfterLast('/')
+            progressMonitor.apply {
+                contentName = source.displayName
+                remainingContent = pendingFiles.size - index
+                progress = (index.toFloat() / total).coerceIn(0f, 0.99f)
+                processName = "${globalClass.getString(R.string.copying)} (${((index.toFloat() / total) * 100).toInt()}%)"
+            }
+            try {
+                var parentSaf = ensureSafSubFolder(destinationHolder, parentRel) ?: run {
+                    item.status = TaskContentStatus.FAILED
+                    return@forEachIndexed
+                }
+                if (source.isFolder) {
+                    val created = ensureSafSubFolder(parentSaf, leafName)
+                    item.status = if (created != null) TaskContentStatus.SUCCESS else TaskContentStatus.FAILED
+                } else {
+                    var existing = kotlinx.coroutines.runBlocking { parentSaf.findFile(leafName) as? SafFileHolder }
+                    if (existing != null && existing.isFolder) {
+                        item.status = TaskContentStatus.FAILED
+                        return@forEachIndexed
+                    }
+                    if (item.status == TaskContentStatus.CONFLICT) {
+                        if (!handleConflict(item)) return
+                        parentRel = item.relativePath.substringBeforeLast('/', "")
+                        leafName = item.relativePath.substringAfterLast('/')
+                        parentSaf = ensureSafSubFolder(destinationHolder, parentRel) ?: run {
+                            item.status = TaskContentStatus.FAILED
+                            return@forEachIndexed
+                        }
+                        existing = kotlinx.coroutines.runBlocking { parentSaf.findFile(leafName) as? SafFileHolder }
+                    }
+                    if (item.status == TaskContentStatus.PENDING && existing != null) {
+                        if (!handleConflict(item)) return
+                        parentRel = item.relativePath.substringBeforeLast('/', "")
+                        leafName = item.relativePath.substringAfterLast('/')
+                        parentSaf = ensureSafSubFolder(destinationHolder, parentRel) ?: run {
+                            item.status = TaskContentStatus.FAILED
+                            return@forEachIndexed
+                        }
+                        existing = kotlinx.coroutines.runBlocking { parentSaf.findFile(leafName) as? SafFileHolder }
+                    }
+                    if (existing != null && existing.isFolder && item.status != TaskContentStatus.SKIP && item.status != TaskContentStatus.AUTO_RENAME) {
+                        item.status = TaskContentStatus.FAILED
+                        return@forEachIndexed
+                    }
+                    val target = when (item.status) {
+                        TaskContentStatus.SKIP -> return@forEachIndexed
+                        TaskContentStatus.REPLACE -> existing ?: createSafChildFile(parentSaf, leafName)
+                        TaskContentStatus.AUTO_RENAME -> createSafChildFile(parentSaf, getUniqueSafName(parentSaf, leafName))
+                        TaskContentStatus.PENDING -> existing ?: createSafChildFile(parentSaf, leafName)
+                        else -> return@forEachIndexed
+                    }
+                    val input = source.openInputStream()
+                    val out = target?.openOutputStream("wt")
+                    if (input == null || out == null) {
+                        input?.close()
+                        out?.close()
+                        item.status = TaskContentStatus.FAILED
+                    } else {
+                        input.use { ins -> out.use { outs -> ins.copyTo(outs, bufferSize = 64 * 1024) } }
+                        item.status = TaskContentStatus.SUCCESS
+                    }
+                }
+            } catch (e: Exception) {
+                logger.logError(e)
+                lastOperationException = e
+                item.status = TaskContentStatus.FAILED
+            }
+        }
+        if (pendingFiles.any { it.status == TaskContentStatus.FAILED }) {
+            markAsFailed(
+                globalClass.resources.getString(
+                    R.string.task_summary_failed,
+                    globalClass.getString(R.string.saf_copy_some_failed)
+                )
+            )
+        }
+    }
+
+    private fun copySafToUsbFiles(sourcePath: String, destinationHolder: UsbFileHolder) {
+        preparePendingFiles(sourcePath)
+        if (progressMonitor.status == TaskStatus.FAILED) return
+        val volume = destinationHolder.volume
+        if (!volume.isMounted || volume.isReadOnly) {
+            markAsFailed(
+                globalClass.resources.getString(
+                    R.string.task_summary_failed,
+                    globalClass.getString(R.string.usb_volume_unavailable_or_readonly)
+                )
+            )
+            return
+        }
+        val total = pendingFiles.size.coerceAtLeast(1)
+        pendingFiles.forEachIndexed { index, item ->
+            if (aborted) {
+                progressMonitor.status = TaskStatus.PAUSED
+                return
+            }
+            if (item.status != TaskContentStatus.PENDING &&
+                item.status != TaskContentStatus.REPLACE &&
+                item.status != TaskContentStatus.AUTO_RENAME &&
+                item.status != TaskContentStatus.CONFLICT
+            ) return@forEachIndexed
+            val source = item.content as SafFileHolder
+            var targetUsb = joinUsbPath(destinationHolder.usbPath, item.relativePath)
+            if (item.status == TaskContentStatus.CONFLICT) {
+                if (!handleConflict(item)) return
+                targetUsb = joinUsbPath(destinationHolder.usbPath, item.relativePath)
+            }
+            if (item.status == TaskContentStatus.PENDING && !source.isFolder && volume.exists(targetUsb)) {
+                if (!handleConflict(item)) return
+                targetUsb = joinUsbPath(destinationHolder.usbPath, item.relativePath)
+            }
+            if (item.status == TaskContentStatus.SKIP) return@forEachIndexed
+            if (item.status == TaskContentStatus.AUTO_RENAME) {
+                targetUsb = uniquePathWithCopySuffix(targetUsb) { volume.exists(it) }
+            }
+            updateProgress(index, source.displayName)
+            try {
+                if (source.isFolder) {
+                    item.status = if (volume.mkdirs(targetUsb)) TaskContentStatus.SUCCESS else TaskContentStatus.FAILED
+                } else {
+                    targetUsb.substringBeforeLast('/', "").takeIf { it.isNotEmpty() }?.let { volume.mkdirs(it) }
+                    val ins = source.openInputStream()
+                    if (ins == null) {
+                        item.status = TaskContentStatus.FAILED
+                    } else {
+                        val written = ins.use { input ->
+                            volume.writeFromStream(targetUsb, input, overwrite = true, isAborted = { aborted })
+                        }
+                        if (aborted) {
+                            progressMonitor.status = TaskStatus.PAUSED
+                            return
+                        }
+                        item.status = if (written) TaskContentStatus.SUCCESS else TaskContentStatus.FAILED
+                    }
+                }
+            } catch (e: Exception) {
+                logger.logError(e)
+                lastOperationException = e
+                item.status = TaskContentStatus.FAILED
+            }
+        }
+        runCatching { volume.sync() }
+    }
+
+    private fun copySafToRemoteFiles(sourcePath: String, destinationHolder: RemoteFileHolder) {
+        preparePendingFiles(sourcePath)
+        if (progressMonitor.status == TaskStatus.FAILED) return
+        val client = destinationHolder.client
+        val tempDir = File(globalClass.cleanOnExitDir.file, "saf_remote_${UUID.randomUUID()}").apply { mkdirs() }
+        try {
+            pendingFiles.forEachIndexed { index, item ->
+                if (aborted) {
+                    progressMonitor.status = TaskStatus.PAUSED
+                    return
+                }
+                if (item.status != TaskContentStatus.PENDING &&
+                    item.status != TaskContentStatus.REPLACE &&
+                    item.status != TaskContentStatus.AUTO_RENAME &&
+                    item.status != TaskContentStatus.CONFLICT
+                ) return@forEachIndexed
+                val source = item.content as SafFileHolder
+                var targetRemote = RemotePaths.join(destinationHolder.remotePath, item.relativePath)
+                if (item.status == TaskContentStatus.CONFLICT) {
+                    if (!handleConflict(item)) return
+                    targetRemote = RemotePaths.join(destinationHolder.remotePath, item.relativePath)
+                }
+                if (item.status == TaskContentStatus.PENDING && !source.isFolder && client.exists(targetRemote)) {
+                    if (!handleConflict(item)) return
+                    targetRemote = RemotePaths.join(destinationHolder.remotePath, item.relativePath)
+                }
+                if (item.status == TaskContentStatus.SKIP) return@forEachIndexed
+                if (item.status == TaskContentStatus.AUTO_RENAME) {
+                    targetRemote = getUniqueRemotePath(client, targetRemote)
+                }
+                updateProgress(index, source.displayName)
+                val tempFile = File(tempDir, "${index}_${sanitizeTempFileName(source.displayName)}")
+                try {
+                    if (source.isFolder) {
+                        client.ensureDirectory(targetRemote)
+                        item.status = TaskContentStatus.SUCCESS
+                    } else {
+                        RemotePaths.parent(targetRemote)?.let { client.ensureDirectory(it) }
+                        val ins = source.openInputStream() ?: run {
+                            item.status = TaskContentStatus.FAILED
+                            return@forEachIndexed
+                        }
+                        ins.use { input -> tempFile.outputStream().use { outs -> input.copyTo(outs, 64 * 1024) } }
+                        client.uploadFile(tempFile.absolutePath, targetRemote) {}
+                        item.status = TaskContentStatus.SUCCESS
+                    }
+                } catch (e: Exception) {
+                    logger.logError(e)
+                    lastOperationException = e
+                    item.status = TaskContentStatus.FAILED
+                } finally {
+                    tempFile.delete()
+                }
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    private fun copySafToShizukuFiles(sourcePath: String, destinationHolder: ShizukuFileHolder) {
+        preparePendingFiles(sourcePath)
+        if (progressMonitor.status == TaskStatus.FAILED) return
+        val tempDir = File(globalClass.cleanOnExitDir.file, "saf_shizuku_${UUID.randomUUID()}").apply { mkdirs() }
+        try {
+            pendingFiles.forEachIndexed { index, item ->
+                if (aborted) {
+                    progressMonitor.status = TaskStatus.PAUSED
+                    return
+                }
+                if (item.status != TaskContentStatus.PENDING &&
+                    item.status != TaskContentStatus.REPLACE &&
+                    item.status != TaskContentStatus.AUTO_RENAME &&
+                    item.status != TaskContentStatus.CONFLICT
+                ) return@forEachIndexed
+                val source = item.content as SafFileHolder
+                val destRoot = destinationHolder.uniquePath.trimEnd('/')
+                fun buildTargetPath(rel: String) = if (destRoot.isEmpty()) "/$rel" else "$destRoot/$rel"
+                var targetPath = buildTargetPath(item.relativePath)
+                if (item.status == TaskContentStatus.CONFLICT) {
+                    if (!handleConflict(item)) return
+                    targetPath = buildTargetPath(item.relativePath)
+                }
+                if (item.status == TaskContentStatus.PENDING && !source.isFolder && ShizukuManager.exists(targetPath)) {
+                    if (!handleConflict(item)) return
+                    targetPath = buildTargetPath(item.relativePath)
+                }
+                if (item.status == TaskContentStatus.SKIP) return@forEachIndexed
+                if (item.status == TaskContentStatus.AUTO_RENAME) {
+                    targetPath = uniquePathWithCopySuffix(targetPath) { ShizukuManager.exists(it) }
+                }
+                updateProgress(index, source.displayName)
+                val tempFile = File(tempDir, "${index}_${sanitizeTempFileName(source.displayName)}")
+                try {
+                    if (source.isFolder) {
+                        item.status = if (ShizukuManager.createDirectory(targetPath)) TaskContentStatus.SUCCESS else TaskContentStatus.FAILED
+                    } else {
+                        targetPath.substringBeforeLast('/', "").takeIf { it.isNotEmpty() }?.let { ShizukuManager.createDirectory(it) }
+                        val ins = source.openInputStream() ?: run {
+                            item.status = TaskContentStatus.FAILED
+                            return@forEachIndexed
+                        }
+                        ins.use { input -> tempFile.outputStream().use { outs -> input.copyTo(outs, 64 * 1024) } }
+                        item.status = if (ShizukuManager.copyFromLocal(tempFile, targetPath)) TaskContentStatus.SUCCESS else TaskContentStatus.FAILED
+                    }
+                } catch (e: Exception) {
+                    logger.logError(e)
+                    lastOperationException = e
+                    item.status = TaskContentStatus.FAILED
+                } finally {
+                    tempFile.delete()
+                }
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    private fun copySafToZipFiles(sourcePath: String, destinationHolder: ZipFileHolder) {
+        preparePendingFiles(sourcePath)
+        if (progressMonitor.status == TaskStatus.FAILED) return
+        val zipTree = destinationHolder.zipTree
+        val archiveFile = zipTree.source.file
+        val isNative = ArchiveManager.isNativeArchivePath(archiveFile.name) ||
+            ArchiveManager.isNativeArchive(archiveFile.extension)
+        if (isNative && !ArchiveManager.isModifiableArchive(archiveFile.name)) {
+            markAsFailed(globalClass.getString(R.string.unsupported_source_type))
+            return
+        }
+        val tempDir = File(globalClass.cleanOnExitDir.file, "saf_zip_${UUID.randomUUID()}").apply { mkdirs() }
+        try {
+            val zipOut = if (!isNative) {
+                val pwd = zipTree.password
+                if (pwd.isNullOrEmpty()) ZipFile(archiveFile) else ZipFile(archiveFile, pwd.toCharArray())
+            } else null
+            try {
+                pendingFiles.forEachIndexed { index, item ->
+                    if (aborted) {
+                        progressMonitor.status = TaskStatus.PAUSED
+                        return
+                    }
+                    if (item.status != TaskContentStatus.PENDING &&
+                        item.status != TaskContentStatus.REPLACE &&
+                        item.status != TaskContentStatus.AUTO_RENAME &&
+                        item.status != TaskContentStatus.CONFLICT
+                    ) return@forEachIndexed
+                    val source = item.content as SafFileHolder
+                    var targetPath = createZipEntryPath(destinationHolder.node.path, item.relativePath).replace('\\', '/')
+                    if (item.status == TaskContentStatus.CONFLICT) {
+                        if (!handleConflict(item)) return
+                        targetPath = createZipEntryPath(destinationHolder.node.path, item.relativePath).replace('\\', '/')
+                    }
+                    if (item.status == TaskContentStatus.PENDING) {
+                        val existingNode = zipTree.findNodeByPath(targetPath)
+                        if (existingNode != null && !existingNode.isDirectory) {
+                            if (!handleConflict(item)) return
+                            targetPath = createZipEntryPath(destinationHolder.node.path, item.relativePath).replace('\\', '/')
+                        }
+                    }
+                    if (item.status == TaskContentStatus.SKIP) return@forEachIndexed
+                    if (item.status == TaskContentStatus.AUTO_RENAME) {
+                        targetPath = uniquePathWithCopySuffix(targetPath) { zipTree.findNodeByPath(it) != null }
+                    }
+                    updateProgress(index, source.displayName)
+                    if (source.isFolder) {
+                        item.status = TaskContentStatus.SUCCESS
+                        return@forEachIndexed
+                    }
+                    val tempFile = File(tempDir, "${index}_${sanitizeTempFileName(source.displayName)}")
+                    try {
+                        val ins = source.openInputStream() ?: run {
+                            item.status = TaskContentStatus.FAILED
+                            return@forEachIndexed
+                        }
+                        ins.use { input -> tempFile.outputStream().use { outs -> input.copyTo(outs, 64 * 1024) } }
+                        if (isNative) {
+                            runBlocking {
+                                ArchiveManager.addOrUpdateMember(
+                                    archivePath = zipTree.archivePathForNative,
+                                    localFile = tempFile,
+                                    internalPath = targetPath,
+                                    password = zipTree.password,
+                                    isAborted = { aborted },
+                                    onProgress = { _, _ -> }
+                                )
+                            }
+                        } else {
+                            val params = ZipParameters().apply { fileNameInZip = targetPath }
+                            zipOut!!.addFile(tempFile, params)
+                        }
+                        item.status = TaskContentStatus.SUCCESS
+                    } catch (e: Exception) {
+                        logger.logError(e)
+                        lastOperationException = e
+                        item.status = TaskContentStatus.FAILED
+                    } finally {
+                        tempFile.delete()
+                    }
+                }
+            } finally {
+                zipOut?.close()
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    private fun copyOtherToSafFiles(sourcePath: String, destinationHolder: SafFileHolder) {
+        preparePendingFiles(sourcePath)
+        if (progressMonitor.status == TaskStatus.FAILED) return
+        val tempDir = File(globalClass.cleanOnExitDir.file, "other_saf_${UUID.randomUUID()}").apply { mkdirs() }
+        try {
+            val firstZip = sourceFiles.firstOrNull() as? ZipFileHolder
+            var zipExtractRoot: File? = null
+            if (firstZip != null) {
+                val activePaths = pendingFiles
+                    .filter {
+                        !it.content.isFolder && (
+                            it.status == TaskContentStatus.PENDING ||
+                                it.status == TaskContentStatus.REPLACE ||
+                                it.status == TaskContentStatus.AUTO_RENAME
+                            )
+                    }
+                    .map { (it.content as ZipFileHolder).node.path }
+                    .distinct()
+                if (activePaths.isNotEmpty()) {
+                    zipExtractRoot = File(tempDir, "zip_out").apply { mkdirs() }
+                    val srcFile = firstZip.zipTree.source.file
+                    val isNative = ArchiveManager.isNativeArchivePath(srcFile.name) ||
+                        ArchiveManager.isNativeArchive(srcFile.extension)
+                    if (isNative) {
+                        runBlocking {
+                            ArchiveManager.extractMembers(
+                                archivePath = firstZip.zipTree.archivePathForNative,
+                                internalPaths = activePaths,
+                                destinationDir = zipExtractRoot.absolutePath,
+                                password = firstZip.zipTree.password
+                            )
+                        }
+                    } else {
+                        val pwd = firstZip.zipTree.password
+                        val zf = if (pwd.isNullOrEmpty()) ZipFile(srcFile) else ZipFile(srcFile, pwd.toCharArray())
+                        zf.use { zip ->
+                            activePaths.forEach { p -> zip.extractFile(p, zipExtractRoot.absolutePath) }
+                        }
+                    }
+                }
+            }
+            pendingFiles.forEachIndexed { index, item ->
+                if (aborted) {
+                    progressMonitor.status = TaskStatus.PAUSED
+                    return
+                }
+                if (item.status != TaskContentStatus.PENDING &&
+                    item.status != TaskContentStatus.REPLACE &&
+                    item.status != TaskContentStatus.AUTO_RENAME &&
+                    item.status != TaskContentStatus.CONFLICT
+                ) return@forEachIndexed
+                val source = item.content
+                updateProgress(index, source.displayName)
+                val tempFile = File(tempDir, "${index}_${sanitizeTempFileName(source.displayName)}")
+                try {
+                    if (source.isFolder) {
+                        val parentRel = item.relativePath.substringBeforeLast('/', "")
+                        val leafName = item.relativePath.substringAfterLast('/')
+                        val parentSaf = ensureSafSubFolder(destinationHolder, parentRel)
+                        val created = parentSaf?.let { ensureSafSubFolder(it, leafName) }
+                        item.status = if (created != null) TaskContentStatus.SUCCESS else TaskContentStatus.FAILED
+                    } else {
+                        val localSource: File? = when (source) {
+                            is UsbFileHolder -> {
+                                if (source.volume.copyToLocalFile(source.usbPath, tempFile, isAborted = { aborted })) tempFile else null
+                            }
+                            is RemoteFileHolder -> {
+                                source.client.downloadFile(source.remotePath, tempFile.absolutePath) {}
+                                tempFile.takeIf { it.exists() }
+                            }
+                            is ShizukuFileHolder -> {
+                                val direct = File(source.uniquePath)
+                                if (direct.exists() && direct.canRead()) direct
+                                else if (ShizukuManager.copyToLocal(source.uniquePath, tempFile)) tempFile else null
+                            }
+                            is ZipFileHolder -> {
+                                zipExtractRoot?.let { File(it, source.node.path) }?.takeIf { it.exists() }
+                            }
+                            else -> null
+                        }
+                        if (aborted) {
+                            progressMonitor.status = TaskStatus.PAUSED
+                            return
+                        }
+                        if (localSource == null) {
+                            item.status = TaskContentStatus.FAILED
+                        } else {
+                            val ok = writeLocalFileToSaf(localSource, item, destinationHolder)
+                            if (progressMonitor.status == TaskStatus.CONFLICT) return
+                            if (item.status != TaskContentStatus.SKIP) {
+                                item.status = if (ok) TaskContentStatus.SUCCESS else TaskContentStatus.FAILED
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    logger.logError(e)
+                    lastOperationException = e
+                    item.status = TaskContentStatus.FAILED
+                } finally {
+                    tempFile.delete()
+                }
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+        if (pendingFiles.any { it.status == TaskContentStatus.FAILED }) {
+            markAsFailed(
+                globalClass.resources.getString(
+                    R.string.task_summary_failed,
+                    globalClass.getString(R.string.saf_copy_to_some_failed)
+                )
+            )
         }
     }
 
@@ -949,6 +1757,27 @@ class CopyTask(
         onBytesCopied: (bytes: Long) -> Unit
     ): Boolean {
         return try {
+            // Preserve symbolic links (including broken/container-absolute userland symlinks) (#203).
+            val isSymlink = runCatching {
+                android.system.OsConstants.S_ISLNK(android.system.Os.lstat(source.absolutePath).st_mode)
+            }.getOrDefault(false)
+            if (isSymlink && !deleteSourceFiles &&
+                !com.techflyers.compose.file.explorer.saf.SafStorageManager.requiresSafForWrite(destination)
+            ) {
+                if (source.absolutePath == destination.absolutePath) {
+                    return true
+                }
+                val target = runCatching { android.system.Os.readlink(source.absolutePath) }.getOrNull()
+                if (target != null) {
+                    destination.parentFile?.mkdirs()
+                    if (overwrite && runCatching { android.system.Os.lstat(destination.absolutePath); true }.getOrDefault(false)) {
+                        runCatching { android.system.Os.remove(destination.absolutePath) }
+                    }
+                    android.system.Os.symlink(target, destination.absolutePath)
+                    onBytesCopied(target.toByteArray(Charsets.UTF_8).size.toLong())
+                    return true
+                }
+            }
             if (source.isFile) {
                 val isSameFile = runCatching { source.canonicalPath == destination.canonicalPath }
                     .getOrDefault(source.absolutePath == destination.absolutePath)
@@ -1996,9 +2825,14 @@ class CopyTask(
 
         return when (startFile) {
             is ShizukuFileHolder -> collectShizukuItems(startFile, renamedName)
+            is SafFileHolder -> collectSafItems(startFile, renamedName)
 
             is LocalFileHolder -> {
-                val localItems = startFile.file.listFilesAndEmptyDirs()
+                val localItems = if (!deleteSourceFiles) {
+                    listLocalFilesPreservingSymlinks(startFile.file)
+                } else {
+                    startFile.file.listFilesAndEmptyDirs()
+                }
                 if (localItems.isEmpty() && startFile.isFolder && ShizukuManager.isPrivileged) {
                     collectShizukuItems(ShizukuFileHolder.fromPath(startFile.uniquePath), renamedName)
                 } else {
@@ -2072,6 +2906,35 @@ class CopyTask(
 
             else -> emptyList()
         }
+    }
+
+    private fun listLocalFilesPreservingSymlinks(root: File): List<File> {
+        fun isSymlink(file: File): Boolean = runCatching {
+            android.system.OsConstants.S_ISLNK(android.system.Os.lstat(file.absolutePath).st_mode)
+        }.getOrDefault(false)
+
+        if (isSymlink(root)) return listOf(root)
+        if (!root.isDirectory) return root.listFilesAndEmptyDirs()
+
+        val result = mutableListOf<File>()
+        val queue = ArrayDeque<File>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val dir = queue.removeFirst()
+            val children = dir.listFiles() ?: continue
+            if (children.isEmpty()) {
+                result.add(dir)
+                continue
+            }
+            for (child in children) {
+                when {
+                    isSymlink(child) -> result.add(child)
+                    child.isFile -> result.add(child)
+                    child.isDirectory -> queue.add(child)
+                }
+            }
+        }
+        return result
     }
 
     private fun collectShizukuItems(

@@ -491,17 +491,18 @@ fun BottomOptionsBar(tab: FilesTab, forceLandscapeOverride: Boolean = false) {
                     }
                 }
 
-                if (mostRecentCopyTask != null) {
+                val pasteDestination = FilesTab.resolvePasteDestination(tab.activeFolder, tab.selectedCategory)
+                if (mostRecentCopyTask != null && pasteDestination != null) {
                     BottomOptionsBarButton(
                         imageVector = Icons.Rounded.ContentPaste,
                         text = stringResource(if (mostRecentCopyTask.deleteSourceFiles) R.string.move_here else R.string.paste_here),
                         onLongClick = {
-                            taskManager.runAllCopyTasks(CopyTaskParameters(tab.activeFolder))
+                            taskManager.runAllCopyTasks(CopyTaskParameters(pasteDestination))
                         }
                     ) {
                         taskManager.runTask(
                             mostRecentCopyTask.id,
-                            CopyTaskParameters(tab.activeFolder)
+                            CopyTaskParameters(pasteDestination)
                         )
                     }
                 }

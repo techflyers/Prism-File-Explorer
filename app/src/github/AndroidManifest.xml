@@ -21,9 +21,10 @@
             android:exported="false"
             android:label="Terminal"
             android:theme="@style/Theme.FileExplorer"
-            android:windowSoftInputMode="adjustResize|stateVisible"
+            android:taskAffinity="${applicationId}.terminal"
+            android:windowSoftInputMode="adjustResize|stateUnchanged"
             android:launchMode="singleTask"
-            android:configChanges="orientation|screenSize|keyboardHidden" />
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
 
         <service
             android:name=".screen.terminal.TerminalSessionService"

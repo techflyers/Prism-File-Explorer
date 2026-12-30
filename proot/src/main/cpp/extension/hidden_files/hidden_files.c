@@ -7,13 +7,20 @@
  * deleted by wildcard expressions.
  */
 
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
 #include "extension/extension.h"
+#include "tracee/abi.h"
 #include "tracee/mem.h"
 #include "syscall/chain.h"
 #include "path/path.h"
 
 /* Change the HIDDEN_PREFIX to change which files are hidden */
 #define HIDDEN_PREFIX ".proot"
+#define HIDDEN_PREFIX_L2S ".l2s."
 
 struct linux_dirent {
     unsigned long d_ino;
@@ -62,18 +69,32 @@ static int hasprefix(char *prefix, char *str) {
 static int handle_getdents(Tracee *tracee)
 {
     switch (get_sysnum(tracee, ORIGINAL)) {
-    case PR_getdents64: 
+    case PR_getdents64:
     case PR_getdents: {
         /* get the result of the syscall, which is the number of bytes read by getdents */
-        unsigned int res = peek_reg(tracee, CURRENT, SYSARG_RESULT);
-        if (res <= 0) {
-            return res;
+        word_t raw_res = peek_reg(tracee, CURRENT, SYSARG_RESULT);
+#if defined(ARCH_ARM64) || defined(ARCH_X86_64)
+        int64_t sres = is_32on64_mode(tracee) ? (int64_t)(int32_t)raw_res : (int64_t)raw_res;
+#else
+        int64_t sres = (int64_t)(int32_t)raw_res;
+#endif
+        if (sres <= 0) {
+            /* Preserve kernel EOF (0) and negative -errno results. */
+            return 0;
         }
 
         /* get the system call arguments */
         word_t orig_start = peek_reg(tracee, CURRENT, SYSARG_2);
-        unsigned int count = peek_reg(tracee, CURRENT, SYSARG_3);
-        char orig[count];
+        word_t count = peek_reg(tracee, CURRENT, SYSARG_3);
+#if defined(ARCH_ARM64) || defined(ARCH_X86_64)
+        if (is_32on64_mode(tracee)) {
+            count &= 0xFFFFFFFFULL;
+        }
+#endif
+        if (count == 0 || (uint64_t)sres > (uint64_t)count) {
+            return 0;
+        }
+        size_t res = (size_t)sres;
 
         char path[PATH_MAX];
         int status = readlink_proc_pid_fd(tracee->pid, peek_reg(tracee, ORIGINAL, SYSARG_1), path);
@@ -83,14 +104,22 @@ static int handle_getdents(Tracee *tracee)
         if(!belongs_to_guestfs(tracee, path))
            return 0;
 
+        char *orig = malloc(res);
+        char *copy = malloc(res);
+        if (orig == NULL || copy == NULL) {
+            free(orig);
+            free(copy);
+            return 0;
+        }
+
         /* retrieve the data from getdents */
         status = read_data(tracee, orig, orig_start, res);
         if (status < 0) {
+            free(orig);
+            free(copy);
             return status;
         }
 
-        /* allocate a space for the copy of the data we want */
-        char copy[count];
         /* curr will hold the current struct we're examining */
         struct linux_dirent64 *curr64;
         struct linux_dirent *curr32;
@@ -98,18 +127,39 @@ static int handle_getdents(Tracee *tracee)
         char *pos = copy;
         /* ptr keeps track of where in memory the original is */
         char *ptr = orig;
+        char *end = orig + res;
         /* nleft keeps track of how many bytes we've saved */
-        unsigned int nleft = 0;
+        size_t nleft = 0;
 
         /* while we're still within the memory allowed */
         if (get_sysnum(tracee, ORIGINAL) == PR_getdents64) {
-            while (ptr < orig + res) {
+            const size_t header_size = offsetof(struct linux_dirent64, d_name);
+            while (ptr < end) {
+                size_t remaining = (size_t)(end - ptr);
+                if (remaining < header_size) {
+                    free(orig);
+                    free(copy);
+                    return 0;
+                }
 
                 /* get the current struct */
                 curr64 = (struct linux_dirent64 *)ptr;
+                if (curr64->d_reclen < header_size || curr64->d_reclen > remaining) {
+                    free(orig);
+                    free(copy);
+                    return 0;
+                }
+
+                /* ensure d_name is NUL-terminated within this entry */
+                if (memchr(curr64->d_name, '\0', curr64->d_reclen - header_size) == NULL) {
+                    free(orig);
+                    free(copy);
+                    return 0;
+                }
 
                 /* if the name does not matche a given prefix */
-                if (!hasprefix(HIDDEN_PREFIX, curr64->d_name)) {
+                if (!hasprefix(HIDDEN_PREFIX, curr64->d_name) &&
+                    !hasprefix(HIDDEN_PREFIX_L2S, curr64->d_name)) {
 
                     /* copy the information */
                     mybcopy(ptr, pos, curr64->d_reclen);
@@ -122,13 +172,33 @@ static int handle_getdents(Tracee *tracee)
                 ptr += curr64->d_reclen;
             }
         } else {
-            while (ptr < orig + res) {
+            const size_t header_size = offsetof(struct linux_dirent, d_name);
+            while (ptr < end) {
+                size_t remaining = (size_t)(end - ptr);
+                if (remaining < header_size) {
+                    free(orig);
+                    free(copy);
+                    return 0;
+                }
 
                 /* get the current struct */
                 curr32 = (struct linux_dirent *)ptr;
+                if (curr32->d_reclen < header_size || curr32->d_reclen > remaining) {
+                    free(orig);
+                    free(copy);
+                    return 0;
+                }
+
+                /* ensure d_name is NUL-terminated within this entry */
+                if (memchr(curr32->d_name, '\0', curr32->d_reclen - header_size) == NULL) {
+                    free(orig);
+                    free(copy);
+                    return 0;
+                }
 
                 /* if the name does not matche a given prefix */
-                if (!hasprefix(HIDDEN_PREFIX, curr32->d_name)) {
+                if (!hasprefix(HIDDEN_PREFIX, curr32->d_name) &&
+                    !hasprefix(HIDDEN_PREFIX_L2S, curr32->d_name)) {
 
                     /* copy the information */
                     mybcopy(ptr, pos, curr32->d_reclen);
@@ -153,12 +223,16 @@ static int handle_getdents(Tracee *tracee)
             /* copy the data back into the register */
             status = write_data(tracee, orig_start, copy, nleft);
             if (status < 0) {
+                free(orig);
+                free(copy);
                 return status;
             }
             /* update the return value to match the data */
-            poke_reg(tracee, SYSARG_RESULT, nleft);
+            poke_reg(tracee, SYSARG_RESULT, (word_t)nleft);
         }
 
+        free(orig);
+        free(copy);
         /* return successful */
         return 0;
     }

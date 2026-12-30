@@ -146,18 +146,71 @@ class TextEditorManager {
         if (!value) codeEditor.searcher.stopSearch()
     }
 
+    private fun isDirectReadable(holder: LocalFileHolder): Boolean =
+        holder.file.exists() && holder.file.canRead()
+
+    private fun isDirectWritable(holder: LocalFileHolder): Boolean =
+        if (holder.file.exists()) holder.file.canWrite() else holder.file.parentFile?.canWrite() == true
+
+    private fun holderExists(holder: LocalFileHolder): Boolean =
+        holder.exists() || (
+            com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.isPrivileged &&
+                com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.exists(holder.uniquePath)
+            )
+
+    private fun holderLastModified(holder: LocalFileHolder): Long {
+        if (isDirectReadable(holder)) return holder.lastModified
+        if (com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.isPrivileged) {
+            return com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager
+                .getFileSizeAndMtime(holder.uniquePath)?.second ?: holder.lastModified
+        }
+        return holder.lastModified
+    }
+
+    private fun readHolderText(holder: LocalFileHolder): String {
+        if (isDirectReadable(holder)) return holder.readText()
+        if (com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.isPrivileged) {
+            val bytes = com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager
+                .readBytes(holder.uniquePath)
+                ?: throw java.io.IOException("Failed to read privileged file: ${holder.uniquePath}")
+            return bytes.toString(Charsets.UTF_8)
+        }
+        return holder.readText()
+    }
+
+    private fun writeHolderText(holder: LocalFileHolder, text: String) {
+        if (isDirectWritable(holder)) {
+            holder.writeText(text)
+            return
+        }
+        if (com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.isPrivileged) {
+            if (!com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.writeText(holder.uniquePath, text)) {
+                throw java.io.IOException("Failed to write privileged file: ${holder.uniquePath}")
+            }
+            return
+        }
+        holder.writeText(text)
+    }
+
     fun checkActiveFileValidity(
         onSourceReload: (newText: String) -> Unit,
         onFileNotFound: () -> Unit
     ) {
-        if (getFileInstance() isNot null) { // to prevent checking when no file instance has yet been created
-            if (!activeFile.exists()) {
-                onFileNotFound()
+        val instance = getFileInstance() ?: return // to prevent checking when no file instance has yet been created
+        scope.launch {
+            if (!holderExists(activeFile)) {
+                withContext(Dispatchers.Main) { onFileNotFound() }
+                return@launch
             }
-
-            if (activeFile.lastModified isNot getFileInstance()?.lastModified) {
-                scope.launch {
-                    val newText = activeFile.readText()
+            val currentLastModified = holderLastModified(activeFile)
+            if (currentLastModified isNot instance.lastModified) {
+                val newText = try {
+                    readHolderText(activeFile)
+                } catch (e: Exception) {
+                    logger.logError(e)
+                    return@launch
+                }
+                withContext(Dispatchers.Main) {
                     showSourceFileWarningDialog { onSourceReload(newText) }
                 }
             }
@@ -230,16 +283,16 @@ class TextEditorManager {
         scope.launch {
             try {
                 fileInstance.apply {
-                    file.writeText(fileInstance.content.toString())
+                    writeHolderText(file, fileInstance.content.toString())
                     file.resetCachedTimestamp()
-                    lastModified = fileInstance.file.lastModified
+                    lastModified = holderLastModified(fileInstance.file)
                     requireSave = false
                     requireSaveCurrentFile = false
                 }
                 withContext(Dispatchers.Main) { onSaved() }
             } catch (e: Exception) {
                 logger.logError(e)
-                val targetFile = (fileInstance.file as? com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder)?.file
+                val targetFile = fileInstance.file.file
                 val reason = com.techflyers.compose.file.explorer.common.FileOperationError.diagnosePathError(
                     targetFile = targetFile,
                     throwable = e
@@ -263,9 +316,9 @@ class TextEditorManager {
         scope.launch {
             try {
                 getFileInstance()?.let { instance ->
-                    activeFile.writeText(instance.content.toString())
+                    writeHolderText(activeFile, instance.content.toString())
                     activeFile.resetCachedTimestamp()
-                    instance.lastModified = activeFile.lastModified
+                    instance.lastModified = holderLastModified(activeFile)
                     instance.requireSave = false
                     requireSaveCurrentFile = false
                     withContext(Dispatchers.Main) { onSaved().also { isSaving = false } }
@@ -380,7 +433,7 @@ class TextEditorManager {
         codeEditor: CodeEditor,
         onContentReady: (content: Content, text: String, isSourceFileChanged: Boolean) -> Unit
     ) {
-        if (!fileInstance.file.exists() && !fileInstance.file.isFile()) {
+        if (!holderExists(fileInstance.file)) {
             fileInstanceList.remove(fileInstance)
             globalClass.showMsg(R.string.file_not_found)
         }
@@ -413,7 +466,7 @@ class TextEditorManager {
             isReading = true
 
             val text = try {
-                activeFile.readText()
+                readHolderText(activeFile)
             } catch (e: Exception) {
                 logger.logError(e)
                 withContext(Dispatchers.Main) {
@@ -423,6 +476,7 @@ class TextEditorManager {
                 return@launch
             }
 
+            val currentLastModified = holderLastModified(activeFile)
             val fileInstance = getFileInstance(bringToTop = true)
             val manualType = fileInstance?.manualLanguage
             val detected = if (manualType == null && globalClass.preferencesManager.autoDetectCodeLanguage) {
@@ -434,7 +488,7 @@ class TextEditorManager {
             } else null
 
             if (fileInstance isNot null) {
-                val isSourceChanged = fileInstance!!.lastModified isNot activeFile.lastModified
+                val isSourceChanged = fileInstance!!.lastModified isNot currentLastModified
                 val isUnsaved = fileInstance.content.toString() isNot text
 
                 fileInstance.requireSave = isSourceChanged || isUnsaved
@@ -454,7 +508,7 @@ class TextEditorManager {
                 val newFileInstance = FileInstance(
                     file = activeFile,
                     content = content,
-                    lastModified = activeFile.lastModified,
+                    lastModified = currentLastModified,
                     resolvedLanguage = detected?.fileType
                 )
                 fileInstanceList.add(0, newFileInstance)
@@ -475,15 +529,33 @@ class TextEditorManager {
      * Opens a file in text editor.
      * return true if the file exists, false otherwise
      */
-    fun openTextEditor(localFileHolder: LocalFileHolder, context: Context): Boolean {
-        if (runBlocking { !localFileHolder.isValid() }) {
+    fun openTextEditor(
+        localFileHolder: LocalFileHolder,
+        context: Context,
+        knownSize: Long? = null
+    ): Boolean {
+        val isDirectValid = runBlocking { localFileHolder.isValid() }
+        val privilegedMeta = if (!isDirectValid && com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.isPrivileged) {
+            com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.getFileSizeAndMtime(localFileHolder.uniquePath)
+        } else null
+        val existsViaPrivileged = privilegedMeta != null || (
+            !isDirectValid &&
+                com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.isPrivileged &&
+                com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.exists(localFileHolder.uniquePath)
+            )
+        if (!isDirectValid && !existsViaPrivileged) {
             globalClass.showMsg(R.string.file_not_found)
             return false
         }
 
         // Temporary solution to prevent OOM exception. Text Editor needs to be refactored to handle large files.
         val maxFileSizeBytes = 15 * 1024 * 1024 // 15 MB limit
-        if (localFileHolder.size > maxFileSizeBytes) {
+        val effectiveSize = if (isDirectValid) {
+            knownSize ?: localFileHolder.size
+        } else {
+            knownSize ?: privilegedMeta?.first ?: 0L
+        }
+        if (effectiveSize > maxFileSizeBytes) {
             globalClass.showMsg(globalClass.getString(R.string.file_too_large_to_edit))
             return false
         }

@@ -114,7 +114,9 @@ class TerminalSessionService : Service() {
     private fun createNotification(): Notification {
         val openIntent = PendingIntent.getActivity(
             this, 0,
-            Intent(this, TerminalActivity::class.java),
+            Intent(this, TerminalActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val exitPendingIntent = PendingIntent.getService(

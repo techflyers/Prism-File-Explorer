@@ -418,17 +418,25 @@ fun FileCompressionDialog(
                             onClick = {
                                 if (newNameInput.isValidAsFileName() && error.isEmpty()) {
                                     onDismissRequest()
+                                    val active = tab.activeFolder
+                                    val safDest = active as? com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder
+                                    val shizukuDest = active as? com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder
+                                    val destPath = when {
+                                        active is LocalFileHolder -> File(active.file, newNameInput).absolutePath
+                                        shizukuDest != null -> if (shizukuDest.uniquePath == "/") "/$newNameInput" else "${shizukuDest.uniquePath}/$newNameInput"
+                                        else -> newNameInput
+                                    }
                                     globalClass.taskManager.runTask(
                                         tab.compressTaskHolder!!.id,
                                         CompressTaskParameters(
-                                            destPath = File(
-                                                (tab.activeFolder as LocalFileHolder).file,
-                                                newNameInput
-                                            ).absolutePath,
+                                            destPath = destPath,
                                             password = passwordInput.ifEmpty { null },
                                             compressionLevel = if (selectedFormat.supportsLevel)
                                                 compressionLevel.toInt() else 0,
-                                            splitVolumeSize = resolvedSplitSpec
+                                            splitVolumeSize = resolvedSplitSpec,
+                                            destSafFolder = safDest,
+                                            destShizukuFolder = shizukuDest,
+                                            destFileName = newNameInput
                                         )
                                     )
                                 } else {

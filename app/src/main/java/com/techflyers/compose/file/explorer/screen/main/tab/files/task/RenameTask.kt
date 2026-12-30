@@ -12,6 +12,7 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.UsbFile
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.ZipFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType.apkFileType
 import com.techflyers.compose.file.explorer.screen.main.tab.files.service.remote.RemotePaths
+import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager
 import com.techflyers.compose.file.explorer.screen.main.tab.files.zip.ArchiveManager
@@ -146,6 +147,7 @@ class RenameTask(val sourceContent: List<ContentHolder>) : Task() {
             is ZipFileHolder -> handleZipFileRenaming()
             is LocalFileHolder -> handleLocalFileRenaming()
             is ShizukuFileHolder -> handleShizukuFileRenaming()
+            is SafFileHolder -> handleSafFileRenaming()
             is RemoteFileHolder -> handleRemoteFileRenaming()
             is UsbFileHolder -> handleUsbFileRenaming()
             else -> {
@@ -252,6 +254,43 @@ class RenameTask(val sourceContent: List<ContentHolder>) : Task() {
                                 reason
                             )
                         )
+                    }
+                } catch (e: Exception) {
+                    logger.logError(e)
+                    markAsFailed(
+                        globalClass.resources.getString(
+                            R.string.task_summary_failed,
+                            e.message ?: emptyString
+                        )
+                    )
+                    return
+                }
+            }
+        }
+    }
+
+    private suspend fun handleSafFileRenaming() {
+        pendingContent.forEachIndexed { index, itemToRename ->
+            if (aborted) {
+                markAsAborted()
+                return
+            }
+            if (itemToRename.status == TaskContentStatus.PENDING) {
+                val progressPercent = (index.toFloat() / pendingContent.size.coerceAtLeast(1)).coerceIn(0f, 0.99f)
+                val pct = (progressPercent * 100).toInt()
+                progressMonitor.apply {
+                    contentName = itemToRename.source.displayName
+                    remainingContent = pendingContent.size - (index + 1)
+                    progress = progressPercent
+                    processName = "${globalClass.getString(R.string.renaming)} ($pct%)"
+                }
+                try {
+                    val safFile = itemToRename.source as SafFileHolder
+                    val newName = itemToRename.newPath.substringAfterLast('/')
+                    if (safFile.rename(newName)) {
+                        itemToRename.status = TaskContentStatus.SUCCESS
+                    } else {
+                        throw Exception(globalClass.getString(R.string.failed_to_rename_file))
                     }
                 } catch (e: Exception) {
                     logger.logError(e)

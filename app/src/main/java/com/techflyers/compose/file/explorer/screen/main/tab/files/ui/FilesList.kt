@@ -121,6 +121,7 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.task.CopyTaskP
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.ContentHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.VirtualFileHolder
+import com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.SourceFolderInfo
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.SourceFolderResolver
 import androidx.compose.runtime.Composable
@@ -448,6 +449,8 @@ fun ColumnScope.FilesList(tab: FilesTab) {
             modifier = Modifier.align(Alignment.CenterEnd)
         )
 
+        val pasteDestination = FilesTab.resolvePasteDestination(tab.activeFolder, tab.selectedCategory)
+
         // Empty-Area Context Menu
         DropdownMenu(
             expanded = showEmptyAreaMenu,
@@ -456,7 +459,11 @@ fun ColumnScope.FilesList(tab: FilesTab) {
                 DpOffset(emptyMenuTouchOffset.x.toDp(), emptyMenuTouchOffset.y.toDp())
             }
         ) {
-            val actions = remember(showEmptyAreaMenu) { EmptyAreaAction.getOrderedVisibleActions() }
+            val actions = remember(showEmptyAreaMenu, pasteDestination) {
+                EmptyAreaAction.getOrderedVisibleActions().filter { action ->
+                    action != EmptyAreaAction.PASTE_HERE || pasteDestination != null
+                }
+            }
             actions.forEach { action ->
                 DropdownMenuItem(
                     text = { Text(action.title) },
@@ -475,10 +482,15 @@ fun ColumnScope.FilesList(tab: FilesTab) {
                             }
                             EmptyAreaAction.REOPEN_CLOSED_TAB -> globalClass.mainActivityManager.reopenLastClosedTab()
                             EmptyAreaAction.OPEN_IN_TERMINAL -> {
-                                if (tab.activeFolder is LocalFileHolder) {
+                                val path = when (val f = tab.activeFolder) {
+                                    is LocalFileHolder -> f.file.absolutePath
+                                    is ShizukuFileHolder -> f.uniquePath
+                                    else -> null
+                                }
+                                if (path != null) {
                                     com.techflyers.compose.file.explorer.screen.terminal.TerminalLauncher.openTerminal(
                                         context,
-                                        (tab.activeFolder as LocalFileHolder).file.absolutePath
+                                        path
                                     )
                                 } else {
                                     globalClass.showMsg("Not a local folder")
@@ -487,8 +499,10 @@ fun ColumnScope.FilesList(tab: FilesTab) {
                             EmptyAreaAction.CREATE_NEW -> tab.toggleCreateNewFileDialog(true)
                             EmptyAreaAction.PASTE_HERE -> {
                                 val task = globalClass.taskManager.pendingTasks.filterIsInstance<CopyTask>().lastOrNull()
-                                if (task != null) {
-                                    globalClass.taskManager.runTask(task.id, CopyTaskParameters(tab.activeFolder))
+                                if (task != null && pasteDestination != null) {
+                                    globalClass.taskManager.runTask(task.id, CopyTaskParameters(pasteDestination))
+                                } else if (pasteDestination == null) {
+                                    globalClass.showMsg("Paste is not supported in this location")
                                 } else {
                                     globalClass.showMsg("No pending tasks to paste")
                                 }
@@ -534,7 +548,7 @@ fun ColumnScope.FilesList(tab: FilesTab) {
             taskManager.pendingTasks.filterIsInstance<CopyTask>().lastOrNull()
         }
 
-        if (mostRecentCopyTask != null && tab.activeFolder.canAddNewContent && tab.activeFolder !is VirtualFileHolder) {
+        if (mostRecentCopyTask != null && pasteDestination != null) {
             var showCancelConfirmation by remember { mutableStateOf(false) }
             var showTaskInfoDialog by remember { mutableStateOf(false) }
 
@@ -608,7 +622,7 @@ fun ColumnScope.FilesList(tab: FilesTab) {
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = " → ${tab.activeFolder.displayName}",
+                                    text = " → ${pasteDestination.displayName}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -837,12 +851,12 @@ fun ColumnScope.FilesList(tab: FilesTab) {
                                 onClick = {
                                     taskManager.runTask(
                                         mostRecentCopyTask.id,
-                                        CopyTaskParameters(tab.activeFolder)
+                                        CopyTaskParameters(pasteDestination)
                                     )
                                 },
                                 onLongClick = {
                                     fabHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    taskManager.runAllCopyTasks(CopyTaskParameters(tab.activeFolder))
+                                    taskManager.runAllCopyTasks(CopyTaskParameters(pasteDestination))
                                 }
                             )
                     ) {
@@ -1559,13 +1573,16 @@ fun FilesListColumns(
                             }
                             else -> {
                                 var total = 0L
+                                val visited = HashSet<String>()
                                 try {
-                                    suspend fun walk(holder: ContentHolder) {
+                                    suspend fun walk(holder: ContentHolder, depth: Int) {
+                                        if (depth > 10 || !visited.add(holder.uniquePath)) return
                                         holder.listContent().forEach { child ->
-                                            if (child.isFolder) walk(child) else total += child.size
+                                            if (child.isSymbolicLink) return@forEach
+                                            if (child.isFolder) walk(child, depth + 1) else total += child.size
                                         }
                                     }
-                                    walk(item)
+                                    walk(item, 0)
                                 } catch (_: Throwable) {}
                                 total
                             }
@@ -1598,10 +1615,9 @@ fun FilesListColumns(
     var autoScrollJob by remember { mutableStateOf<Job?>(null) }
 
     val taskManager = globalClass.taskManager
-    val hasPendingCopyTask = remember(taskManager.pendingTasksVersion, tab.activeFolder.uniquePath) {
+    val hasPendingCopyTask = remember(taskManager.pendingTasksVersion, tab.activeFolder.uniquePath, tab.selectedCategory) {
         taskManager.pendingTasks.filterIsInstance<CopyTask>().isNotEmpty() &&
-                tab.activeFolder.canAddNewContent &&
-                tab.activeFolder !is VirtualFileHolder
+                FilesTab.resolvePasteDestination(tab.activeFolder, tab.selectedCategory) != null
     }
     val hasCopyHereFab = tab.copyHereTargetFolder != null ||
             globalClass.mainActivityManager.state.value.tabs.any { (it as? FilesTab)?.copyHereTargetFolder != null }
@@ -1850,10 +1866,9 @@ fun FilesListGrid(
     val viewConfiguration = LocalViewConfiguration.current
 
     val taskManager = globalClass.taskManager
-    val hasPendingCopyTask = remember(taskManager.pendingTasksVersion, tab.activeFolder.uniquePath) {
+    val hasPendingCopyTask = remember(taskManager.pendingTasksVersion, tab.activeFolder.uniquePath, tab.selectedCategory) {
         taskManager.pendingTasks.filterIsInstance<CopyTask>().isNotEmpty() &&
-                tab.activeFolder.canAddNewContent &&
-                tab.activeFolder !is VirtualFileHolder
+                FilesTab.resolvePasteDestination(tab.activeFolder, tab.selectedCategory) != null
     }
     val hasCopyHereFab = tab.copyHereTargetFolder != null ||
             globalClass.mainActivityManager.state.value.tabs.any { (it as? FilesTab)?.copyHereTargetFolder != null }
@@ -3100,20 +3115,21 @@ private fun FileDetails(
     val prefs = globalClass.preferencesManager
     val detailsKey = "${item.uniquePath}_${item.lastModified}_${item.size}_${prefs.useDecimalFileSizes}_${prefs.hideFileExtensions}_${prefs.dateTimeFormat}_${prefs.use12HourFormat}_${prefs.deepEmptyFolderCheck}_${prefs.showVideoDuration}"
     val cachedDetails: String? = remember(detailsKey) {
-        if (item is LocalFileHolder) {
-            LocalFileHolder.getCachedDetails(item.file, item.lastModified, item.size)
-        } else {
-            null
+        when (item) {
+            is LocalFileHolder -> LocalFileHolder.getCachedDetails(item.file, item.lastModified, item.size)
+            is ShizukuFileHolder -> ShizukuFileHolder.getCachedDetails(item.uniquePath, item.lastModified, item.size)
+            else -> null
         }
     }
-    val initialDetails = cachedDetails ?: if (item is LocalFileHolder) {
-        if (item.isFile()) {
-            "${item.size.toFormattedSize()}\t${item.lastModified.toFormattedDate()}"
-        } else {
-            "\t${item.lastModified.toFormattedDate()}"
+    val initialDetails = cachedDetails ?: when (item) {
+        is LocalFileHolder, is ShizukuFileHolder -> {
+            if (item.isFile()) {
+                "${item.size.toFormattedSize()}\t${if (item.lastModified > 0L) item.lastModified.toFormattedDate() else emptyString}"
+            } else {
+                "\t${if (item.lastModified > 0L) item.lastModified.toFormattedDate() else emptyString}"
+            }
         }
-    } else {
-        emptyString
+        else -> emptyString
     }
 
     var details by remember(detailsKey) { mutableStateOf(initialDetails) }
@@ -3362,10 +3378,10 @@ private fun FileDetailsCompact(
         val prefs = globalClass.preferencesManager
         val detailsKey = "${item.uniquePath}_${item.lastModified}_${item.size}_${prefs.useDecimalFileSizes}_${prefs.hideFileExtensions}_${prefs.dateTimeFormat}_${prefs.use12HourFormat}_${prefs.deepEmptyFolderCheck}_${prefs.showVideoDuration}"
         val cachedDetails: String? = remember(detailsKey) {
-            if (item is LocalFileHolder) {
-                LocalFileHolder.getCachedDetails(item.file, item.lastModified, item.size)
-            } else {
-                null
+            when (item) {
+                is LocalFileHolder -> LocalFileHolder.getCachedDetails(item.file, item.lastModified, item.size)
+                is ShizukuFileHolder -> ShizukuFileHolder.getCachedDetails(item.uniquePath, item.lastModified, item.size)
+                else -> null
             }
         }
 

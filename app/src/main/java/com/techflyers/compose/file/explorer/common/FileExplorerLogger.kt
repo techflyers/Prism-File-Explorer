@@ -1,17 +1,22 @@
 package com.techflyers.compose.file.explorer.common
 
 import android.content.Context
+import android.os.Build
+import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.techflyers.compose.file.explorer.BuildConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -38,9 +43,162 @@ class FileExplorerLogger(
         private const val MAX_ERRORS = 5
         private const val MAX_WARNINGS = 10
         private const val MAX_INFOS = 30
+        private const val CRASH_DIR_NAME = "crash"
+        private const val LAST_CRASH_FILE_PREFIX = "crash_"
+        private const val BREADCRUMB_FILE_NAME = "startup_breadcrumbs.log"
+        internal const val MAX_CRASH_FILES = 5
+        internal const val MAX_BREADCRUMB_BYTES = 32 * 1024L
+        private const val LOG_TAG = "PrismExplorer"
+
+        internal fun appendBreadcrumbToDir(
+            dir: File,
+            line: String,
+            maxBytes: Long = MAX_BREADCRUMB_BYTES
+        ) {
+            if (!dir.exists()) dir.mkdirs()
+            val file = File(dir, BREADCRUMB_FILE_NAME)
+            if (file.exists() && file.length() > maxBytes) {
+                val kept = file.readLines().takeLast(80)
+                file.writeText(kept.joinToString("\n", postfix = "\n"))
+            }
+            FileOutputStream(file, true).use { fos ->
+                fos.write(line.toByteArray(Charsets.UTF_8))
+                fos.flush()
+            }
+        }
+
+        internal fun writeCrashReportToDir(
+            dir: File,
+            report: String,
+            timestampMs: Long = System.currentTimeMillis(),
+            maxFiles: Int = MAX_CRASH_FILES
+        ): File {
+            if (!dir.exists()) dir.mkdirs()
+            val file = File(dir, "${LAST_CRASH_FILE_PREFIX}${timestampMs}.log")
+            FileOutputStream(file).use { fos ->
+                fos.write(report.toByteArray(Charsets.UTF_8))
+                fos.flush()
+                fos.fd.sync()
+            }
+            val oldFiles = dir.listFiles { f -> f.isFile && f.name.startsWith(LAST_CRASH_FILE_PREFIX) }
+                ?.sortedByDescending { it.name }
+                .orEmpty()
+            oldFiles.drop(maxFiles).forEach { runCatching { it.delete() } }
+            return file
+        }
+
+        internal fun readBreadcrumbsFromDir(dir: File): String {
+            val file = File(dir, BREADCRUMB_FILE_NAME)
+            return if (file.exists()) file.readLines().takeLast(120).joinToString("\n") else ""
+        }
+
+        internal fun readSavedCrashLogsFromDir(dir: File): List<LogHolder> {
+            val files = dir.listFiles { f -> f.isFile && f.name.startsWith(LAST_CRASH_FILE_PREFIX) }
+                ?.sortedByDescending { it.name }
+                .orEmpty()
+            return files.mapNotNull { file ->
+                runCatching {
+                    val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+                        .format(Date(file.lastModified()))
+                    LogHolder(
+                        message = file.readText().trim(),
+                        timestamp = ts,
+                        id = "crash_${file.name}"
+                    )
+                }.getOrNull()
+            }
+        }
+
+        internal fun clearCrashLogsInDir(dir: File) {
+            dir.listFiles()?.forEach { f ->
+                if (f.isFile && (f.name.startsWith(LAST_CRASH_FILE_PREFIX) || f.name == BREADCRUMB_FILE_NAME)) {
+                    f.delete()
+                }
+            }
+        }
     }
 
+    private val fileLock = Any()
     private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+    private val fileDateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+
+    private fun crashDir(): File = File(context.filesDir, CRASH_DIR_NAME).apply {
+        if (!exists()) mkdirs()
+    }
+
+    private fun formatTimestamp(): String = synchronized(dateFormat) {
+        dateFormat.format(Date())
+    }
+
+    private fun formatFileTimestamp(): String = synchronized(fileDateFormat) {
+        fileDateFormat.format(Date())
+    }
+
+    /**
+     * Synchronously appends a lightweight diagnostic breadcrumb to disk so native crashes
+     * or sudden process kills still leave behind the exact last startup step.
+     */
+    fun recordBreadcrumb(tag: String, message: String) {
+        val line = "[${formatFileTimestamp()}] [$tag] $message\n"
+        Log.i(LOG_TAG, "[$tag] $message")
+        synchronized(fileLock) {
+            runCatching { appendBreadcrumbToDir(crashDir(), line) }
+        }
+    }
+
+    /**
+     * Synchronously writes a fatal crash report (device metadata, stack trace, and recent
+     * startup breadcrumbs) to `filesDir/crash/` with `fd.sync()` before the process terminates.
+     */
+    fun recordFatalCrash(thread: Thread, exception: Throwable) {
+        val report = buildString {
+            appendLine("=== FATAL CRASH ===")
+            appendLine("Time: ${formatFileTimestamp()}")
+            appendLine("App: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) flavor=${BuildConfig.DISTRIBUTION_FLAVOR}")
+            appendLine("Package: ${context.packageName}")
+            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
+            appendLine("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}, preview=${Build.VERSION.PREVIEW_SDK_INT})")
+            appendLine("ABIs: ${Build.SUPPORTED_ABIS.joinToString()}")
+            appendLine("Thread: ${thread.name} (id=${thread.id})")
+            appendLine()
+            appendLine(exception.stackTraceToString())
+            val breadcrumbs = readBreadcrumbsInternal()
+            if (breadcrumbs.isNotBlank()) {
+                appendLine()
+                appendLine("=== Recent Startup Breadcrumbs ===")
+                appendLine(breadcrumbs)
+            }
+        }
+        Log.e(LOG_TAG, report)
+        synchronized(fileLock) {
+            runCatching { writeCrashReportToDir(crashDir(), report) }
+        }
+    }
+
+    private fun readBreadcrumbsInternal(): String =
+        runCatching { readBreadcrumbsFromDir(crashDir()) }.getOrDefault("")
+
+    fun getSavedCrashLogs(): List<LogHolder> = synchronized(fileLock) {
+        val dir = runCatching { crashDir() }.getOrNull() ?: return emptyList()
+        readSavedCrashLogsFromDir(dir)
+    }
+
+    fun getSavedBreadcrumbsLog(): LogHolder? = synchronized(fileLock) {
+        val content = readBreadcrumbsInternal().trim()
+        if (content.isEmpty()) return null
+        val file = File(crashDir(), BREADCRUMB_FILE_NAME)
+        val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+            .format(Date(file.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()))
+        LogHolder(
+            message = "=== Startup Breadcrumbs ===\n$content",
+            timestamp = ts,
+            id = "startup_breadcrumbs"
+        )
+    }
+
+    fun clearSavedCrashLogs() = synchronized(fileLock) {
+        runCatching { clearCrashLogsInDir(crashDir()) }
+    }
 
     // ERROR LOGGING FUNCTIONS
     /**
@@ -49,8 +207,9 @@ class FileExplorerLogger(
     fun logError(message: String) {
         val errorLog = LogHolder(
             message = message,
-            timestamp = dateFormat.format(Date())
+            timestamp = formatTimestamp()
         )
+        Log.e(LOG_TAG, message)
         scope.launch {
             saveError(errorLog)
         }
@@ -62,8 +221,9 @@ class FileExplorerLogger(
     fun logError(exception: Throwable) {
         val errorLog = LogHolder(
             message = exception.stackTraceToString(),
-            timestamp = dateFormat.format(Date())
+            timestamp = formatTimestamp()
         )
+        Log.e(LOG_TAG, errorLog.message)
         scope.launch {
             saveError(errorLog)
         }
@@ -127,8 +287,9 @@ class FileExplorerLogger(
     fun logWarning(message: String) {
         val warningLog = LogHolder(
             message = message,
-            timestamp = dateFormat.format(Date())
+            timestamp = formatTimestamp()
         )
+        Log.w(LOG_TAG, message)
         scope.launch {
             saveWarning(warningLog)
         }
@@ -140,8 +301,9 @@ class FileExplorerLogger(
     fun logWarning(exception: Throwable) {
         val warningLog = LogHolder(
             message = exception.printFullStackTrace(),
-            timestamp = dateFormat.format(Date())
+            timestamp = formatTimestamp()
         )
+        Log.w(LOG_TAG, warningLog.message)
         scope.launch {
             saveWarning(warningLog)
         }
@@ -206,8 +368,9 @@ class FileExplorerLogger(
     fun logInfo(message: String) {
         val infoLog = LogHolder(
             message = message,
-            timestamp = dateFormat.format(Date())
+            timestamp = formatTimestamp()
         )
+        Log.i(LOG_TAG, message)
         scope.launch {
             saveInfo(infoLog)
         }
@@ -269,6 +432,7 @@ class FileExplorerLogger(
      * Clear all logs (errors, warnings, and infos)
      */
     suspend fun clearAllLogs() {
+        clearSavedCrashLogs()
         context.logsDataStore.edit { preferences ->
             preferences.remove(ERRORS_KEY)
             preferences.remove(WARNINGS_KEY)
@@ -311,11 +475,22 @@ class FileExplorerLogger(
      * returning `null` if no logs have been recorded.
      */
     suspend fun exportLogsForBugReport(): String? {
+        val crashes = getSavedCrashLogs()
+        val breadcrumbs = getSavedBreadcrumbsLog()
         val errors = runCatching { getErrors().first() }.getOrDefault(emptyList())
         val warnings = runCatching { getWarnings().first() }.getOrDefault(emptyList())
         val infos = runCatching { getInfos().first() }.getOrDefault(emptyList())
-        if (errors.isEmpty() && warnings.isEmpty() && infos.isEmpty()) return null
+        if (crashes.isEmpty() && breadcrumbs == null && errors.isEmpty() && warnings.isEmpty() && infos.isEmpty()) return null
         return buildString {
+            if (crashes.isNotEmpty()) {
+                appendLine("=== Saved Crash Reports (${crashes.size}) ===")
+                crashes.forEach { appendLine("[${it.timestamp}] ${it.message}") }
+                appendLine()
+            }
+            if (breadcrumbs != null) {
+                appendLine(breadcrumbs.message)
+                appendLine()
+            }
             if (errors.isNotEmpty()) {
                 appendLine("=== Errors (${errors.size}) ===")
                 errors.forEach { appendLine("[${it.timestamp}] ${it.message}") }

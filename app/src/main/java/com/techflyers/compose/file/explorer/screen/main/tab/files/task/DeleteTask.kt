@@ -11,6 +11,7 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.RemoteF
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.UsbFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.ZipFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.FileMimeType.apkFileType
+import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager
 import com.techflyers.compose.file.explorer.screen.main.tab.files.zip.ArchiveManager
@@ -139,6 +140,7 @@ class DeleteTask(
         when (sampleContent) {
             is LocalFileHolder -> handleLocalFileDeletion()
             is ShizukuFileHolder -> handleShizukuFileDeletion()
+            is SafFileHolder -> handleSafFileDeletion()
             is ZipFileHolder -> handleZipFileDeletion()
             is RemoteFileHolder -> handleRemoteFileDeletion()
             is UsbFileHolder -> handleUsbFileDeletion()
@@ -253,6 +255,43 @@ class DeleteTask(
                     reason
                 )
             )
+        }
+    }
+
+    private suspend fun handleSafFileDeletion() {
+        var failedCount = 0
+        val total = pendingContent.size
+        pendingContent.forEachIndexed { index, itemToDelete ->
+            if (aborted) {
+                markAsAborted()
+                return
+            }
+            if (itemToDelete.status == TaskContentStatus.PENDING) {
+                val progressPercent = (index.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 0.99f)
+                val pct = (progressPercent * 100).toInt()
+                progressMonitor.apply {
+                    contentName = itemToDelete.source.displayName
+                    remainingContent = total - (index + 1)
+                    progress = progressPercent
+                    processName = "${globalClass.getString(R.string.deleting)} ($pct%)"
+                }
+                try {
+                    val safFile = itemToDelete.source as SafFileHolder
+                    if (safFile.delete()) {
+                        itemToDelete.status = TaskContentStatus.SUCCESS
+                    } else {
+                        itemToDelete.status = TaskContentStatus.FAILED
+                        failedCount++
+                    }
+                } catch (e: Exception) {
+                    logger.logError(e)
+                    itemToDelete.status = TaskContentStatus.FAILED
+                    failedCount++
+                }
+            }
+        }
+        if (failedCount > 0 && failedCount == total) {
+            markAsFailed(globalClass.resources.getString(R.string.task_summary_failed, "Failed to delete SAF files"))
         }
     }
 

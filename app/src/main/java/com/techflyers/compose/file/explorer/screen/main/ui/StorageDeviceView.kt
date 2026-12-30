@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Eject
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -44,12 +45,14 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.Storage
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.INTERNAL_STORAGE
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.REMOTE_STORAGE
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.ROOT
+import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.SAF_STORAGE
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.USB_OTG
 
 @Composable
 fun StorageDeviceView(
     storageDevice: StorageDevice,
     onEject: (() -> Unit)? = null,
+    onRemove: (() -> Unit)? = null,
     onClick: () -> Unit = {}
 ) {
     val progress = if (storageDevice.totalSize > 0) {
@@ -77,6 +80,7 @@ fun StorageDeviceView(
                 ROOT -> Icons.Rounded.Numbers
                 REMOTE_STORAGE -> Icons.Rounded.Cloud
                 USB_OTG -> Icons.Rounded.Usb
+                SAF_STORAGE -> Icons.Rounded.FolderOpen
                 else -> Icons.Rounded.SdStorage
             },
             contentDescription = null
@@ -182,6 +186,14 @@ fun StorageDeviceView(
                 Icon(
                     imageVector = Icons.Rounded.Eject,
                     contentDescription = "Eject USB drive",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else if (storageDevice.safRootId != null && onRemove != null) {
+            IconButton(onClick = onRemove) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Remove storage",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }

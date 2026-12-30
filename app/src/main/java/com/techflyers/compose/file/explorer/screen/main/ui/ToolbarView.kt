@@ -881,7 +881,10 @@ fun MoreOptionsButton(modifier: Modifier = Modifier) {
                         }
 
                         TopToolbarOverflowItem.PASTE_HERE.id -> {
-                            if (activeTab is FilesTab && mostRecentCopyTask != null) {
+                            val pasteDest = (activeTab as? FilesTab)?.let {
+                                FilesTab.resolvePasteDestination(it.activeFolder, it.selectedCategory)
+                            }
+                            if (activeTab is FilesTab && mostRecentCopyTask != null && pasteDest != null) {
                                 val pendingCopyCount = remember(version) {
                                     taskManager.pendingTasks.count { it is CopyTask }
                                 }
@@ -896,7 +899,7 @@ fun MoreOptionsButton(modifier: Modifier = Modifier) {
                                     onClick = {
                                         taskManager.runTask(
                                             mostRecentCopyTask.id,
-                                            CopyTaskParameters(activeTab.activeFolder)
+                                            CopyTaskParameters(pasteDest)
                                         )
                                         activeTab.unselectAllFiles()
                                         showOptionsMenu = false
@@ -912,7 +915,7 @@ fun MoreOptionsButton(modifier: Modifier = Modifier) {
                                     DropdownMenuItem(
                                         text = { Text("Paste / Move all ($pendingCopyCount queued)") },
                                         onClick = {
-                                            taskManager.runAllCopyTasks(CopyTaskParameters(activeTab.activeFolder))
+                                            taskManager.runAllCopyTasks(CopyTaskParameters(pasteDest))
                                             activeTab.unselectAllFiles()
                                             showOptionsMenu = false
                                         },

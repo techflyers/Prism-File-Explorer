@@ -478,11 +478,14 @@ fun EpubViewerScreen(
 
                             // Open With
                             IconButton(onClick = {
-                                val openIntent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(instance.uri, "application/epub+zip")
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                context.startActivity(Intent.createChooser(openIntent, context.getString(R.string.open_with)))
+                                val openUri = com.techflyers.compose.file.explorer.common.IntentUriHelper.toShareableUri(context, instance.uri)
+                                val openIntent = com.techflyers.compose.file.explorer.common.IntentUriHelper.buildViewIntent(openUri, "application/epub+zip")
+                                context.startActivity(
+                                    com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
+                                        openIntent,
+                                        context.getString(R.string.open_with)
+                                    )
+                                )
                             }) {
                                 Icon(
                                     imageVector = Icons.Rounded.OpenInNew,

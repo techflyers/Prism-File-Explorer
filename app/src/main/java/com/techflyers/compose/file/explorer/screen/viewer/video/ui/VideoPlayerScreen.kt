@@ -94,6 +94,8 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.PauseCircleOutline
+import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Edit
@@ -974,12 +976,15 @@ fun VideoPlayerScreen(
                             } else targetUri
                         } else targetUri
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "video/*"
+                            type = com.techflyers.compose.file.explorer.common.IntentUriHelper.resolveMimeType(context, shareUri, "video/*")
                             putExtra(Intent.EXTRA_STREAM, shareUri)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
                         context.startActivity(
-                            Intent.createChooser(shareIntent, context.getString(R.string.share))
+                            com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
+                                shareIntent,
+                                context.getString(R.string.share)
+                            )
                         )
                         interactionCount++
                     },
@@ -1080,12 +1085,14 @@ fun VideoPlayerScreen(
                         interactionCount++
                     },
                     onOpenWith = {
-                        val openIntent = Intent(Intent.ACTION_VIEW).apply {
-                            data = activeVideoUri
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
+                        val openUri = com.techflyers.compose.file.explorer.common.IntentUriHelper.toShareableUri(context, activeVideoUri)
+                        val mimeType = com.techflyers.compose.file.explorer.common.IntentUriHelper.resolveMimeType(context, openUri, "video/*")
+                        val openIntent = com.techflyers.compose.file.explorer.common.IntentUriHelper.buildViewIntent(openUri, mimeType)
                         context.startActivity(
-                            Intent.createChooser(openIntent, context.getString(R.string.open_with))
+                            com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
+                                openIntent,
+                                context.getString(R.string.open_with)
+                            )
                         )
                         interactionCount++
                     },
@@ -1108,6 +1115,17 @@ fun VideoPlayerScreen(
                             else -> context.getString(R.string.loop_off)
                         }
                         globalClass.showMsg(msg)
+                        interactionCount++
+                    },
+                    showAutoplayToggle = videoPlayerInstance.isFromMediaQueue && videoPlayerInstance.mediaQueueSize > 1,
+                    onToggleAutoplay = {
+                        val next = !globalClass.preferencesManager.mediaQueueAutoplay
+                        videoPlayerInstance.setQueueAutoplay(next)
+                        globalClass.showMsg(
+                            context.getString(
+                                if (next) R.string.autoplay_queue_on else R.string.autoplay_queue_off
+                            )
+                        )
                         interactionCount++
                     },
                     onSeekingChanged = { isDragging ->
@@ -1596,13 +1614,12 @@ fun VideoPlayerScreen(
                                     onClick = {
                                         val currentVideoUri = playerState.playlist
                                             .getOrNull(playerState.currentPlaylistIndex) ?: videoUri
-                                        val openIntent = Intent(Intent.ACTION_VIEW).apply {
-                                            setDataAndType(currentVideoUri, "video/*")
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
+                                        val openUri = com.techflyers.compose.file.explorer.common.IntentUriHelper.toShareableUri(context, currentVideoUri)
+                                        val mimeType = com.techflyers.compose.file.explorer.common.IntentUriHelper.resolveMimeType(context, openUri, "video/*")
+                                        val openIntent = com.techflyers.compose.file.explorer.common.IntentUriHelper.buildViewIntent(openUri, mimeType)
                                         try {
                                             context.startActivity(
-                                                Intent.createChooser(
+                                                com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
                                                     openIntent,
                                                     context.getString(R.string.open_with)
                                                 )
@@ -1839,6 +1856,7 @@ fun Modifier.videoPlayerGestureDetector(
                         } else if (abs(dragY) > touchSlop && abs(dragY) > abs(dragX)) {
                             isDragging = true
                             onDragStart(startX)
+                            onVerticalDrag(startX, dragY)
                             change.consume()
                         } else if (abs(dragX) > touchSlop && abs(dragX) >= abs(dragY)) {
                             if (isZoomed()) {
@@ -1923,6 +1941,8 @@ fun VideoControls(
     onDelete: () -> Unit,
     onLock: () -> Unit,
     onToggleRepeat: () -> Unit,
+    showAutoplayToggle: Boolean = false,
+    onToggleAutoplay: () -> Unit = {},
     onSeekingChanged: (Boolean) -> Unit = {},
     onUserInteraction: () -> Unit = {},
 ) {
@@ -2039,6 +2059,8 @@ fun VideoControls(
                 onDelete = onDelete,
                 onLock = onLock,
                 onToggleRepeat = onToggleRepeat,
+                showAutoplayToggle = showAutoplayToggle,
+                onToggleAutoplay = onToggleAutoplay,
                 onUserInteraction = onUserInteraction,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -2140,6 +2162,8 @@ fun TopBar(
     onDelete: () -> Unit,
     onLock: () -> Unit,
     onToggleRepeat: () -> Unit,
+    showAutoplayToggle: Boolean = false,
+    onToggleAutoplay: () -> Unit = {},
     onUserInteraction: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -2213,6 +2237,23 @@ fun TopBar(
                 }
             )
         )
+        if (showAutoplayToggle) {
+            val autoplayEnabled = globalClass.preferencesManager.mediaQueueAutoplay
+            add(
+                VideoTopBarAction(
+                    id = "autoplay",
+                    label = stringResource(
+                        if (autoplayEnabled) R.string.autoplay_queue_on else R.string.autoplay_queue_off
+                    ),
+                    icon = if (autoplayEnabled) Icons.Rounded.PlayCircleOutline else Icons.Rounded.PauseCircleOutline,
+                    tint = if (autoplayEnabled) colorScheme.primary else Color.White,
+                    onClick = {
+                        onToggleAutoplay()
+                        onUserInteraction()
+                    }
+                )
+            )
+        }
         add(
             VideoTopBarAction(
                 id = "decoder",

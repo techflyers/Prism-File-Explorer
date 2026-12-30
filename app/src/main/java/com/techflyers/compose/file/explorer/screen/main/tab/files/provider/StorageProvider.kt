@@ -31,6 +31,9 @@ import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDe
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.INTERNAL_STORAGE
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.REMOTE_STORAGE
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.ROOT
+import com.techflyers.compose.file.explorer.saf.SafRootStore
+import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder
+import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.SAF_STORAGE
 import com.techflyers.compose.file.explorer.screen.main.tab.files.misc.StorageDeviceType.USB_OTG
 import com.techflyers.compose.file.explorer.screen.main.tab.files.service.remote.NetworkConnectionsService
 import com.techflyers.compose.file.explorer.screen.main.tab.home.holder.RecentFile
@@ -139,17 +142,44 @@ object StorageProvider {
             )
         }
 
+        // User-added SAF roots (OTG drives, Termux home, third-party DocumentsProviders)
+        SafRootStore.getRoots(context).forEach { entry ->
+            val hasGrant = SafRootStore.hasActiveGrant(context, entry.treeUri)
+            val canWrite = hasGrant && SafRootStore.hasWriteGrant(context, entry.treeUri)
+            val subtitleText = when {
+                !hasGrant -> "Permission revoked — re-add via System Files"
+                !canWrite -> "System Files • Read-Only"
+                entry.authority == "com.termux.documents" -> "Termux (SAF)"
+                else -> "System Files (SAF)"
+            }
+            storageDevices.add(
+                StorageDevice(
+                    contentHolder = SafFileHolder.rootHolder(entry),
+                    title = entry.displayName,
+                    totalSize = 0L,
+                    usedSize = 0L,
+                    type = SAF_STORAGE,
+                    subtitle = subtitleText,
+                    isReadOnly = hasGrant && !canWrite,
+                    safRootId = entry.id
+                )
+            )
+        }
+
         storageDevices
     }
 
     fun getRoot(context: Context): StorageDevice {
         val externalStorageDir = Environment.getRootDirectory()
 
-        val externalStatFs = StatFs(externalStorageDir.absolutePath)
-
-        val externalTotalSize = externalStatFs.totalBytes
-        val externalAvailableSize = externalStatFs.availableBytes
-        val externalUsedSize = externalTotalSize - externalAvailableSize
+        val (externalTotalSize, externalUsedSize) = runCatching {
+            val statFs = StatFs(externalStorageDir.absolutePath)
+            val total = statFs.totalBytes
+            val avail = statFs.availableBytes
+            total to (total - avail).coerceAtLeast(0L)
+        }.onFailure {
+            globalClass.logger.logWarning("StatFs failed for root dir: ${it.message}")
+        }.getOrDefault(0L to 0L)
 
         return StorageDevice(
             RootFileHolder(),
@@ -163,11 +193,14 @@ object StorageProvider {
     fun getPrimaryInternalStorage(context: Context): StorageDevice {
         val externalStorageDir = Environment.getExternalStorageDirectory()
 
-        val externalStatFs = StatFs(externalStorageDir.absolutePath)
-
-        val externalTotalSize = externalStatFs.totalBytes
-        val externalAvailableSize = externalStatFs.availableBytes
-        val externalUsedSize = externalTotalSize - externalAvailableSize
+        val (externalTotalSize, externalUsedSize) = runCatching {
+            val statFs = StatFs(externalStorageDir.absolutePath)
+            val total = statFs.totalBytes
+            val avail = statFs.availableBytes
+            total to (total - avail).coerceAtLeast(0L)
+        }.onFailure {
+            globalClass.logger.logWarning("StatFs failed for internal storage: ${it.message}")
+        }.getOrDefault(0L to 0L)
 
         return StorageDevice(
             LocalFileHolder(externalStorageDir),
@@ -1279,10 +1312,14 @@ object StorageProvider {
         }
 
         cursor?.use {
-            val columnIndexPath = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATA)
-            val columnLastModified = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_MODIFIED)
-            val columnName = it.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+            val columnIndexPath = it.getColumnIndex(MediaStore.Files.FileColumns.DATA)
+            val columnLastModified = it.getColumnIndex(MediaStore.Files.FileColumns.DATE_MODIFIED)
+            val columnName = it.getColumnIndex(MediaStore.Files.FileColumns.DISPLAY_NAME)
             val columnSize = it.getColumnIndex(MediaStore.Files.FileColumns.SIZE)
+            if (columnIndexPath < 0 || columnLastModified < 0 || columnName < 0) {
+                globalClass.logger.logWarning("MediaStore recent query missing columns: data=$columnIndexPath, date=$columnLastModified, name=$columnName")
+                return@use
+            }
 
             while (it.moveToNext() && recentFiles.size < effectiveLimit) {
                 val filePath = it.getString(columnIndexPath)

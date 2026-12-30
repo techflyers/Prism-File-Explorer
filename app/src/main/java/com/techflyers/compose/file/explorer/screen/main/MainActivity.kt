@@ -114,15 +114,28 @@ class MainActivity : BaseActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         isRestoringFromSavedState = savedInstanceState != null
+        globalClass.logger.recordBreadcrumb("MainActivity", "onCreate start restoring=$isRestoringFromSavedState")
         enableEdgeToEdge()
         // Initialize Shizuku access manager (registers binder listeners)
-        ShizukuManager.initialize()
+        try {
+            ShizukuManager.initialize()
+        } catch (t: Throwable) {
+            globalClass.logger.logError(t)
+            globalClass.logger.recordBreadcrumb("MainActivity", "ShizukuManager.initialize threw ${t::class.java.simpleName}: ${t.message}")
+        }
         // Initialize USB OTG Mass Storage & NTFS/exFAT/FAT32 receiver
-        UsbOtgManager.ensureInitialized(this)
+        try {
+            UsbOtgManager.ensureInitialized(this)
+        } catch (t: Throwable) {
+            globalClass.logger.logError(t)
+            globalClass.logger.recordBreadcrumb("MainActivity", "UsbOtgManager.ensureInitialized threw ${t::class.java.simpleName}: ${t.message}")
+        }
         checkPermissions()
+        globalClass.logger.recordBreadcrumb("MainActivity", "onCreate end")
     }
 
     override fun onPermissionGranted() {
+        globalClass.logger.recordBreadcrumb("MainActivity", "onPermissionGranted")
         setContent {
             FileExplorerTheme {
                 SafeSurface {
@@ -134,6 +147,7 @@ class MainActivity : BaseActivity() {
                     if (!onboardingDone) {
                         OnboardingScreen(
                             onFinish = {
+                                globalClass.logger.recordBreadcrumb("MainActivity", "onboarding finished")
                                 globalClass.preferencesManager.hasShownOnboarding = true
                                 onboardingDone = true
                             }
@@ -145,11 +159,16 @@ class MainActivity : BaseActivity() {
                     LaunchedEffect(onboardingDone) {
                         // Check the real state every launch: an update or reinstall can turn optimization back on (#130).
                         if (onboardingDone && !globalClass.preferencesManager.batteryOptimizationReminderDeclined) {
+                            globalClass.logger.recordBreadcrumb("MainActivity", "checking battery optimization status")
                             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
                             val ignoring = try {
                                 pm?.isIgnoringBatteryOptimizations(packageName) == true
-                            } catch (_: Exception) { true }
+                            } catch (t: Throwable) {
+                                globalClass.logger.recordBreadcrumb("MainActivity", "battery opt check threw ${t::class.java.simpleName}: ${t.message}")
+                                true
+                            }
                             showBatteryPrompt = !ignoring
+                            globalClass.logger.recordBreadcrumb("MainActivity", "showBatteryPrompt=$showBatteryPrompt")
                         }
                     }
                     if (showBatteryPrompt) {
@@ -881,7 +900,11 @@ class MainActivity : BaseActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        ShizukuManager.cleanup()
+        try {
+            ShizukuManager.cleanup()
+        } catch (t: Throwable) {
+            globalClass.logger.logWarning("ShizukuManager.cleanup failed: ${t.message}")
+        }
         globalClass.cleanOnExitDir()
     }
 

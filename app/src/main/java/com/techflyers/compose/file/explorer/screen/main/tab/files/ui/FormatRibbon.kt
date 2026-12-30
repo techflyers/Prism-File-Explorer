@@ -28,6 +28,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.R
+import com.techflyers.compose.file.explorer.common.ui.consumeLeftoverHorizontalScroll
 import com.techflyers.compose.file.explorer.screen.main.tab.files.FilesTab
 import com.techflyers.compose.file.explorer.screen.main.tab.files.TimeFilterOption
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.VirtualFileHolder
@@ -96,6 +97,7 @@ fun FormatRibbon(tab: FilesTab, compact: Boolean = false) {
     LazyRow(
         modifier = Modifier
             .fillMaxWidth()
+            .consumeLeftoverHorizontalScroll()
             .padding(vertical = if (compact) 1.dp else 3.dp),
         contentPadding = PaddingValues(horizontal = if (compact) 4.dp else 8.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp),

@@ -112,14 +112,81 @@ class CompressTask(
         }
 
         // Determine the output extension to decide which engine to use
+        val destSafFolder = parameters?.destSafFolder
+        val destShizukuFolder = parameters?.destShizukuFolder
+        val destFileName = parameters?.destFileName ?: File(parameters!!.destPath).name
         val destPath = parameters!!.destPath
-        val destExt = destPath.substringAfterLast('.', "").lowercase()
+        val destExt = destFileName.substringAfterLast('.', "").lowercase()
         val splitVolumeSize = parameters?.splitVolumeSize?.takeIf { it.isNotBlank() }
 
         // lib7za handles all formats including zip and split archives
         val useNativeCompression = ArchiveManager.isNativeCompressFormat(destExt) ||
-                ArchiveManager.isCompoundArchive(destPath) ||
+                ArchiveManager.isCompoundArchive(destFileName) ||
                 splitVolumeSize != null
+
+        val hasNonLocalSource = sourceContent.any {
+            it is com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder ||
+                (it is com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder &&
+                    !File(it.uniquePath).let { f ->
+                        f.exists() && f.canRead() && (!it.isFolder || f.listFiles() != null)
+                    })
+        }
+        val needsStaging = hasNonLocalSource || destSafFolder != null || destShizukuFolder != null
+        val tempRoot = if (needsStaging) {
+            File(globalClass.cleanOnExitDir.file, "compress_stage_${java.util.UUID.randomUUID()}").apply { mkdirs() }
+        } else null
+        val stageSrcDir = tempRoot?.let { File(it, "src").apply { mkdirs() } }
+        val stageOutDir = tempRoot?.let { File(it, "out").apply { mkdirs() } }
+
+        suspend fun stageHolder(holder: ContentHolder, dest: File) {
+            if (aborted) return
+            when (holder) {
+                is com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder -> {
+                    if (holder.isFolder) {
+                        dest.mkdirs()
+                        holder.listContent().forEach { child -> stageHolder(child, File(dest, child.displayName)) }
+                    } else {
+                        dest.parentFile?.mkdirs()
+                        val ins = holder.openInputStream()
+                            ?: throw java.io.IOException("Failed to read SAF item: ${holder.displayName}")
+                        ins.use { input -> dest.outputStream().use { outs -> input.copyTo(outs, 64 * 1024) } }
+                    }
+                }
+                is com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder -> {
+                    if (holder.isFolder) {
+                        dest.mkdirs()
+                        holder.listContent().forEach { child -> stageHolder(child, File(dest, child.displayName)) }
+                    } else {
+                        dest.parentFile?.mkdirs()
+                        val direct = File(holder.uniquePath)
+                        if (direct.exists() && direct.canRead()) {
+                            direct.inputStream().use { input -> dest.outputStream().use { outs -> input.copyTo(outs, 64 * 1024) } }
+                        } else if (!com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.copyToLocal(holder.uniquePath, dest)) {
+                            throw java.io.IOException("Failed to read privileged item: ${holder.displayName}")
+                        }
+                    }
+                }
+                is com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder -> {
+                    if (holder.isFolder) {
+                        dest.mkdirs()
+                        holder.file.listFiles()?.forEach { child ->
+                            stageHolder(
+                                com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder(child),
+                                File(dest, child.name)
+                            )
+                        }
+                    } else {
+                        dest.parentFile?.mkdirs()
+                        holder.file.inputStream().use { input -> dest.outputStream().use { outs -> input.copyTo(outs, 64 * 1024) } }
+                    }
+                }
+                else -> throw IllegalStateException("Unsupported source type for compression: ${holder::class.java.simpleName}")
+            }
+        }
+
+        val effectiveDestPath = if (destSafFolder != null || destShizukuFolder != null) {
+            File(stageOutDir!!, destFileName).absolutePath
+        } else destPath
 
         try {
             if (aborted) {
@@ -127,11 +194,32 @@ class CompressTask(
                 return
             }
 
-            if (useNativeCompression) {
-                val parentPath = sourceContent.firstOrNull()?.getParent()?.uniquePath?.takeIf {
-                    it.isNotEmpty() && File(it).isDirectory
+            val stagedNames = mutableListOf<String>()
+            if (hasNonLocalSource && stageSrcDir != null) {
+                pendingContent.forEachIndexed { index, item ->
+                    if (aborted) {
+                        markAsAborted()
+                        return
+                    }
+                    progressMonitor.contentName = item.content.displayName
+                    progressMonitor.processName = "${globalClass.getString(R.string.preparing)} (${index + 1}/${pendingContent.size})"
+                    val stagedTarget = File(stageSrcDir, item.content.displayName)
+                    stageHolder(item.content, stagedTarget)
+                    stagedNames.add(stagedTarget.name)
                 }
-                val sourcePaths = if (parentPath != null) {
+            }
+
+            if (useNativeCompression) {
+                val parentPath = if (hasNonLocalSource && stageSrcDir != null) {
+                    stageSrcDir.absolutePath
+                } else {
+                    sourceContent.firstOrNull()?.getParent()?.uniquePath?.takeIf {
+                        it.isNotEmpty() && File(it).isDirectory
+                    }
+                }
+                val sourcePaths = if (hasNonLocalSource) {
+                    stagedNames
+                } else if (parentPath != null) {
                     pendingContent.map { it.content.displayName }
                 } else {
                     pendingContent.map { it.content.uniquePath }
@@ -143,7 +231,7 @@ class CompressTask(
                 }
                 ArchiveManager.compress(
                     sourcePaths = sourcePaths,
-                    archivePath = destPath,
+                    archivePath = effectiveDestPath,
                     password = parameters?.password,
                     compressionLevel = parameters?.compressionLevel ?: 5,
                     splitVolumeSize = splitVolumeSize,
@@ -173,8 +261,9 @@ class CompressTask(
             } else {
                 // Fallback ZIP creation via zip4j with active background progress tracking
                 val pwd = parameters?.password
-                val destFile = File(destPath)
-                val useSafForZip = com.techflyers.compose.file.explorer.saf.SafStorageManager.requiresSafForWrite(destFile)
+                val destFile = File(effectiveDestPath)
+                val useSafForZip = destSafFolder == null && destShizukuFolder == null &&
+                    com.techflyers.compose.file.explorer.saf.SafStorageManager.requiresSafForWrite(destFile)
                 if (useSafForZip && !com.techflyers.compose.file.explorer.saf.SafStorageManager.ensureSafGrant(destFile)) {
                     val reason = com.techflyers.compose.file.explorer.common.FileOperationError.diagnosePathError(
                         targetFile = destFile,
@@ -214,10 +303,15 @@ class CompressTask(
                                 }
 
                                 try {
+                                    val stagedLocal = if (hasNonLocalSource && stageSrcDir != null) {
+                                        File(stageSrcDir, itemToCompress.content.displayName)
+                                    } else null
                                     if (itemToCompress.content.isFolder) {
-                                        addFolderToZip(zipOut, itemToCompress.content)
+                                        if (stagedLocal != null) zipOut.addFolder(stagedLocal, getZipParameters())
+                                        else addFolderToZip(zipOut, itemToCompress.content)
                                     } else {
-                                        addFileToZip(zipOut, itemToCompress.content)
+                                        if (stagedLocal != null) zipOut.addFile(stagedLocal, getZipParameters())
+                                        else addFileToZip(zipOut, itemToCompress.content)
                                     }
 
                                     while (pm.state == net.lingala.zip4j.progress.ProgressMonitor.State.BUSY) {
@@ -278,6 +372,40 @@ class CompressTask(
                     }
                 }
             }
+
+            if (stageOutDir != null && (destSafFolder != null || destShizukuFolder != null)) {
+                val produced = stageOutDir.listFiles()
+                    ?.filter { it.isFile }
+                    .orEmpty()
+                if (produced.isEmpty()) {
+                    throw java.io.IOException("Compressed archive output was not created")
+                }
+                for (outFile in produced) {
+                    if (aborted) {
+                        markAsAborted()
+                        return
+                    }
+                    progressMonitor.contentName = outFile.name
+                    if (destSafFolder != null) {
+                        var targetSaf = destSafFolder.findFile(outFile.name) as? com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder
+                        if (targetSaf == null) {
+                            destSafFolder.createSubFile(outFile.name) {
+                                targetSaf = it as? com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder
+                            }
+                        }
+                        val out = targetSaf?.openOutputStream("wt")
+                            ?: throw java.io.IOException("Failed to create archive in SAF folder: ${outFile.name}")
+                        out.use { outs ->
+                            outFile.inputStream().use { ins -> ins.copyTo(outs, 64 * 1024) }
+                        }
+                    } else if (destShizukuFolder != null) {
+                        val destShizukuPath = if (destShizukuFolder.uniquePath == "/") "/${outFile.name}" else "${destShizukuFolder.uniquePath}/${outFile.name}"
+                        if (!com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.copyFromLocal(outFile, destShizukuPath)) {
+                            throw java.io.IOException("Failed to write archive via privileged shell: ${outFile.name}")
+                        }
+                    }
+                }
+            }
         } catch (e: Exception) {
             if (aborted) {
                 markAsAborted()
@@ -287,7 +415,7 @@ class CompressTask(
             if (e is ArchiveManager.ArchiveOperationException) {
                 val activeTab = globalClass.mainActivityManager.getActiveTab() as? FilesTab
                 activeTab?.showArchiveErrorDialog(
-                    archiveName = File(destPath).name,
+                    archiveName = destFileName,
                     summary = e.summary,
                     diagnosticLog = e.diagnosticLog
                 )
@@ -295,7 +423,7 @@ class CompressTask(
                 return
             }
             val reason = com.techflyers.compose.file.explorer.common.FileOperationError.diagnosePathError(
-                targetFile = File(destPath),
+                targetFile = if (destSafFolder != null) null else File(destPath),
                 throwable = e
             )
             markAsFailed(
@@ -305,6 +433,8 @@ class CompressTask(
                 )
             )
             return
+        } finally {
+            tempRoot?.deleteRecursively()
         }
 
         if (progressMonitor.status == TaskStatus.RUNNING) {

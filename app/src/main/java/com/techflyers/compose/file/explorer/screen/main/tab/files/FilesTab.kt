@@ -91,6 +91,33 @@ class FilesTab(
     companion object {
         fun isValidLocalPath(path: String) = File(path).exists()
 
+        /**
+         * Resolves the concrete writable destination folder for a paste/move action.
+         * On virtual lists (e.g. Videos), returns the selected folder chip when it maps
+         * to an existing writable local directory; otherwise returns `null` so Paste is hidden.
+         */
+        fun resolvePasteDestination(
+            folder: ContentHolder,
+            selectedCategory: FileListCategory? = (folder as? VirtualFileHolder)?.selectedCategory
+        ): ContentHolder? = resolvePasteDestinationInternal(
+            folder = folder,
+            isVirtual = folder is VirtualFileHolder,
+            selectedCategory = selectedCategory
+        )
+
+        internal fun resolvePasteDestinationInternal(
+            folder: ContentHolder,
+            isVirtual: Boolean,
+            selectedCategory: FileListCategory?,
+            localHolderFactory: (File) -> ContentHolder = { LocalFileHolder(it) }
+        ): ContentHolder? = if (isVirtual) {
+            (selectedCategory?.data as? File)
+                ?.takeIf { it.isDirectory && it.canWrite() }
+                ?.let(localHolderFactory)
+        } else {
+            folder.takeIf { it.isFolder && it.canAddNewContent && it.canWrite }
+        }
+
         fun updateHomeScreenShortcutLabel(
             context: Context,
             file: LocalFileHolder,
@@ -955,10 +982,16 @@ class FilesTab(
         return historyBackStack.isEmpty() && folder.uniquePath == root
     }
 
-    fun canGoBack(): Boolean = historyBackStack.isNotEmpty() || (!isAtStartupRoot() && handleBackGesture && (
-        (activeFolder as? LocalFileHolder)?.file?.parentFile != null ||
-            (activeFolder as? UsbFileHolder)?.isVolumeRoot == false
-        ))
+    private fun canTraverseToParent(folder: ContentHolder): Boolean = when (folder) {
+        is LocalFileHolder -> folder.file.parentFile != null
+        is UsbFileHolder -> !folder.isVolumeRoot
+        is ShizukuFileHolder -> folder.uniquePath.trimEnd('/').isNotEmpty()
+        is com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder -> !folder.isRoot
+        else -> false
+    }
+
+    fun canGoBack(): Boolean = historyBackStack.isNotEmpty() ||
+        (!isAtStartupRoot() && handleBackGesture && canTraverseToParent(activeFolder))
 
     fun canGoForward(): Boolean = historyForwardStack.isNotEmpty()
 
@@ -1026,8 +1059,7 @@ class FilesTab(
                     }
                 }
             }
-            return (activeFolder as? LocalFileHolder)?.file?.parentFile != null ||
-                (activeFolder as? UsbFileHolder)?.isVolumeRoot == false
+            return canTraverseToParent(activeFolder)
         }
         return false
     }
@@ -1735,6 +1767,7 @@ class FilesTab(
             }
             return false
         } else if (activeFolder is com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder) {
+            if (!ShizukuManager.isPrivileged) return false
             val shizukuList = com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.listFiles(activeFolder.uniquePath)
                 .filter {
                 val isHidden = it.name.startsWith(".") ||
@@ -2245,14 +2278,14 @@ class FilesTab(
 
         val intent = builder.intent.apply {
             if (uris.size > 1) action = Intent.ACTION_SEND_MULTIPLE
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            com.techflyers.compose.file.explorer.common.IntentUriHelper.ensureShareGrant(this)
         }
 
-        val chooserIntent = Intent.createChooser(intent, null).apply {
-            if (context !is android.app.Activity) {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        }
+        val chooserIntent = com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
+            intent,
+            title = null,
+            extraFlags = if (context !is android.app.Activity) Intent.FLAG_ACTIVITY_NEW_TASK else 0
+        )
         context.startActivity(chooserIntent)
     }
 

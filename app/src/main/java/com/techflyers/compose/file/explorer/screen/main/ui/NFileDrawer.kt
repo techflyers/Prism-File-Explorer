@@ -814,6 +814,19 @@ private fun NFileSidebarBody(
                                 }
                             }
                         }
+                        if (!isEditMode) {
+                            DrawerItem(
+                                icon = Icons.Rounded.Add,
+                                label = "Add storage (System Files)",
+                                isEditMode = false,
+                                isHiddenItem = false,
+                                onToggleVisibility = {}
+                            ) {
+                                manager.addCustomSafStorage(context) {
+                                    onNavigate()
+                                }
+                            }
+                        }
                     }
                 }
                 }

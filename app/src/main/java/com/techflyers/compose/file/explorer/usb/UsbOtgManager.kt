@@ -428,35 +428,41 @@ object UsbOtgManager {
         if (receiverRegistered) return
         synchronized(this) {
             if (receiverRegistered) return
-            val appCtx = context.applicationContext
-            val usbFilter = IntentFilter().apply {
-                addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
-                addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
-                addAction(ACTION_USB_PERMISSION)
-            }
-            ContextCompat.registerReceiver(
-                appCtx,
-                usbReceiver,
-                usbFilter,
-                ContextCompat.RECEIVER_NOT_EXPORTED
-            )
+            try {
+                val appCtx = context.applicationContext
+                val usbFilter = IntentFilter().apply {
+                    addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+                    addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+                    addAction(ACTION_USB_PERMISSION)
+                }
+                ContextCompat.registerReceiver(
+                    appCtx,
+                    usbReceiver,
+                    usbFilter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
 
-            val mediaFilter = IntentFilter().apply {
-                addAction(Intent.ACTION_MEDIA_MOUNTED)
-                addAction(Intent.ACTION_MEDIA_UNMOUNTED)
-                addAction(Intent.ACTION_MEDIA_EJECT)
-                addAction(Intent.ACTION_MEDIA_BAD_REMOVAL)
-                addAction(Intent.ACTION_MEDIA_REMOVED)
-                addAction(Intent.ACTION_MEDIA_UNMOUNTABLE)
-                addDataScheme("file")
+                val mediaFilter = IntentFilter().apply {
+                    addAction(Intent.ACTION_MEDIA_MOUNTED)
+                    addAction(Intent.ACTION_MEDIA_UNMOUNTED)
+                    addAction(Intent.ACTION_MEDIA_EJECT)
+                    addAction(Intent.ACTION_MEDIA_BAD_REMOVAL)
+                    addAction(Intent.ACTION_MEDIA_REMOVED)
+                    addAction(Intent.ACTION_MEDIA_UNMOUNTABLE)
+                    addDataScheme("file")
+                }
+                ContextCompat.registerReceiver(
+                    appCtx,
+                    usbReceiver,
+                    mediaFilter,
+                    ContextCompat.RECEIVER_EXPORTED
+                )
+                receiverRegistered = true
+                logger.recordBreadcrumb("UsbOtg", "receivers registered")
+            } catch (t: Throwable) {
+                logger.logError(t)
+                logger.recordBreadcrumb("UsbOtg", "ensureInitialized failed: ${t::class.java.simpleName}: ${t.message}")
             }
-            ContextCompat.registerReceiver(
-                appCtx,
-                usbReceiver,
-                mediaFilter,
-                ContextCompat.RECEIVER_EXPORTED
-            )
-            receiverRegistered = true
         }
     }
 

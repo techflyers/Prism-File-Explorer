@@ -930,4 +930,19 @@
     <string name="app_language">Language</string>
     <string name="app_language_desc">Select the display language for Prism File Explorer</string>
     <string name="language_system_default">System default</string>
+    <string name="autoplay_media_queue">Autoplay media queue</string>
+    <string name="autoplay_media_queue_desc">Automatically open and advance to the next item in a media queue</string>
+    <string name="autoplay_queue_on">Autoplay queue: On</string>
+    <string name="autoplay_queue_off">Autoplay queue: Off</string>
+    <string name="saf_copy_some_failed">Some SAF files failed to copy</string>
+    <string name="saf_copy_to_some_failed">Some files failed to copy to SAF storage</string>
+    <string name="resume_video_playback">Resume video playback</string>
+    <string name="resume_video_playback_desc">Continue videos from where you left off</string>
+    <string name="usb_volume_unavailable_or_readonly">USB volume unavailable or read-only</string>
+    <string name="shizuku_banner_authorize">%1$s is running — authorize to access this folder.</string>
+    <string name="shizuku_banner_disconnected">%1$s is stopped or disconnected.</string>
+    <string name="shizuku_banner_restricted">Restricted Android folder — enable Shizuku in Settings for direct access.</string>
+    <string name="shizuku_action_authorize">Authorize</string>
+    <string name="shizuku_action_open_manager">Open %1$s</string>
+    <string name="shizuku_action_settings">Settings</string>
 </resources>

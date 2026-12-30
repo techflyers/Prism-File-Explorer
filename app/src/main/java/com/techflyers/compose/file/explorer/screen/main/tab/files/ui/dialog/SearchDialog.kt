@@ -1133,8 +1133,12 @@ private fun SearchResultItem(
                     // File item row (tapping the file/folder icon also toggles selection)
                     FileItemRow(
                         item = searchResult.file,
-                        fileDetails = if (searchResult.file is LocalFileHolder)
-                            searchResult.file.basePath else searchResult.file.uniquePath,
+                        fileDetails = when (val file = searchResult.file) {
+                            is LocalFileHolder -> file.basePath
+                            is com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder ->
+                                file.uniquePath.substringBeforeLast('/').ifEmpty { "/" }
+                            else -> file.uniquePath
+                        },
                         onFileIconClick = onToggleSelect
                     )
                 }

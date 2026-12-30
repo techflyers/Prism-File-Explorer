@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.os.BundleCompat
+import com.techflyers.compose.file.explorer.App
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.App.Companion.logger
 import moe.shizuku.api.BinderContainer
@@ -18,6 +19,9 @@ import rikka.shizuku.Shizuku
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 
 /**
  * Manages Shizuku, modern forks (Shevery, Nightzuku), and root (su) access for privileged file operations.
@@ -53,15 +57,42 @@ object ShizukuManager {
     val isShizukuReady get() = accessMode == AccessMode.SHIZUKU && isShizukuGranted
     val isPrivileged get() = accessMode != AccessMode.NONE
 
+    private const val STAT_SEP = "::PRISM_SEP::"
+
+    @Volatile
+    private var cachedPreferredMode: AccessMode? = null
+
+    private fun readPersistedMode(): AccessMode {
+        cachedPreferredMode?.let { return it }
+        if (!App.isInitialized) return AccessMode.NONE
+        val raw = runCatching { globalClass.preferencesManager.shizukuAccessMode }.getOrDefault("NONE")
+        return runCatching { AccessMode.valueOf(raw) }.getOrDefault(AccessMode.NONE).also {
+            cachedPreferredMode = it
+        }
+    }
+
+    private fun persistMode(mode: AccessMode) {
+        cachedPreferredMode = mode
+        if (!App.isInitialized) return
+        runCatching { globalClass.preferencesManager.shizukuAccessMode = mode.name }
+    }
+
+    private fun logBreadcrumb(msg: String) {
+        if (!App.isInitialized) return
+        runCatching { logger.recordBreadcrumb("Shizuku", msg) }
+    }
+
     // ─── Lifecycle ────────────────────────────────────────────────────────────
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
         isBinderAlive = true
+        logBreadcrumb("binderReceived")
         onShizukuBinderReceived()
     }
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         isBinderAlive = false
+        logBreadcrumb("binderDead accessMode=$accessMode")
         if (accessMode == AccessMode.SHIZUKU) {
             accessMode = AccessMode.NONE
             isShizukuGranted = false
@@ -70,36 +101,73 @@ object ShizukuManager {
 
     private val requestResultListener = Shizuku.OnRequestPermissionResultListener { _, result ->
         isShizukuGranted = result == PackageManager.PERMISSION_GRANTED
+        logBreadcrumb("permissionResult granted=$isShizukuGranted result=$result")
         if (isShizukuGranted) {
             accessMode = AccessMode.SHIZUKU
+            persistMode(AccessMode.SHIZUKU)
         } else {
             permissionDeniedVersion++
         }
     }
 
+    @Volatile
+    private var listenersRegistered = false
+
+    @Synchronized
     fun initialize() {
-        Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
-        Shizuku.addBinderDeadListener(binderDeadListener)
-        Shizuku.addRequestPermissionResultListener(requestResultListener)
-        checkStatus()
+        logBreadcrumb("initialize start listenersRegistered=$listenersRegistered")
+        // Register listeners and run binder/manager IPC off the main thread so startup never blocks or ANRs.
+        thread(name = "ShizukuStatusCheck", isDaemon = true) {
+            try {
+                readPersistedMode()
+                synchronized(this@ShizukuManager) {
+                    if (!listenersRegistered) {
+                        Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
+                        Shizuku.addBinderDeadListener(binderDeadListener)
+                        Shizuku.addRequestPermissionResultListener(requestResultListener)
+                        listenersRegistered = true
+                        logBreadcrumb("listeners registered")
+                    }
+                }
+            } catch (t: Throwable) {
+                logBreadcrumb("listener registration failed: ${t::class.java.simpleName}: ${t.message}")
+                runCatching { logger.logError(t) }
+            }
+            try {
+                checkStatus()
+            } catch (t: Throwable) {
+                logBreadcrumb("async checkStatus failed: ${t::class.java.simpleName}: ${t.message}")
+                runCatching { logger.logError(t) }
+            }
+        }
     }
 
+    @Synchronized
     fun cleanup() {
-        Shizuku.removeBinderReceivedListener(binderReceivedListener)
-        Shizuku.removeBinderDeadListener(binderDeadListener)
-        Shizuku.removeRequestPermissionResultListener(requestResultListener)
+        if (!listenersRegistered) return
+        try {
+            Shizuku.removeBinderReceivedListener(binderReceivedListener)
+            Shizuku.removeBinderDeadListener(binderDeadListener)
+            Shizuku.removeRequestPermissionResultListener(requestResultListener)
+            listenersRegistered = false
+        } catch (t: Throwable) {
+            logBreadcrumb("cleanup failed: ${t::class.java.simpleName}: ${t.message}")
+        }
     }
 
     // ─── Status ───────────────────────────────────────────────────────────────
 
     fun checkStatus() {
+        val preferredMode = readPersistedMode()
+
         // 1. Detect installed manager dynamically (Shevery, Nightzuku, official Shizuku, or any fork)
         detectManager()
 
         // 2. Check if Shizuku binder is alive directly (works with any manager, Sui, or root daemon)
         isBinderAlive = try {
             Shizuku.pingBinder()
-        } catch (_: Exception) {
+        } catch (t: Throwable) {
+            logBreadcrumb("pingBinder threw ${t::class.java.simpleName}: ${t.message}")
             false
         }
 
@@ -115,10 +183,17 @@ object ShizukuManager {
         // Marked installed if binder is alive or any compatible manager package is detected
         isShizukuInstalled = isBinderAlive || detectedManagerPackage != null
 
-        // Auto-select Shizuku mode if granted
-        if (accessMode == AccessMode.NONE && isShizukuGranted) {
-            accessMode = AccessMode.SHIZUKU
+        // Auto-select Shizuku mode if granted, or restore persisted ROOT preference on demand
+        if (accessMode == AccessMode.NONE) {
+            when {
+                isShizukuGranted && preferredMode != AccessMode.ROOT -> accessMode = AccessMode.SHIZUKU
+                preferredMode == AccessMode.ROOT -> {
+                    isRootAvailable = checkRoot()
+                    if (isRootAvailable) accessMode = AccessMode.ROOT
+                }
+            }
         }
+        logBreadcrumb("checkStatus installed=$isShizukuInstalled pkg=$detectedManagerPackage binderAlive=$isBinderAlive granted=$isShizukuGranted mode=$accessMode preferred=$preferredMode")
     }
 
     /**
@@ -230,10 +305,13 @@ object ShizukuManager {
         try {
             isBinderAlive = Shizuku.pingBinder()
             isShizukuGranted = Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-            if (isShizukuGranted && accessMode == AccessMode.NONE) {
+            val preferred = readPersistedMode()
+            if (isShizukuGranted && accessMode == AccessMode.NONE && preferred != AccessMode.ROOT) {
                 accessMode = AccessMode.SHIZUKU
             }
-        } catch (_: Exception) {}
+        } catch (t: Throwable) {
+            logBreadcrumb("onShizukuBinderReceived threw ${t::class.java.simpleName}: ${t.message}")
+        }
     }
 
     fun requestShizukuPermission() {
@@ -246,8 +324,9 @@ object ShizukuManager {
                 return
             }
             Shizuku.requestPermission(1001)
-        } catch (e: Exception) {
-            logger.logError(e)
+        } catch (t: Throwable) {
+            logBreadcrumb("requestShizukuPermission threw ${t::class.java.simpleName}: ${t.message}")
+            runCatching { logger.logError(t) }
         }
     }
 
@@ -309,6 +388,8 @@ object ShizukuManager {
 
     fun updateAccessMode(mode: AccessMode) {
         accessMode = mode
+        persistMode(mode)
+        logBreadcrumb("updateAccessMode=$mode")
     }
 
     // ─── Shell Utility ────────────────────────────────────────────────────────
@@ -376,8 +457,9 @@ object ShizukuManager {
             }
 
             CommandResult(exitCode, stdout, stderr)
-        } catch (e: Exception) {
-            logger.logError(e)
+        } catch (t: Throwable) {
+            logBreadcrumb("executeViaShizuku threw ${t::class.java.simpleName}: ${t.message}")
+            runCatching { logger.logError(t) }
             null
         }
     }
@@ -398,8 +480,9 @@ object ShizukuManager {
             }
 
             CommandResult(exitCode, stdout, stderr)
-        } catch (e: Exception) {
-            logger.logError(e)
+        } catch (t: Throwable) {
+            logBreadcrumb("executeViaRoot threw ${t::class.java.simpleName}: ${t.message}")
+            runCatching { logger.logError(t) }
             null
         }
     }
@@ -459,22 +542,205 @@ object ShizukuManager {
         return executeCommand(cmd)?.isSuccess == true
     }
 
+    private fun executeWithStdin(command: String, stdinBytes: ByteArray): CommandResult? {
+        return when (accessMode) {
+            AccessMode.SHIZUKU -> try {
+                val newProcessMethod = Shizuku::class.java.getDeclaredMethod(
+                    "newProcess",
+                    Array<String>::class.java,
+                    Array<String>::class.java,
+                    String::class.java
+                )
+                newProcessMethod.isAccessible = true
+                val process = newProcessMethod.invoke(
+                    null,
+                    arrayOf("sh", "-c", command),
+                    null,
+                    null
+                ) as Process
+                runProcessWithStdin(process, stdinBytes, command, "Shizuku")
+            } catch (t: Throwable) {
+                logBreadcrumb("executeWithStdin(Shizuku) threw ${t::class.java.simpleName}: ${t.message}")
+                runCatching { logger.logError(t) }
+                null
+            }
+            AccessMode.ROOT -> try {
+                val process = Runtime.getRuntime().exec(arrayOf("su", "-c", command))
+                runProcessWithStdin(process, stdinBytes, command, "Root")
+            } catch (t: Throwable) {
+                logBreadcrumb("executeWithStdin(Root) threw ${t::class.java.simpleName}: ${t.message}")
+                runCatching { logger.logError(t) }
+                null
+            }
+            AccessMode.NONE -> null
+        }
+    }
+
+    private const val STDIN_COMMAND_TIMEOUT_SECONDS = 30L
+    private const val STREAM_JOIN_TIMEOUT_MS = 2_000L
+
+    private fun terminateProcess(process: Process) {
+        process.destroy()
+        try {
+            if (!process.waitFor(1, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+            }
+        } catch (_: InterruptedException) {
+            process.destroyForcibly()
+            Thread.currentThread().interrupt()
+        }
+    }
+
+    internal fun runProcessWithStdin(
+        process: Process,
+        stdinBytes: ByteArray,
+        command: String,
+        label: String,
+        timeout: Long = STDIN_COMMAND_TIMEOUT_SECONDS,
+        timeUnit: TimeUnit = TimeUnit.SECONDS,
+        joinTimeoutMs: Long = STREAM_JOIN_TIMEOUT_MS
+    ): CommandResult? {
+        val outBuf = StringBuffer()
+        val errBuf = StringBuffer()
+        val outThread = Thread({
+            try {
+                outBuf.append(process.inputStream.bufferedReader().readText())
+            } catch (_: Throwable) {
+            }
+        }, "ShizukuStdinOut").apply {
+            isDaemon = true
+            start()
+        }
+        val errThread = Thread({
+            try {
+                errBuf.append(process.errorStream.bufferedReader().readText())
+            } catch (_: Throwable) {
+            }
+        }, "ShizukuStdinErr").apply {
+            isDaemon = true
+            start()
+        }
+
+        val writeErrorRef = AtomicReference<Throwable?>(null)
+        val writeThread = Thread({
+            try {
+                process.outputStream.use { os ->
+                    os.write(stdinBytes)
+                    os.flush()
+                }
+            } catch (t: Throwable) {
+                writeErrorRef.set(t)
+            }
+        }, "ShizukuStdinWrite").apply {
+            isDaemon = true
+            start()
+        }
+
+        val safeJoinMs = joinTimeoutMs.coerceAtLeast(0L)
+        fun joinBounded(target: Thread) {
+            if (safeJoinMs <= 0L) return
+            try {
+                target.join(safeJoinMs)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+
+        fun joinWorkersBounded(includeWriter: Boolean = false) {
+            if (includeWriter) joinBounded(writeThread)
+            joinBounded(outThread)
+            joinBounded(errThread)
+        }
+
+        fun logWarningSafe(msg: String, error: Throwable? = null) {
+            if (!App.isInitialized) return
+            try {
+                logger.logWarning(msg)
+                if (error != null) logger.logError(error)
+            } catch (_: Throwable) {
+            }
+        }
+
+        val timeoutNanos = timeUnit.toNanos(timeout).coerceAtLeast(0L)
+        val startNanos = System.nanoTime()
+        val timeoutDesc = "$timeout ${timeUnit.name.lowercase()}"
+
+        return try {
+            // Bound stdin writing to the shared command timeout so a stalled process
+            // that stops draining stdin with a payload > pipe buffer cannot block forever.
+            if (timeoutNanos > 0L) {
+                val writeJoinMs = maxOf(1L, TimeUnit.NANOSECONDS.toMillis(timeoutNanos))
+                writeThread.join(writeJoinMs)
+            }
+            if (writeThread.isAlive) {
+                terminateProcess(process)
+                joinWorkersBounded(includeWriter = true)
+                logBreadcrumb("runProcessWithStdin($label) stdin write timed out after $timeoutDesc: $command")
+                logWarningSafe("$label command stdin write timed out after $timeoutDesc: $command")
+                return null
+            }
+
+            val writeError = writeErrorRef.get()
+            if (writeError != null) {
+                terminateProcess(process)
+                joinWorkersBounded()
+                val stderr = errBuf.toString()
+                logBreadcrumb("runProcessWithStdin($label) stdin write failed: ${writeError::class.java.simpleName}: ${writeError.message}")
+                val stderrSuffix = if (stderr.isNotBlank()) "\nStderr: $stderr" else ""
+                logWarningSafe("$label stdin write failed for $command: ${writeError.message}$stderrSuffix", writeError)
+                return null
+            }
+
+            val remainingNanos = (timeoutNanos - (System.nanoTime() - startNanos)).coerceAtLeast(0L)
+            val finished = process.waitFor(remainingNanos, TimeUnit.NANOSECONDS)
+            if (!finished) {
+                terminateProcess(process)
+                joinWorkersBounded()
+                logBreadcrumb("runProcessWithStdin($label) timed out after $timeoutDesc: $command")
+                logWarningSafe("$label command timed out after $timeoutDesc: $command")
+                null
+            } else {
+                val exitCode = process.exitValue()
+                joinWorkersBounded()
+                val stderr = errBuf.toString()
+                if (exitCode != 0 && stderr.isNotBlank()) {
+                    logWarningSafe("$label command exited with $exitCode: $command\nStderr: $stderr")
+                }
+                CommandResult(exitCode, outBuf.toString(), stderr)
+            }
+        } catch (_: InterruptedException) {
+            process.destroy()
+            Thread.currentThread().interrupt()
+            logBreadcrumb("runProcessWithStdin($label) interrupted: $command")
+            logWarningSafe("$label command interrupted: $command")
+            null
+        }
+    }
+
+    fun getFileSizeAndMtime(path: String): Pair<Long, Long>? {
+        val res = executeCommand("stat -c '%s|%Y' " + escapeShellArg(path)) ?: return null
+        if (!res.isSuccess) return null
+        val parts = res.stdout.trim().split('|')
+        if (parts.size < 2) return null
+        val size = parts[0].trim().toLongOrNull() ?: return null
+        val mtimeMs = parts[1].trim().toLongOrNull()?.times(1000L) ?: 0L
+        return size to mtimeMs
+    }
+
     fun readText(path: String): String? {
         val cmd = "cat " + escapeShellArg(path)
         val res = executeCommand(cmd)
         return if (res?.isSuccess == true) res.stdout else null
     }
 
-    fun writeText(path: String, content: String): Boolean {
-        val encoded = Base64.encodeToString(content.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-        val cmd = "echo " + escapeShellArg(encoded) + " | base64 -d > " + escapeShellArg(path)
-        return executeCommand(cmd)?.isSuccess == true
-    }
+    fun writeText(path: String, content: String): Boolean =
+        writeBytes(path, content.toByteArray(Charsets.UTF_8))
 
     fun readBytes(path: String): ByteArray? {
         val cmd = "base64 " + escapeShellArg(path)
         val res = executeCommand(cmd)
-        if (res?.isSuccess == true && res.stdout.isNotEmpty()) {
+        if (res?.isSuccess == true) {
+            if (res.stdout.isEmpty()) return ByteArray(0)
             return try {
                 Base64.decode(res.stdout, Base64.DEFAULT)
             } catch (_: Exception) {
@@ -485,9 +751,8 @@ object ShizukuManager {
     }
 
     fun writeBytes(path: String, bytes: ByteArray): Boolean {
-        val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
-        val cmd = "echo " + escapeShellArg(encoded) + " | base64 -d > " + escapeShellArg(path)
-        return executeCommand(cmd)?.isSuccess == true
+        val cmd = "cat > " + escapeShellArg(path)
+        return executeWithStdin(cmd, bytes)?.isSuccess == true
     }
 
     fun copyToLocal(privilegedSrc: String, localDst: File): Boolean {
@@ -567,17 +832,22 @@ object ShizukuManager {
         }
         val safePath = escapeShellArg(cleanPath)
 
-        val command = "find $safePath -mindepth 1 -maxdepth 1 -exec stat -c \"%F|%s|%Y|%n|%N\" {} + 2>/dev/null || " +
-                "stat -c \"%F|%s|%Y|%n|%N\" $safePath/* 2>/dev/null || " +
-                "find $safePath -mindepth 1 -maxdepth 1 -exec stat -L -c \"%F|%s|%Y|%n\" {} + 2>/dev/null"
+        val fmt = "%F$STAT_SEP%s$STAT_SEP%Y$STAT_SEP%n$STAT_SEP%N"
+        val command = "find $safePath -mindepth 1 -maxdepth 1 -exec stat -c \"$fmt\" {} + 2>/dev/null || " +
+                "stat -c \"$fmt\" $safePath/* 2>/dev/null || " +
+                "find $safePath -mindepth 1 -maxdepth 1 -exec stat -L -c \"%F$STAT_SEP%s$STAT_SEP%Y$STAT_SEP%n\" {} + 2>/dev/null"
 
         val output = runCommand(command) ?: return emptyList()
+        return parseStatOutput(output)
+    }
 
+    internal fun parseStatOutput(output: String, separator: String = STAT_SEP): List<ShizukuFileEntry> {
         return output.lines()
             .filter { it.isNotBlank() }
             .mapNotNull { line ->
                 try {
-                    val parts = line.split("|")
+                    val effectiveSep = if (line.contains(separator)) separator else "|"
+                    val parts = line.split(effectiveSep, limit = 5)
                     if (parts.size >= 4) {
                         val type = parts[0].trim().lowercase()
                         val size = parts[1].trim().toLongOrNull() ?: 0L
@@ -590,9 +860,7 @@ object ShizukuManager {
                                 parts[4].substringAfter("->", "").trim().trim('\'', '"')
                             } else null
                             val target = if (rawTarget.isNullOrEmpty()) null else rawTarget
-
                             val isDir = type.contains("directory")
-                            val isBroken = false
 
                             ShizukuFileEntry(
                                 name = name,
@@ -601,7 +869,7 @@ object ShizukuManager {
                                 size = size,
                                 lastModified = modTime,
                                 isSymbolicLink = isSymlink,
-                                isSymbolicLinkBroken = isBroken,
+                                isSymbolicLinkBroken = false,
                                 symbolicLinkTarget = target
                             )
                         } else null

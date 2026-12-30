@@ -200,14 +200,15 @@ object DocumentShareHelper {
         title: String = "Open with"
     ) {
         val shareableUri = getShareableUri(context, uri)
-        val openIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(shareableUri, mimeType)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            clipData = ClipData.newRawUri("Document", shareableUri)
-        }
-        val chooser = Intent.createChooser(openIntent, title).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
+        val openIntent = com.techflyers.compose.file.explorer.common.IntentUriHelper.buildViewIntent(
+            uri = shareableUri,
+            mimeType = mimeType
+        )
+        val chooser = com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
+            intent = openIntent,
+            title = title,
+            extraFlags = Intent.FLAG_ACTIVITY_NEW_TASK
+        )
         runCatching {
             context.startActivity(chooser)
         }.onFailure { _ ->
@@ -232,9 +233,11 @@ object DocumentShareHelper {
             clipData = ClipData.newRawUri(desiredFileName ?: "Document", shareableUri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        val chooser = Intent.createChooser(shareIntent, actualTitle).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
+        val chooser = com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
+            intent = shareIntent,
+            title = actualTitle,
+            extraFlags = Intent.FLAG_ACTIVITY_NEW_TASK
+        )
         runCatching {
             context.startActivity(chooser)
         }.onFailure { _ ->

@@ -524,10 +524,10 @@ fun VideoEditorScreen(
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                 } else {
-                    Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, state.exportConfig.format.mimeType)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
+                    com.techflyers.compose.file.explorer.common.IntentUriHelper.buildViewIntent(
+                        uri = uri,
+                        mimeType = state.exportConfig.format.mimeType
+                    )
                 }
                 runCatching { context.startActivity(intent) }
             },
@@ -539,9 +539,16 @@ fun VideoEditorScreen(
                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
                     type = state.exportConfig.format.mimeType
                     putExtra(Intent.EXTRA_STREAM, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    com.techflyers.compose.file.explorer.common.IntentUriHelper.ensureShareGrant(this)
                 }
-                runCatching { context.startActivity(Intent.createChooser(shareIntent, "Share Exported Media")) }
+                runCatching {
+                    context.startActivity(
+                        com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
+                            shareIntent,
+                            "Share Exported Media"
+                        )
+                    )
+                }
             },
             onDismiss = { showExportSheet = false }
         )

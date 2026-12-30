@@ -93,6 +93,8 @@ fun LogsScreen(
     val errors by logger.getErrors().collectAsStateWithLifecycle(initialValue = emptyList())
     val warnings by logger.getWarnings().collectAsStateWithLifecycle(initialValue = emptyList())
     val infos by logger.getInfos().collectAsStateWithLifecycle(initialValue = emptyList())
+    var savedCrashLogs by remember { mutableStateOf(logger.getSavedCrashLogs()) }
+    var savedBreadcrumbs by remember { mutableStateOf(logger.getSavedBreadcrumbsLog()) }
 
     // UI State
     var selectedLogType by remember { mutableStateOf(LogType.ALL) }
@@ -100,10 +102,12 @@ fun LogsScreen(
     var isClearing by remember { mutableStateOf(false) }
 
     // Combine all logs with their types
-    val combinedLogs = remember(errors, warnings, infos) {
+    val combinedLogs = remember(errors, warnings, infos, savedCrashLogs, savedBreadcrumbs) {
         val allLogs = mutableListOf<CombinedLog>()
+        savedCrashLogs.forEach { allLogs.add(CombinedLog(it, LogType.ERROR)) }
         errors.forEach { allLogs.add(CombinedLog(it, LogType.ERROR)) }
         warnings.forEach { allLogs.add(CombinedLog(it, LogType.WARNING)) }
+        savedBreadcrumbs?.let { allLogs.add(CombinedLog(it, LogType.INFO)) }
         infos.forEach { allLogs.add(CombinedLog(it, LogType.INFO)) }
 
         // Sort by timestamp (newest first)
@@ -126,8 +130,17 @@ fun LogsScreen(
         try {
             runBlocking {
                 when (selectedLogType) {
-                    LogType.ALL -> logger.clearAllLogs()
-                    LogType.ERROR -> logger.clearErrors()
+                    LogType.ALL -> {
+                        logger.clearAllLogs()
+                        savedCrashLogs = emptyList()
+                        savedBreadcrumbs = null
+                    }
+                    LogType.ERROR -> {
+                        logger.clearErrors()
+                        logger.clearSavedCrashLogs()
+                        savedCrashLogs = emptyList()
+                        savedBreadcrumbs = null
+                    }
                     LogType.WARNING -> logger.clearWarnings()
                     LogType.INFO -> logger.clearInfos()
                 }
@@ -188,9 +201,9 @@ fun LogsScreen(
                 items(LogType.entries.toTypedArray()) { logType ->
                     val count = when (logType) {
                         LogType.ALL -> combinedLogs.size
-                        LogType.ERROR -> errors.size
+                        LogType.ERROR -> errors.size + savedCrashLogs.size
                         LogType.WARNING -> warnings.size
-                        LogType.INFO -> infos.size
+                        LogType.INFO -> infos.size + if (savedBreadcrumbs != null) 1 else 0
                     }
 
                     FilterChip(

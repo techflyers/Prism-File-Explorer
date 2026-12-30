@@ -6,6 +6,12 @@ name: Release
 #                        "enhancement"/"feature", otherwise patch.
 #   * version          : optional explicit version (e.g. 2.6) - overrides bump.
 #   * release_notes    : optional custom Markdown; replaces generated change notes.
+#   * build_github_apk : include GitHub host APKs (default true).
+#   * build_fdroid_apk : include F-Droid-equivalent host APKs (default true).
+#   * build_play_aab   : include Google Play AAB (default true).
+#   * host_abis        : 'all' or comma-separated subset of arm64-v8a,armeabi-v7a,x86_64,universal.
+#   * build_plugin_*   : toggle individual companion plugins (latex, magick, vlc, office).
+#   * plugin_flavors   : 'all' or comma-separated subset of github,play,fdroid.
 #   * dry_run          : build + generate notes, but do not tag or publish.
 #   You can also push a tag such as v2.6 yourself; the workflow then releases that tag.
 #
@@ -44,18 +50,44 @@ on:
         description: "Create the release as a draft"
         type: boolean
         default: false
-      build_play_aab:
-        description: "Build Google Play AAB (play flavor, Termux-only)"
+      build_github_apk:
+        description: "Build and publish GitHub host APKs (github flavor)"
         type: boolean
         default: true
       build_fdroid_apk:
-        description: "Build F-Droid-equivalent APKs (Tesseract OCR, no unRAR)"
+        description: "Build and publish F-Droid-equivalent host APKs (Tesseract OCR, no unRAR)"
         type: boolean
         default: true
-      build_plugins:
-        description: "Build companion plugin APKs (latex, magick, vlc, office)"
+      build_play_aab:
+        description: "Build and publish Google Play AAB (play flavor, Termux-only)"
         type: boolean
         default: true
+      host_abis:
+        description: "Host APK ABIs to publish: 'all' or comma-separated (arm64-v8a,armeabi-v7a,x86_64,universal)"
+        type: string
+        required: false
+        default: "all"
+      build_plugin_latex:
+        description: "Build and publish LaTeX companion plugin APKs"
+        type: boolean
+        default: true
+      build_plugin_magick:
+        description: "Build and publish ImageMagick companion plugin APKs"
+        type: boolean
+        default: true
+      build_plugin_vlc:
+        description: "Build and publish VLC companion plugin APKs"
+        type: boolean
+        default: true
+      build_plugin_office:
+        description: "Build and publish Office companion plugin APKs"
+        type: boolean
+        default: true
+      plugin_flavors:
+        description: "Plugin flavors to publish: 'all' or comma-separated (github,play,fdroid)"
+        type: string
+        required: false
+        default: "all"
       ai_notes:
         description: "Write release notes with AI (GitHub Models)"
         type: boolean
@@ -166,6 +198,130 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}
       VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
     steps:
+      - name: Resolve and validate artifact selection
+        id: select
+        env:
+          BUILD_GITHUB_APK: ${{ github.event.inputs.build_github_apk }}
+          BUILD_FDROID_APK: ${{ github.event.inputs.build_fdroid_apk }}
+          BUILD_PLAY_AAB: ${{ github.event.inputs.build_play_aab }}
+          HOST_ABIS_INPUT: ${{ github.event.inputs.host_abis }}
+          BUILD_PLUGIN_LATEX: ${{ github.event.inputs.build_plugin_latex }}
+          BUILD_PLUGIN_MAGICK: ${{ github.event.inputs.build_plugin_magick }}
+          BUILD_PLUGIN_VLC: ${{ github.event.inputs.build_plugin_vlc }}
+          BUILD_PLUGIN_OFFICE: ${{ github.event.inputs.build_plugin_office }}
+          PLUGIN_FLAVORS_INPUT: ${{ github.event.inputs.plugin_flavors }}
+        run: |
+          set -euo pipefail
+          norm_bool() {
+            if [ "${1:-true}" = "false" ]; then echo "false"; else echo "true"; fi
+          }
+          build_github="$(norm_bool "${BUILD_GITHUB_APK:-true}")"
+          build_fdroid="$(norm_bool "${BUILD_FDROID_APK:-true}")"
+          build_play_aab="$(norm_bool "${BUILD_PLAY_AAB:-true}")"
+          build_latex="$(norm_bool "${BUILD_PLUGIN_LATEX:-true}")"
+          build_magick="$(norm_bool "${BUILD_PLUGIN_MAGICK:-true}")"
+          build_vlc="$(norm_bool "${BUILD_PLUGIN_VLC:-true}")"
+          build_office="$(norm_bool "${BUILD_PLUGIN_OFFICE:-true}")"
+
+          # Parse and validate host ABIs (space-separated for bash loops).
+          raw_abis="${HOST_ABIS_INPUT:-all}"
+          raw_abis="$(tr -d ' \t\r\n' <<<"$raw_abis" | tr 'A-Z' 'a-z')"
+          if [ -z "$raw_abis" ] || [ "$raw_abis" = "all" ]; then
+            host_abis="arm64-v8a armeabi-v7a x86_64 universal"
+            gradle_host_abis="all"
+          else
+            IFS=',' read -r -a requested_abis <<<"$raw_abis"
+            selected_abis=()
+            needs_universal="false"
+            for abi in "${requested_abis[@]}"; do
+              [ -z "$abi" ] && continue
+              case "$abi" in
+                arm64-v8a|armeabi-v7a|x86_64) ;;
+                universal) needs_universal="true" ;;
+                *)
+                  echo "::error::Invalid host_abis entry '$abi'. Allowed: all, arm64-v8a, armeabi-v7a, x86_64, universal."
+                  exit 1
+                  ;;
+              esac
+              case " ${selected_abis[*]:-} " in
+                *" $abi "*) ;;
+                *) selected_abis+=("$abi") ;;
+              esac
+            done
+            if [ "${#selected_abis[@]}" -eq 0 ]; then
+              echo "::error::host_abis resolved to an empty list."
+              exit 1
+            fi
+            host_abis="${selected_abis[*]}"
+            if [ "$needs_universal" = "true" ]; then
+              # Gradle emits the universal APK only when -Pabis=all.
+              gradle_host_abis="all"
+            else
+              gradle_host_abis="$(IFS=,; echo "${selected_abis[*]}")"
+            fi
+          fi
+
+          # Parse and validate plugin flavors.
+          raw_flavors="${PLUGIN_FLAVORS_INPUT:-all}"
+          raw_flavors="$(tr -d ' \t\r\n' <<<"$raw_flavors" | tr 'A-Z' 'a-z')"
+          if [ -z "$raw_flavors" ] || [ "$raw_flavors" = "all" ]; then
+            plugin_flavors="github play fdroid"
+          else
+            IFS=',' read -r -a requested_flavors <<<"$raw_flavors"
+            selected_flavors=()
+            for fl in "${requested_flavors[@]}"; do
+              [ -z "$fl" ] && continue
+              case "$fl" in
+                github|play|fdroid) ;;
+                *)
+                  echo "::error::Invalid plugin_flavors entry '$fl'. Allowed: all, github, play, fdroid."
+                  exit 1
+                  ;;
+              esac
+              case " ${selected_flavors[*]:-} " in
+                *" $fl "*) ;;
+                *) selected_flavors+=("$fl") ;;
+              esac
+            done
+            if [ "${#selected_flavors[@]}" -eq 0 ]; then
+              echo "::error::plugin_flavors resolved to an empty list."
+              exit 1
+            fi
+            plugin_flavors="${selected_flavors[*]}"
+          fi
+
+          plugins_core_arr=()
+          if [ "$build_latex" = "true" ]; then plugins_core_arr+=("latex"); fi
+          if [ "$build_magick" = "true" ]; then plugins_core_arr+=("magick"); fi
+          if [ "$build_vlc" = "true" ]; then plugins_core_arr+=("vlc"); fi
+          plugins_core="${plugins_core_arr[*]:-}"
+
+          if [ "$build_github" = "false" ] && [ "$build_fdroid" = "false" ] && [ "$build_play_aab" = "false" ] \
+            && [ -z "$plugins_core" ] && [ "$build_office" = "false" ]; then
+            echo "::error::No artifacts selected to build or publish. Enable at least one APK/AAB or plugin option."
+            exit 1
+          fi
+
+          {
+            echo "build_github_apk=$build_github"
+            echo "build_fdroid_apk=$build_fdroid"
+            echo "build_play_aab=$build_play_aab"
+            echo "host_abis=$host_abis"
+            echo "gradle_host_abis=$gradle_host_abis"
+            echo "plugins_core=$plugins_core"
+            echo "build_plugin_office=$build_office"
+            echo "plugin_flavors=$plugin_flavors"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Selected artifacts"
+            echo "- GitHub host APKs: \`$build_github\` (ABIs: \`$host_abis\`)"
+            echo "- F-Droid host APKs: \`$build_fdroid\` (ABIs: \`$host_abis\`)"
+            echo "- Play AAB: \`$build_play_aab\`"
+            echo "- Plugins (core): \`${plugins_core:-none}\` (flavors: \`$plugin_flavors\`)"
+            echo "- Plugin (office): \`$build_office\` (flavors: \`$plugin_flavors\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Check out source
         uses: actions/checkout@v7
 
@@ -254,9 +410,13 @@ jobs:
           PRISM_LATEX_NATIVE_DIR: ${{ vars.PRISM_LATEX_NATIVE_DIR }}
           PRISM_MAGICK_STATIC_DIR: ${{ vars.PRISM_MAGICK_STATIC_DIR }}
           PRISM_OFFICE_NATIVE_DIR: ${{ vars.PRISM_OFFICE_NATIVE_DIR }}
-          BUILD_PLAY_AAB: ${{ github.event.inputs.build_play_aab }}
-          BUILD_FDROID_APK: ${{ github.event.inputs.build_fdroid_apk }}
-          BUILD_PLUGINS: ${{ github.event.inputs.build_plugins }}
+          BUILD_GITHUB_APK: ${{ steps.select.outputs.build_github_apk }}
+          BUILD_FDROID_APK: ${{ steps.select.outputs.build_fdroid_apk }}
+          BUILD_PLAY_AAB: ${{ steps.select.outputs.build_play_aab }}
+          GRADLE_HOST_ABIS: ${{ steps.select.outputs.gradle_host_abis }}
+          PLUGINS_CORE: ${{ steps.select.outputs.plugins_core }}
+          BUILD_PLUGIN_OFFICE: ${{ steps.select.outputs.build_plugin_office }}
+          PLUGIN_FLAVORS: ${{ steps.select.outputs.plugin_flavors }}
         run: |
           set -euo pipefail
           BASE_GRADLE_ARGS=(
@@ -274,26 +434,56 @@ jobs:
           if [ -n "${PRISM_MAGICK_STATIC_DIR:-}" ]; then
             BASE_GRADLE_ARGS+=("-Pprism.magickStaticDir=${PRISM_MAGICK_STATIC_DIR}")
           fi
-          GRADLE_ARGS=("${BASE_GRADLE_ARGS[@]}" -Pabis=all)
+          GRADLE_ARGS=("${BASE_GRADLE_ARGS[@]}" "-Pabis=${GRADLE_HOST_ABIS}")
 
-          TASKS=(":app:assembleGithubRelease")
-          if [ "${BUILD_FDROID_APK:-true}" != "false" ]; then
+          flavor_task_suffix() {
+            case "$1" in
+              github) echo "GithubRelease" ;;
+              play) echo "PlayRelease" ;;
+              fdroid) echo "FdroidRelease" ;;
+            esac
+          }
+
+          TASKS=()
+          if [ "$BUILD_GITHUB_APK" = "true" ]; then
+            TASKS+=(":app:assembleGithubRelease")
+          fi
+          if [ "$BUILD_FDROID_APK" = "true" ]; then
             TASKS+=(":app:assembleFdroidRelease")
           fi
+          if [ "${#TASKS[@]}" -gt 0 ]; then
+            ./gradlew "${GRADLE_ARGS[@]}" "${TASKS[@]}"
+          fi
 
-          ./gradlew "${GRADLE_ARGS[@]}" "${TASKS[@]}"
           # Plugins get their own Gradle process, so the large VLC libraries are
           # never packaged while the app is still being built.
-          if [ "${BUILD_PLUGINS:-true}" != "false" ]; then
-            ./gradlew "${GRADLE_ARGS[@]}" \
-              :plugins:latex:assembleRelease \
-              :plugins:magick:assembleRelease \
-              :plugins:vlc:assembleRelease
+          read -r -a SELECTED_PLUGINS_CORE <<<"${PLUGINS_CORE:-}"
+          read -r -a SELECTED_PLUGIN_FLAVORS <<<"${PLUGIN_FLAVORS}"
+          PLUGIN_TASKS=()
+          if [ "${#SELECTED_PLUGINS_CORE[@]}" -gt 0 ]; then
+            for plugin in "${SELECTED_PLUGINS_CORE[@]}"; do
+              if [ "${#SELECTED_PLUGIN_FLAVORS[@]}" -eq 3 ]; then
+                PLUGIN_TASKS+=(":plugins:${plugin}:assembleRelease")
+              else
+                for fl in "${SELECTED_PLUGIN_FLAVORS[@]}"; do
+                  PLUGIN_TASKS+=(":plugins:${plugin}:assemble$(flavor_task_suffix "$fl")")
+                done
+              fi
+            done
+            ./gradlew "${BASE_GRADLE_ARGS[@]}" -Pabis=all "${PLUGIN_TASKS[@]}"
           fi
-          
+
           # Build :plugins:office separately so PRISM_OFFICE_NATIVE_DIR can ship arm64-v8a-only
           # without failing the per-ABI guard when armeabi-v7a/x86_64 are deferred.
-          if [ "${BUILD_PLUGINS:-true}" != "false" ]; then
+          if [ "$BUILD_PLUGIN_OFFICE" = "true" ]; then
+            OFFICE_TASKS=()
+            if [ "${#SELECTED_PLUGIN_FLAVORS[@]}" -eq 3 ]; then
+              OFFICE_TASKS+=(":plugins:office:assembleRelease")
+            else
+              for fl in "${SELECTED_PLUGIN_FLAVORS[@]}"; do
+                OFFICE_TASKS+=(":plugins:office:assemble$(flavor_task_suffix "$fl")")
+              done
+            fi
             if [ -n "${PRISM_OFFICE_NATIVE_DIR:-}" ]; then
               OFFICE_ABIS_ARR=()
               for abi in arm64-v8a armeabi-v7a x86_64; do
@@ -310,25 +500,30 @@ jobs:
               ./gradlew "${BASE_GRADLE_ARGS[@]}" \
                 "-Pabis=${OFFICE_ABIS}" \
                 "-Pprism.officeNativeDir=${PRISM_OFFICE_NATIVE_DIR}" \
-                :plugins:office:assembleRelease
+                "${OFFICE_TASKS[@]}"
             else
-              ./gradlew "${BASE_GRADLE_ARGS[@]}" -Pabis=arm64-v8a :plugins:office:assembleRelease
+              ./gradlew "${BASE_GRADLE_ARGS[@]}" -Pabis=arm64-v8a "${OFFICE_TASKS[@]}"
             fi
           fi
 
           # Build Play AAB in a separate invocation with ABI splits disabled
           # (splits.abi conflicts with R8 resource shrinking during bundle tasks; Issue 402800800).
-          if [ "${BUILD_PLAY_AAB:-true}" != "false" ]; then
-            ./gradlew "${GRADLE_ARGS[@]}" -Pprism.disableAbiSplits=true :app:bundlePlayRelease
+          if [ "$BUILD_PLAY_AAB" = "true" ]; then
+            ./gradlew "${BASE_GRADLE_ARGS[@]}" -Pprism.disableAbiSplits=true :app:bundlePlayRelease
           fi
 
       - name: Verify signing, ELF hygiene, rename and checksum artifacts
         env:
-          BUILD_PLAY_AAB: ${{ github.event.inputs.build_play_aab }}
-          BUILD_FDROID_APK: ${{ github.event.inputs.build_fdroid_apk }}
-          BUILD_PLUGINS: ${{ github.event.inputs.build_plugins }}
+          BUILD_GITHUB_APK: ${{ steps.select.outputs.build_github_apk }}
+          BUILD_FDROID_APK: ${{ steps.select.outputs.build_fdroid_apk }}
+          BUILD_PLAY_AAB: ${{ steps.select.outputs.build_play_aab }}
+          HOST_ABIS: ${{ steps.select.outputs.host_abis }}
+          PLUGINS_CORE: ${{ steps.select.outputs.plugins_core }}
+          BUILD_PLUGIN_OFFICE: ${{ steps.select.outputs.build_plugin_office }}
+          PLUGIN_FLAVORS: ${{ steps.select.outputs.plugin_flavors }}
         run: |
           set -euo pipefail
+          shopt -s nullglob
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           BT="$SDK/build-tools/$BUILD_TOOLS"
           chmod +x scripts/verify-elf-hygiene.sh
@@ -371,16 +566,22 @@ jobs:
             fi
           }
 
+          read -r -a SELECTED_HOST_ABIS <<<"${HOST_ABIS}"
+          read -r -a SELECTED_PLUGINS_CORE <<<"${PLUGINS_CORE:-}"
+          read -r -a SELECTED_PLUGIN_FLAVORS <<<"${PLUGIN_FLAVORS}"
+
           # Host github flavor APKs (x86 excluded because native deps have no x86 build)
-          for abi in arm64-v8a armeabi-v7a x86_64 universal; do
-            apk="app/build/outputs/apk/github/release/app-github-$abi-release.apk"
-            verify_apk "$apk" "true"
-            cp "$apk" "dist/$APP_NAME-$TAG-$abi.apk"
-          done
+          if [ "$BUILD_GITHUB_APK" = "true" ]; then
+            for abi in "${SELECTED_HOST_ABIS[@]}"; do
+              apk="app/build/outputs/apk/github/release/app-github-$abi-release.apk"
+              verify_apk "$apk" "true"
+              cp "$apk" "dist/$APP_NAME-$TAG-$abi.apk"
+            done
+          fi
 
           # Host fdroid-equivalent APKs
-          if [ "${BUILD_FDROID_APK:-true}" != "false" ]; then
-            for abi in arm64-v8a armeabi-v7a x86_64 universal; do
+          if [ "$BUILD_FDROID_APK" = "true" ]; then
+            for abi in "${SELECTED_HOST_ABIS[@]}"; do
               apk="app/build/outputs/apk/fdroid/release/app-fdroid-$abi-release.apk"
               verify_apk "$apk" "true"
               cp "$apk" "dist/$APP_NAME-$TAG-fdroid-$abi.apk"
@@ -388,7 +589,7 @@ jobs:
           fi
 
           # Host Play AAB + Play static checks (no rootfs, no special-use FGS, no runtime .so libs)
-          if [ "${BUILD_PLAY_AAB:-true}" != "false" ]; then
+          if [ "$BUILD_PLAY_AAB" = "true" ]; then
             aab="app/build/outputs/bundle/playRelease/app-play-release.aab"
             if [ ! -f "$aab" ]; then
               echo "::error::Expected AAB not found: $aab"
@@ -411,15 +612,15 @@ jobs:
           fi
 
           # Companion plugin APKs
-          if [ "${BUILD_PLUGINS:-true}" != "false" ]; then
-            for plugin in latex magick vlc; do
-              for flavor in github play fdroid; do
-                apk="plugins/$plugin/build/outputs/apk/$flavor/release/$plugin-$flavor-release.apk"
-                verify_apk "$apk" "false"
-                cp "$apk" "dist/Prism-Plugin-$plugin-$TAG-$flavor.apk"
-              done
+          for plugin in "${SELECTED_PLUGINS_CORE[@]}"; do
+            for flavor in "${SELECTED_PLUGIN_FLAVORS[@]}"; do
+              apk="plugins/$plugin/build/outputs/apk/$flavor/release/$plugin-$flavor-release.apk"
+              verify_apk "$apk" "false"
+              cp "$apk" "dist/Prism-Plugin-$plugin-$TAG-$flavor.apk"
             done
-            for flavor in github play fdroid; do
+          done
+          if [ "$BUILD_PLUGIN_OFFICE" = "true" ]; then
+            for flavor in "${SELECTED_PLUGIN_FLAVORS[@]}"; do
               out_dir="plugins/office/build/outputs/apk/$flavor/release"
               single="$out_dir/office-$flavor-release.apk"
               if [ -f "$single" ]; then
@@ -455,21 +656,26 @@ jobs:
             scripts/verify-elf-hygiene.sh "${HYGIENE_ARGS[@]}"
           fi
           OFFICE_APKS=(dist/Prism-Plugin-office-*.apk)
-          if [ -e "${OFFICE_APKS[0]}" ]; then
+          if [ "${#OFFICE_APKS[@]}" -gt 0 ]; then
             STRICT_NEEDED=1 scripts/verify-elf-hygiene.sh "${OFFICE_APKS[@]}"
           fi
           VLC_APKS=(dist/Prism-Plugin-vlc-*.apk)
-          if [ -e "${VLC_APKS[0]}" ]; then
+          if [ "${#VLC_APKS[@]}" -gt 0 ]; then
             ALLOW_CPPSHARED=1 ALLOW_LIBVLC=1 scripts/verify-elf-hygiene.sh "${VLC_APKS[@]}"
           fi
 
-          (cd dist && shopt -s nullglob && sha256sum -- *.apk *.aab > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          ARTIFACTS=(dist/*.apk dist/*.aab)
+          if [ "${#ARTIFACTS[@]}" -eq 0 ]; then
+            echo "::error::No release artifacts were staged in dist/."
+            exit 1
+          fi
+          (cd dist && sha256sum -- *.apk *.aab > SHA256SUMS.txt && cat SHA256SUMS.txt)
           {
             echo "### Artifacts for $TAG"
             echo '```'
             ls -lh dist | tail -n +2
             echo '```'
-            echo "Signing certificate SHA-256: \`$ref_cert\`"
+            echo "Signing certificate SHA-256: \`${ref_cert:-n/a (AAB only)}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APKs

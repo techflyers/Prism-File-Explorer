@@ -529,20 +529,29 @@ fun UnifiedDocumentViewer(
                     name.endsWith(".xls", ignoreCase = true) -> "application/vnd.ms-excel"
                     else -> "*/*"
                 }
-                val openIntent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, mime)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                context.startActivity(Intent.createChooser(openIntent, context.getString(R.string.open_with)))
+                val openUri = com.techflyers.compose.file.explorer.common.IntentUriHelper.toShareableUri(context, uri)
+                val openIntent = com.techflyers.compose.file.explorer.common.IntentUriHelper.buildViewIntent(openUri, mime)
+                context.startActivity(
+                    com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
+                        openIntent,
+                        context.getString(R.string.open_with)
+                    )
+                )
             },
             onShareClick = {
                 val uri = state.activePdfUri ?: state.originalUri ?: return@DocumentTopBar
+                val shareUri = com.techflyers.compose.file.explorer.common.IntentUriHelper.toShareableUri(context, uri)
                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "application/pdf"
-                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_STREAM, shareUri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                context.startActivity(Intent.createChooser(shareIntent, "Share document"))
+                context.startActivity(
+                    com.techflyers.compose.file.explorer.common.IntentUriHelper.createGrantingChooser(
+                        shareIntent,
+                        "Share document"
+                    )
+                )
             },
             onPrintClick = {
                 val uri = state.activePdfUri ?: return@DocumentTopBar

@@ -119,7 +119,11 @@ class ExtractTask(
                     processName = "Extracting (${(archiveBaseProgress * 100).toInt()}%)"
                 }
 
-                if (archive is LocalFileHolder || archive is ShizukuFileHolder) {
+                if (archive is LocalFileHolder ||
+                    (archive is ShizukuFileHolder && File(archive.uniquePath).let {
+                        it.exists() && it.canRead() && it.parentFile?.canWrite() == true
+                    })
+                ) {
                     val archiveName = archive.displayName
                     val archivePath = archive.uniquePath
                     val parentPath = archivePath.substringBeforeLast("/").ifEmpty { "/" }
@@ -270,6 +274,175 @@ class ExtractTask(
                             progressMonitor.processName = "Writing to USB (${(currentOverall * 100).toInt()}%)"
                         }
                         archive.volume.sync()
+                        progressMonitor.remainingContent = resolvedArchives.size - (index + 1)
+                    } finally {
+                        tempRoot.deleteRecursively()
+                    }
+                } else if (archive is com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder) {
+                    val parentSaf = archive.getParent() as? com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder
+                        ?: throw Exception("Cannot resolve parent SAF folder for extraction")
+                    val tempRoot = File(globalClass.cleanOnExitDir.file, "extract_saf_${java.util.UUID.randomUUID()}")
+                    val tempArchive = File(tempRoot, archive.displayName.substringAfterLast('/').substringAfterLast('\\').ifBlank { "archive" })
+                    val tempExtractDir = File(tempRoot, "out").apply { mkdirs() }
+                    try {
+                        val ins = archive.openInputStream()
+                            ?: throw Exception("Failed to read archive from SAF storage")
+                        ins.use { input ->
+                            tempArchive.parentFile?.mkdirs()
+                            tempArchive.outputStream().use { outs -> input.copyTo(outs, 64 * 1024) }
+                        }
+                        ArchiveManager.extractAll(
+                            archivePath = tempArchive.absolutePath,
+                            destinationDir = tempExtractDir.absolutePath,
+                            password = parameters?.password,
+                            isAborted = { aborted },
+                            onProgress = { subPercent, currentFile ->
+                                if (aborted) return@extractAll
+                                val currentOverall = if (subPercent >= 0f) {
+                                    (archiveBaseProgress + (subPercent * archiveWeight * 0.6f)).coerceIn(0.01f, 0.99f)
+                                } else progressMonitor.progress
+                                progressMonitor.apply {
+                                    progress = currentOverall
+                                    if (currentFile.isNotEmpty()) contentName = currentFile
+                                    processName = "Extracting (${(currentOverall * 100).toInt()}%)"
+                                }
+                            }
+                        )
+                        if (aborted) {
+                            progressMonitor.apply {
+                                status = TaskStatus.PAUSED
+                                summary = globalClass.getString(R.string.task_aborted)
+                            }
+                            return
+                        }
+                        suspend fun ensureSafDir(root: com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder, relDir: String): com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder {
+                            var current = root
+                            for (part in relDir.split('/').filter { it.isNotBlank() && it != "." }) {
+                                val existing = current.findFile(part) as? com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder
+                                current = if (existing != null && existing.isFolder) {
+                                    existing
+                                } else {
+                                    var created: com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder? = null
+                                    current.createSubFolder(part) {
+                                        created = it as? com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder
+                                    }
+                                    created ?: throw Exception("Failed to create folder in SAF storage: $part")
+                                }
+                            }
+                            return current
+                        }
+                        val targetRoot = if (parameters?.extractInParentDirect == true) {
+                            parentSaf
+                        } else {
+                            ensureSafDir(parentSaf, ArchiveManager.getCleanArchiveBaseName(archive.displayName))
+                        }
+                        val extractedFiles = tempExtractDir.walkTopDown().toList()
+                        extractedFiles.forEachIndexed { idx, f ->
+                            if (aborted) {
+                                progressMonitor.apply {
+                                    status = TaskStatus.PAUSED
+                                    summary = globalClass.getString(R.string.task_aborted)
+                                }
+                                return
+                            }
+                            if (f == tempExtractDir) return@forEachIndexed
+                            val rel = f.relativeTo(tempExtractDir).path.replace('\\', '/')
+                            if (f.isDirectory) {
+                                ensureSafDir(targetRoot, rel)
+                            } else {
+                                progressMonitor.contentName = f.name
+                                val relParent = rel.substringBeforeLast('/', "")
+                                val leaf = rel.substringAfterLast('/')
+                                val parentDir = if (relParent.isEmpty()) targetRoot else ensureSafDir(targetRoot, relParent)
+                                var targetFile = parentDir.findFile(leaf) as? com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder
+                                if (targetFile == null) {
+                                    parentDir.createSubFile(leaf) {
+                                        targetFile = it as? com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder
+                                    }
+                                }
+                                val out = targetFile?.openOutputStream("wt")
+                                    ?: throw Exception("Failed to write extracted file to SAF storage: $leaf")
+                                out.use { outs ->
+                                    f.inputStream().use { inp -> inp.copyTo(outs, 64 * 1024) }
+                                }
+                            }
+                            val writeFrac = (idx + 1).toFloat() / extractedFiles.size.coerceAtLeast(1)
+                            val currentOverall = (archiveBaseProgress + archiveWeight * (0.6f + 0.4f * writeFrac)).coerceIn(0.01f, 0.99f)
+                            progressMonitor.progress = currentOverall
+                            progressMonitor.processName = "Writing to SAF (${(currentOverall * 100).toInt()}%)"
+                        }
+                        progressMonitor.remainingContent = resolvedArchives.size - (index + 1)
+                    } finally {
+                        tempRoot.deleteRecursively()
+                    }
+                } else if (archive is ShizukuFileHolder) {
+                    val tempRoot = File(globalClass.cleanOnExitDir.file, "extract_shizuku_${java.util.UUID.randomUUID()}")
+                    val tempArchive = File(tempRoot, archive.displayName.substringAfterLast('/').substringAfterLast('\\').ifBlank { "archive" })
+                    val tempExtractDir = File(tempRoot, "out").apply { mkdirs() }
+                    try {
+                        tempArchive.parentFile?.mkdirs()
+                        if (!com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.copyToLocal(archive.uniquePath, tempArchive)) {
+                            throw Exception("Failed to read archive via privileged shell")
+                        }
+                        val parentPath = archive.uniquePath.substringBeforeLast('/').ifEmpty { "/" }
+                        val targetDir = if (parameters?.extractInParentDirect == true) {
+                            parentPath
+                        } else {
+                            val cleanName = ArchiveManager.getCleanArchiveBaseName(archive.displayName)
+                            if (parentPath == "/") "/$cleanName" else "$parentPath/$cleanName"
+                        }
+                        ArchiveManager.extractAll(
+                            archivePath = tempArchive.absolutePath,
+                            destinationDir = tempExtractDir.absolutePath,
+                            password = parameters?.password,
+                            isAborted = { aborted },
+                            onProgress = { subPercent, currentFile ->
+                                if (aborted) return@extractAll
+                                val currentOverall = if (subPercent >= 0f) {
+                                    (archiveBaseProgress + (subPercent * archiveWeight * 0.6f)).coerceIn(0.01f, 0.99f)
+                                } else progressMonitor.progress
+                                progressMonitor.apply {
+                                    progress = currentOverall
+                                    if (currentFile.isNotEmpty()) contentName = currentFile
+                                    processName = "Extracting (${(currentOverall * 100).toInt()}%)"
+                                }
+                            }
+                        )
+                        if (aborted) {
+                            progressMonitor.apply {
+                                status = TaskStatus.PAUSED
+                                summary = globalClass.getString(R.string.task_aborted)
+                            }
+                            return
+                        }
+                        com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.createDirectory(targetDir)
+                        val extractedFiles = tempExtractDir.walkTopDown().toList()
+                        extractedFiles.forEachIndexed { idx, f ->
+                            if (aborted) {
+                                progressMonitor.apply {
+                                    status = TaskStatus.PAUSED
+                                    summary = globalClass.getString(R.string.task_aborted)
+                                }
+                                return
+                            }
+                            if (f == tempExtractDir) return@forEachIndexed
+                            val rel = f.relativeTo(tempExtractDir).path.replace('\\', '/')
+                            val destPath = if (targetDir == "/") "/$rel" else "$targetDir/$rel"
+                            if (f.isDirectory) {
+                                if (!com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.createDirectory(destPath)) {
+                                    throw Exception("Failed to create folder via privileged shell: $destPath")
+                                }
+                            } else {
+                                progressMonitor.contentName = f.name
+                                if (!com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.copyFromLocal(f, destPath)) {
+                                    throw Exception("Failed to write file via privileged shell: ${f.name}")
+                                }
+                            }
+                            val writeFrac = (idx + 1).toFloat() / extractedFiles.size.coerceAtLeast(1)
+                            val currentOverall = (archiveBaseProgress + archiveWeight * (0.6f + 0.4f * writeFrac)).coerceIn(0.01f, 0.99f)
+                            progressMonitor.progress = currentOverall
+                            progressMonitor.processName = "Extracting (${(currentOverall * 100).toInt()}%)"
+                        }
                         progressMonitor.remainingContent = resolvedArchives.size - (index + 1)
                     } finally {
                         tempRoot.deleteRecursively()

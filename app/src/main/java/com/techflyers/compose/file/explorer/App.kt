@@ -143,11 +143,16 @@ class App : Application(), coil3.SingletonImageLoader.Factory {
 
         logger = FileExplorerLogger(this, applicationScope)
         setupGlobalExceptionHandler()
+        logger.recordBreadcrumb(
+            "App",
+            "onCreate start version=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) flavor=${BuildConfig.DISTRIBUTION_FLAVOR} sdk=${android.os.Build.VERSION.SDK_INT}"
+        )
 
         appContext = this
         // Read settings from disk in the background so MainActivity's first setting read doesn't block the UI thread.
         com.techflyers.compose.file.explorer.screen.preferences.misc.prefWriteScope.launch {
             com.techflyers.compose.file.explorer.screen.preferences.misc.getInitialPreferencesSnapshot()
+            logger.recordBreadcrumb("App", "preferences snapshot loaded")
         }
 
         cleanOnExitDir()
@@ -157,7 +162,9 @@ class App : Application(), coil3.SingletonImageLoader.Factory {
                 VlcEngine.warmUpFontCacheAsync(this@App)
             }
             MagickEngine.refreshState(this@App)
+            logger.recordBreadcrumb("App", "engine warmup done")
         }
+        logger.recordBreadcrumb("App", "onCreate end")
     }
 
     private fun initRecycleBinCleanup() {
@@ -204,7 +211,12 @@ class App : Application(), coil3.SingletonImageLoader.Factory {
     private fun setupGlobalExceptionHandler() {
         val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, exception ->
-            logger.logError(exception)
+            try {
+                logger.recordFatalCrash(thread, exception)
+            } catch (_: Throwable) {}
+            try {
+                logger.logError(exception)
+            } catch (_: Throwable) {}
             defaultHandler?.uncaughtException(thread, exception)
             Process.killProcess(Process.myPid())
             exitProcess(2)

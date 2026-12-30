@@ -1,5 +1,6 @@
 package com.techflyers.compose.file.explorer.screen.terminal
 
+import android.content.Intent
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
@@ -13,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -64,6 +66,20 @@ fun TerminalScreen(activity: TerminalActivity) {
                             IconButton(onClick = { scope.launch { drawerState.open() } }) {
                                 Icon(Icons.Default.Menu, contentDescription = "Sessions")
                             }
+                        },
+                        actions = {
+                            IconButton(onClick = {
+                                val switchIntent = Intent(
+                                    activity,
+                                    com.techflyers.compose.file.explorer.screen.main.MainActivity::class.java
+                                ).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                                }
+                                runCatching { activity.startActivity(switchIntent) }
+                                    .onFailure { activity.moveTaskToBack(true) }
+                            }) {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = "Switch to Files")
+                            }
                         }
                     )
                 }
@@ -80,6 +96,12 @@ fun TerminalScreen(activity: TerminalActivity) {
                                 val client = TerminalBackEnd()
                                 val binder = activity.sessionBinder?.get()!!
                                 val svc = binder.getService()
+                                activity.intent?.getStringExtra("cwd")?.let { initialCwd ->
+                                    activity.intent?.removeExtra("cwd")
+                                    if (pendingTerminalCommand == null) {
+                                        openFolderInTerminal(activity, initialCwd)
+                                    }
+                                }
                                 val targetSessionId = if (pendingTerminalCommand != null) {
                                     val cmdId = pendingTerminalCommand!!.id
                                     svc.currentSession.value = cmdId
@@ -89,9 +111,8 @@ fun TerminalScreen(activity: TerminalActivity) {
                                 }
                                 val existingSession = binder.getSession(targetSessionId)
                                 val session = if (existingSession != null) {
-                                    if (pendingTerminalCommand != null) {
-                                        val escapedDir = pendingTerminalCommand!!.workingDir?.replace("'", "'\"'\"'") ?: ""
-                                        existingSession.write("cd '$escapedDir'\n")
+                                    pendingTerminalCommand?.let { cmd ->
+                                        existingSession.write(formatPendingCommandForExistingSession(cmd))
                                         pendingTerminalCommand = null
                                     }
                                     existingSession
@@ -253,9 +274,8 @@ fun TerminalActivity.changeSession(sessionId: String) {
     val client = TerminalBackEnd()
     val existingSession = binder.getSession(sessionId)
     val session = if (existingSession != null) {
-        if (pendingTerminalCommand != null) {
-            val escapedDir = pendingTerminalCommand!!.workingDir?.replace("'", "'\"'\"'") ?: ""
-            existingSession.write("cd '$escapedDir'\n")
+        pendingTerminalCommand?.let { cmd ->
+            existingSession.write(formatPendingCommandForExistingSession(cmd))
             pendingTerminalCommand = null
         }
         existingSession
@@ -282,6 +302,16 @@ private fun TerminalView.applyTerminalColors(surfaceColor: Int, onSurfaceColor: 
         set(TextStyle.COLOR_INDEX_CURSOR, onSurfaceColor)
     }
     invalidate()
+}
+
+private fun formatPendingCommandForExistingSession(cmd: TerminalCommand): String {
+    val args = cmd.args
+    if (cmd.id.startsWith("run-") && args.size >= 2 && args[0] == "-lc") {
+        val script = args[1].removeSuffix("; exec bash").trim()
+        return "$script\n"
+    }
+    val escapedDir = cmd.workingDir?.replace("'", "'\"'\"'") ?: ""
+    return "cd '$escapedDir'\n"
 }
 
 private fun generateUniqueId(existing: List<String>): String {

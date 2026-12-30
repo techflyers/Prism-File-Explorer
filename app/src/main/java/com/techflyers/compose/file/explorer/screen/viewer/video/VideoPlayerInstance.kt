@@ -1289,6 +1289,7 @@ class VideoPlayerInstance(
 
     // shortcut: positions are kept forever per URI; prune old entries if this file ever grows noticeably.
     private fun savePlaybackPosition() {
+        if (!globalClass.preferencesManager.resumeVideoPlayback) return
         val prefs = resumePrefs ?: return
         val key = currentItemUri().toString()
         val position = if (_playerState.value.isUsingLibVlc) {
@@ -1311,7 +1312,10 @@ class VideoPlayerInstance(
         }
     }
 
-    private fun savedPositionFor(itemUri: Uri): Long = resumePrefs?.getLong(itemUri.toString(), 0L) ?: 0L
+    private fun savedPositionFor(itemUri: Uri): Long {
+        if (!globalClass.preferencesManager.resumeVideoPlayback) return 0L
+        return resumePrefs?.getLong(itemUri.toString(), 0L) ?: 0L
+    }
 
     private fun formatResumeTime(ms: Long): String {
         val s = ms / 1000
@@ -1645,6 +1649,16 @@ class VideoPlayerInstance(
         _playerState.update { currentState ->
             currentState.copy(showControls = visible)
         }
+    }
+
+    fun setQueueAutoplay(enabled: Boolean) {
+        globalClass.preferencesManager.mediaQueueAutoplay = enabled
+        exoPlayer?.pauseAtEndOfMediaItems = com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager
+            .shouldPauseAtEndOfQueueItem(
+                isFromMediaQueue = isFromMediaQueue,
+                queueSize = mediaQueueSize,
+                autoplayEnabled = enabled
+            )
     }
 
     fun toggleRepeatMode(): Int {
@@ -2305,11 +2319,19 @@ class VideoPlayerInstance(
                             appContext?.let { enqueueVlcTrackLoad(it, vlcPlaylistIndex, preservePositionMs = 0L) }
                         }
                         else -> {
+                            val shouldPause = com.techflyers.compose.file.explorer.screen.viewer.media.MediaQueueManager
+                                .shouldPauseAtEndOfQueueItem(
+                                    isFromMediaQueue = isFromMediaQueue,
+                                    queueSize = mediaQueueSize,
+                                    autoplayEnabled = globalClass.preferencesManager.mediaQueueAutoplay
+                                )
                             val uris = _playerState.value.playlist.ifEmpty { playlist.ifEmpty { listOf(uri) } }
-                            if (vlcPlaylistIndex + 1 < uris.size || _playerState.value.repeatMode == Player.REPEAT_MODE_ALL) {
+                            if (!shouldPause && (vlcPlaylistIndex + 1 < uris.size || _playerState.value.repeatMode == Player.REPEAT_MODE_ALL)) {
                                 playNext()
                             } else {
-                                releaseVlcPlaybackResources()
+                                if (!shouldPause) {
+                                    releaseVlcPlaybackResources()
+                                }
                                 updateNotification()
                             }
                         }
@@ -2724,7 +2746,9 @@ class VideoPlayerInstance(
                         if (!pauseAtEnd && (vlcPlaylistIndex + 1 < uris.size || _playerState.value.repeatMode == Player.REPEAT_MODE_ALL)) {
                             playNext()
                         } else {
-                            releaseVlcPlaybackResources()
+                            if (!pauseAtEnd) {
+                                releaseVlcPlaybackResources()
+                            }
                             updateNotification()
                         }
                     }

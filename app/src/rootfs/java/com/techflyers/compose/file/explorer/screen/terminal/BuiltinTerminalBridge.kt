@@ -22,9 +22,7 @@ object BuiltinTerminalBridge {
         context.startActivity(
             Intent(context, TerminalActivity::class.java).apply {
                 putExtra("cwd", path)
-                if (context !is Activity) {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         )
     }
@@ -41,9 +39,7 @@ object BuiltinTerminalBridge {
         context.startActivity(
             Intent(context, TerminalActivity::class.java).apply {
                 putExtra("cwd", workingDir)
-                if (context !is Activity) {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         )
     }
