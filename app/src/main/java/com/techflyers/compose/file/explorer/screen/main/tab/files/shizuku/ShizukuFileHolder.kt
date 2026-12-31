@@ -28,6 +28,22 @@ class ShizukuFileHolder(
         private val contentCountCache = android.util.LruCache<String, ContentCount>(1000)
         private val detailsCache = android.util.LruCache<String, String>(2000)
 
+        init {
+            if (com.techflyers.compose.file.explorer.App.isInitialized) {
+                com.techflyers.compose.file.explorer.App.globalClass.registerTrimCallback(::trimMemory)
+            }
+        }
+
+        fun trimMemory(level: Int) {
+            if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+                contentCountCache.evictAll()
+                detailsCache.evictAll()
+            } else {
+                contentCountCache.trimToSize((contentCountCache.size() / 2).coerceAtLeast(0))
+                detailsCache.trimToSize((detailsCache.size() / 2).coerceAtLeast(0))
+            }
+        }
+
         fun getCachedDetails(path: String, lastModified: Long, sizeBytes: Long): String? {
             val prefs = globalClass.preferencesManager
             val cacheKey = "$path:$lastModified:$sizeBytes:${prefs.dateTimeFormat}:${prefs.use12HourFormat}:${prefs.showFolderContentCount}:${prefs.useDecimalFileSizes}:${prefs.hideFileExtensions}"

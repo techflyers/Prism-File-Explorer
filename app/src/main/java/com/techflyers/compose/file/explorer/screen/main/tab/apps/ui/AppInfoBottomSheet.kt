@@ -50,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -649,6 +650,33 @@ fun AppInfoBottomSheet(
                 }
 
                 2 -> {
+                    var loadedPermissions by remember(app.packageName, app.permissions) {
+                        mutableStateOf(app.permissions)
+                    }
+                    LaunchedEffect(app.packageName) {
+                        if (loadedPermissions.isEmpty()) {
+                            loadedPermissions = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val pm = globalClass.packageManager
+                                    val pkgInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                        pm.getPackageInfo(
+                                            app.packageName,
+                                            android.content.pm.PackageManager.PackageInfoFlags.of(
+                                                android.content.pm.PackageManager.GET_PERMISSIONS.toLong()
+                                            )
+                                        )
+                                    } else {
+                                        @Suppress("DEPRECATION")
+                                        pm.getPackageInfo(
+                                            app.packageName,
+                                            android.content.pm.PackageManager.GET_PERMISSIONS
+                                        )
+                                    }
+                                    pkgInfo.requestedPermissions?.toList().orEmpty()
+                                }.getOrDefault(emptyList())
+                            }
+                        }
+                    }
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -661,7 +689,7 @@ fun AppInfoBottomSheet(
                                 modifier = Modifier.padding(bottom = 8.dp)
                             )
                         }
-                        items(app.permissions) { permission ->
+                        items(loadedPermissions) { permission ->
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()

@@ -64,12 +64,18 @@ class ModelViewerActivity : ViewerActivity() {
             return ModelViewerInstance(initialUri, uid, playlist, initialIndex, archiveSession)
         }
 
-        val resolvedPath = resolveUriToPath(this, uri, intent.getStringExtra("extra_file_path"))
-            .takeIf { it.isNotBlank() && File(it).exists() }
-        val initialUri = if (resolvedPath != null) Uri.fromFile(File(resolvedPath)) else uri
-        val playlist = if (resolvedPath != null) buildFolderPlaylist(resolvedPath) else listOf(initialUri)
-        val initialIndex = playlist.indexOf(initialUri).coerceAtLeast(0)
-        return ModelViewerInstance(initialUri, uid, playlist, initialIndex)
+        val initialUri = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            Uri.fromFile(File(uri.path!!))
+        } else {
+            uri
+        }
+        return ModelViewerInstance(initialUri, uid, listOf(initialUri), 0).also { instance ->
+            instance.resolveSiblingPlaylistAsync(
+                context = this,
+                extraFilePath = intent.getStringExtra("extra_file_path"),
+                resolver = { file -> buildFolderPlaylist(file.absolutePath) }
+            )
+        }
     }
 
     override fun onReady(instance: ViewerInstance) {
@@ -133,8 +139,9 @@ class ModelViewerActivity : ViewerActivity() {
             bitmap,
             { result ->
                 if (result == PixelCopy.SUCCESS) {
-                    saveBitmapToGallery(bitmap, modelTitle)
+                    Thread { saveBitmapToGallery(bitmap, modelTitle) }.start()
                 } else {
+                    bitmap.recycle()
                     globalClass.showMsg("Failed to capture 3D viewport")
                 }
             },
@@ -145,35 +152,41 @@ class ModelViewerActivity : ViewerActivity() {
     private fun saveBitmapToGallery(bitmap: Bitmap, modelTitle: String) {
         val base = modelTitle.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "model" }
         val fileName = "${base}_${System.currentTimeMillis()}.png"
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Prism 3D")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
+        try {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Prism 3D")
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                    val itemUri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                        ?: error("Failed to create MediaStore entry")
+                    contentResolver.openOutputStream(itemUri)?.use { out ->
+                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    }
+                    values.clear()
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                    contentResolver.update(itemUri, values, null, null)
+                    com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyUriMutated(this, itemUri)
+                } else {
+                    val pictures = File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                        "Prism 3D"
+                    ).apply { mkdirs() }
+                    val outFile = File(pictures, fileName)
+                    FileOutputStream(outFile).use { out ->
+                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    }
+                    com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyFileMutated(outFile)
                 }
-                val itemUri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                    ?: error("Failed to create MediaStore entry")
-                contentResolver.openOutputStream(itemUri)?.use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-                }
-                values.clear()
-                values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                contentResolver.update(itemUri, values, null, null)
-            } else {
-                val pictures = File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                    "Prism 3D"
-                ).apply { mkdirs() }
-                val outFile = File(pictures, fileName)
-                FileOutputStream(outFile).use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-                }
+                globalClass.showMsg("Screenshot saved: Pictures/Prism 3D/$fileName")
+            }.onFailure {
+                globalClass.showMsg("Could not save screenshot: ${it.message}")
             }
-            globalClass.showMsg("Screenshot saved: Pictures/Prism 3D/$fileName")
-        }.onFailure {
-            globalClass.showMsg("Could not save screenshot: ${it.message}")
+        } finally {
+            bitmap.recycle()
         }
     }
 }

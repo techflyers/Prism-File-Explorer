@@ -1817,40 +1817,54 @@ fun RotatingContainer(
     rotationDuration: Int = 10000,
     content: @Composable () -> Unit
 ) {
-    var currentRotation by remember { mutableFloatStateOf(0f) }
-    val animatedRotation = remember { Animatable(0f) }
-
-    LaunchedEffect(isRotating) {
-        if (isRotating) {
-            animatedRotation.snapTo(currentRotation)
-
-            while (isRotating) {
-                animatedRotation.animateTo(
-                    targetValue = currentRotation + 360f,
-                    animationSpec = tween(
-                        durationMillis = rotationDuration,
-                        easing = LinearEasing
-                    )
-                )
-                currentRotation = animatedRotation.value % 360f
-                animatedRotation.snapTo(currentRotation)
-            }
-        } else {
-            currentRotation = animatedRotation.value % 360f
-            animatedRotation.stop()
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var isLifecycleStarted by remember(lifecycleOwner) {
+        mutableStateOf(
+            lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+        )
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, _ ->
+            isLifecycleStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(
+                androidx.lifecycle.Lifecycle.State.STARTED
+            )
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(isRotating, animatedRotation.value) {
-        if (isRotating) {
-            currentRotation = animatedRotation.value % 360f
+    val effectiveRotating = isRotating && isLifecycleStarted
+    var pausedRotation by remember { mutableFloatStateOf(0f) }
+    val animatedRotation = remember { Animatable(0f) }
+
+    LaunchedEffect(effectiveRotating, rotationDuration) {
+        if (effectiveRotating) {
+            try {
+                while (true) {
+                    val start = pausedRotation % 360f
+                    animatedRotation.snapTo(start)
+                    animatedRotation.animateTo(
+                        targetValue = start + 360f,
+                        animationSpec = tween(
+                            durationMillis = rotationDuration,
+                            easing = LinearEasing
+                        )
+                    )
+                    pausedRotation = 0f
+                }
+            } finally {
+                pausedRotation = animatedRotation.value % 360f
+            }
+        } else {
+            animatedRotation.stop()
+            pausedRotation = animatedRotation.value % 360f
         }
     }
 
     Box(
         modifier = modifier
             .graphicsLayer {
-                rotationZ = if (isRotating) animatedRotation.value else currentRotation
+                rotationZ = if (effectiveRotating) animatedRotation.value else pausedRotation
             }
     ) {
         content()

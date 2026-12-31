@@ -53,6 +53,12 @@ class ArchiveViewerActivity : BaseActivity() {
                 return@launch
             }
 
+            com.techflyers.compose.file.explorer.screen.viewer.LauncherViewerShortcuts.recordLastOpened(
+                context = this@ArchiveViewerActivity,
+                viewer = com.techflyers.compose.file.explorer.screen.viewer.ViewerShortcutItem.ARCHIVE,
+                uri = Uri.fromFile(targetFile),
+                fileName = targetFile.name
+            )
             val mainIntent = Intent(this@ArchiveViewerActivity, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or

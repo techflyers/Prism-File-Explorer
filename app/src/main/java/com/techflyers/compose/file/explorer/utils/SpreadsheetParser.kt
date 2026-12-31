@@ -37,62 +37,9 @@ object SpreadsheetParser {
     }.getOrDefault(emptyList())
 
     fun parseCsv(stream: InputStream, delimiter: Char = ','): List<Sheet> {
-        val reader = java.io.BufferedReader(java.io.InputStreamReader(stream))
         val rows = mutableListOf<List<String>>()
-        var currentRow = mutableListOf<String>()
-        val currentField = StringBuilder()
-        var inQuotes = false
-
-        reader.use {
-            var chInt = it.read()
-            while (chInt != -1) {
-                val ch = chInt.toChar()
-                when {
-                    ch == '"' -> {
-                        if (inQuotes) {
-                            it.mark(1)
-                            val next = it.read()
-                            if (next != -1 && next.toChar() == '"') {
-                                currentField.append('"')
-                            } else {
-                                inQuotes = false
-                                it.reset()
-                            }
-                        } else {
-                            inQuotes = true
-                        }
-                    }
-                    ch == delimiter && !inQuotes -> {
-                        currentRow.add(currentField.toString().trim())
-                        currentField.clear()
-                    }
-                    (ch == '\n' || ch == '\r') && !inQuotes -> {
-                        if (ch == '\r') {
-                            it.mark(1)
-                            val next = it.read()
-                            if (next != -1 && next.toChar() != '\n') {
-                                it.reset()
-                            }
-                        }
-                        currentRow.add(currentField.toString().trim())
-                        currentField.clear()
-                        if (currentRow.any { f -> f.isNotEmpty() }) {
-                            rows.add(currentRow)
-                        }
-                        currentRow = mutableListOf()
-                    }
-                    else -> {
-                        currentField.append(ch)
-                    }
-                }
-                chInt = it.read()
-            }
-            if (currentField.isNotEmpty() || currentRow.isNotEmpty()) {
-                currentRow.add(currentField.toString().trim())
-                if (currentRow.any { f -> f.isNotEmpty() }) {
-                    rows.add(currentRow)
-                }
-            }
+        forEachCsvRow(stream, delimiter) { row ->
+            rows.add(row)
         }
         if (rows.isEmpty()) return emptyList()
         val maxCols = rows.maxOf { it.size }
@@ -104,6 +51,87 @@ object SpreadsheetParser {
                 rowNumbers = (1..rows.size).toList()
             )
         )
+    }
+
+    /**
+     * Chunked buffered CSV/TSV streaming parser that avoids per-char `mark()`/`reset()` overhead
+     * while preserving RFC-4180 quoting (`""`), `\r\n` / `\n` / `\r`, and embedded newlines.
+     */
+    fun forEachCsvRow(
+        stream: InputStream,
+        delimiter: Char = ',',
+        onRow: (List<String>) -> Unit
+    ) {
+        val reader = java.io.InputStreamReader(stream, Charsets.UTF_8)
+        val buf = CharArray(16 * 1024)
+        var currentRow = ArrayList<String>(16)
+        var hasNonEmpty = false
+        val field = StringBuilder(64)
+        var inQuotes = false
+        var sawQuoteInQuotes = false
+        var sawCr = false
+
+        fun finishField() {
+            val raw = if (field.isEmpty()) "" else field.toString().trim()
+            field.setLength(0)
+            if (raw.isNotEmpty()) hasNonEmpty = true
+            currentRow.add(raw)
+        }
+
+        fun finishRow() {
+            finishField()
+            if (hasNonEmpty) {
+                onRow(currentRow)
+            }
+            currentRow = ArrayList(currentRow.size.coerceAtLeast(8))
+            hasNonEmpty = false
+        }
+
+        reader.use {
+            while (true) {
+                val n = it.read(buf)
+                if (n == -1) break
+                var i = 0
+                while (i < n) {
+                    val ch = buf[i++]
+                    if (sawCr) {
+                        sawCr = false
+                        if (ch == '\n') continue
+                    }
+                    if (sawQuoteInQuotes) {
+                        sawQuoteInQuotes = false
+                        if (ch == '"') {
+                            field.append('"')
+                            continue
+                        } else {
+                            inQuotes = false
+                            // Fall through to handle `ch` outside quotes.
+                        }
+                    }
+                    if (inQuotes) {
+                        if (ch == '"') {
+                            sawQuoteInQuotes = true
+                        } else {
+                            field.append(ch)
+                        }
+                    } else {
+                        when (ch) {
+                            '"' -> inQuotes = true
+                            delimiter -> finishField()
+                            '\r' -> {
+                                sawCr = true
+                                finishRow()
+                            }
+                            '\n' -> finishRow()
+                            else -> field.append(ch)
+                        }
+                    }
+                }
+            }
+        }
+        if (field.isNotEmpty() || currentRow.isNotEmpty()) {
+            finishRow()
+        }
     }
 
     fun colLetter(index: Int): String {
@@ -123,24 +151,25 @@ object SpreadsheetParser {
                 if (isNeeded(entry.name)) entries[entry.name] = zip.readBytes()
             }
         }
-        val sharedStrings = entries["xl/sharedStrings.xml"]?.let { parseSharedStrings(it.inputStream()) } ?: emptyList()
-        val formatCodes = parseStyles(entries["xl/styles.xml"])
-        val workbookSheets = parseWorkbookSheets(entries["xl/workbook.xml"])
-        val rels = parseRels(entries["xl/_rels/workbook.xml.rels"])
+        val sharedStrings = entries.remove("xl/sharedStrings.xml")?.let { parseSharedStrings(it.inputStream()) } ?: emptyList()
+        val formatCodes = parseStyles(entries.remove("xl/styles.xml"))
+        val workbookSheets = parseWorkbookSheets(entries.remove("xl/workbook.xml"))
+        val rels = parseRels(entries.remove("xl/_rels/workbook.xml.rels"))
 
-        val ordered: List<Pair<String, ByteArray>> = if (workbookSheets.isNotEmpty()) {
+        val ordered: List<Pair<String, String>> = if (workbookSheets.isNotEmpty()) {
             workbookSheets.mapNotNull { (name, rId) ->
                 val target = rels[rId] ?: return@mapNotNull null
                 val path = if (target.startsWith("/")) target.drop(1) else "xl/${target.removePrefix("/")}"
-                entries[path]?.let { name to it }
+                if (entries.containsKey(path)) name to path else null
             }
         } else {
             entries.keys.filter { it.startsWith("xl/worksheets/sheet") && it.endsWith(".xml") }
                 .sortedBy { Regex("sheet(\\d+)\\.xml").find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: Int.MAX_VALUE }
-                .map { (Regex("sheet(\\d+)").find(it)?.groupValues?.getOrNull(1)?.let { n -> "Sheet $n" } ?: "Sheet") to entries[it]!! }
+                .map { (Regex("sheet(\\d+)").find(it)?.groupValues?.getOrNull(1)?.let { n -> "Sheet $n" } ?: "Sheet") to it }
         }
 
-        return ordered.map { (name, xml) ->
+        return ordered.mapNotNull { (name, path) ->
+            val xml = entries.remove(path) ?: return@mapNotNull null
             buildSheet(name, parseWorksheet(xml.inputStream(), sharedStrings, formatCodes))
         }.filter { it.rows.isNotEmpty() }
     }

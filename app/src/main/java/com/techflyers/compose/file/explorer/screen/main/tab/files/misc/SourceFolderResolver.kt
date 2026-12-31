@@ -32,18 +32,28 @@ import java.io.File
 object SourceFolderResolver {
     private val cache = LruCache<String, SourceFolderInfo>(500)
 
+    init {
+        if (com.techflyers.compose.file.explorer.App.isInitialized) {
+            com.techflyers.compose.file.explorer.App.globalClass.registerTrimCallback(::trimMemory)
+        }
+    }
+
+    fun trimMemory(level: Int) {
+        if (cache.size() == 0 && cameraIconCache == null && installedAppsByLabel == null) return
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            cache.evictAll()
+            cameraIconCache = null
+            installedAppsByLabel = null
+        } else {
+            cache.trimToSize((cache.size() / 2).coerceAtLeast(0))
+        }
+    }
+
     @Volatile
     private var installedAppsByLabel: Map<String, ApplicationInfo>? = null
 
     @Volatile
     private var cameraIconCache: Any? = null
-
-    init {
-        // Pre-warm installed apps cache in the background
-        CoroutineScope(Dispatchers.IO).launch {
-            loadInstalledApps()
-        }
-    }
 
     private fun loadInstalledApps(): Map<String, ApplicationInfo> {
         val existing = installedAppsByLabel

@@ -31,5 +31,6 @@ data class LoadedModelPayload(
     val isDirectGltfAsset: Boolean,
     val buffer: ByteBuffer,
     val baseDirectory: File?,
-    val stats: ModelStats
+    val stats: ModelStats,
+    val externalResources: Map<String, ByteBuffer> = emptyMap()
 )

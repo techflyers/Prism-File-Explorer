@@ -8,6 +8,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.techflyers.compose.file.explorer.common.destroySafely
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -266,6 +267,10 @@ fun DjvuViewerScreen(
                     loadDataWithBaseURL("https://djvu.viewer.local/", viewerHtml, "text/html", "UTF-8", null)
                     webViewRef = this
                 }
+            },
+            onRelease = { wv ->
+                if (webViewRef === wv) webViewRef = null
+                wv.destroySafely()
             }
         )
 

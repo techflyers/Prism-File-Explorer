@@ -119,6 +119,7 @@ object GifExporter {
             out.write(0x3B) // GIF Trailer
             out.flush()
         }
+        com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyFileMutated(outputFile)
         onProgress(100)
     }
 

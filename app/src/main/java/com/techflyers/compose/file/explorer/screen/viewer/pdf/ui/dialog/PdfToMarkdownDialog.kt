@@ -87,6 +87,7 @@ fun PdfToMarkdownDialog(
         if (uri != null) export { markdown ->
             context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(markdown.toByteArray()) }
                 ?: error("Unable to write the file")
+            com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyUriMutated(context, uri)
             fileName
         }
     }
@@ -137,6 +138,7 @@ fun PdfToMarkdownDialog(
                         export { markdown ->
                             val target = freeFile(saveFolder, fileName.trim())
                             target.writeText(markdown)
+                            com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyFileMutated(target)
                             target.name
                         }
                     }

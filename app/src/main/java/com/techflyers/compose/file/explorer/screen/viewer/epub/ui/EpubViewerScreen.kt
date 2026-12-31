@@ -7,6 +7,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.techflyers.compose.file.explorer.common.destroySafely
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -326,6 +327,10 @@ fun EpubViewerScreen(
             },
             update = { wv ->
                 wv.setBackgroundColor(android.graphics.Color.parseColor(currentTheme.bgHex))
+            },
+            onRelease = { wv ->
+                if (webViewRef === wv) webViewRef = null
+                wv.destroySafely()
             }
         )
 

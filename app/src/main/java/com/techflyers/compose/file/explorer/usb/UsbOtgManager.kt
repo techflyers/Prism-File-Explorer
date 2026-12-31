@@ -396,7 +396,7 @@ object UsbOtgManager {
                             needsPermission = true,
                             statusMessage = "USB permission required — tap to grant access"
                         )
-                        globalClass.mainActivityManager.refreshStorageDevices()
+                        globalClass.mainActivityManager.refreshStorageDevices(force = true)
                     }
                 }
 

@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.FindReplace
 import androidx.compose.material.icons.rounded.FlipToBack
 import androidx.compose.material.icons.rounded.Functions
 import androidx.compose.material.icons.rounded.Gesture
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.LowPriority
@@ -68,9 +69,12 @@ import com.techflyers.compose.file.explorer.screen.preferences.constant.ViewerOr
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -431,6 +435,83 @@ fun BehaviorContainer() {
             icon = Icons.Rounded.OpenInBrowser,
             switchState = prefs.useBuiltInViewer,
             onSwitchChange = { prefs.useBuiltInViewer = it }
+        )
+
+        PreferenceDivider()
+
+        val pdfRetentionPresets = listOf(
+            0 to "Disabled (don't keep)",
+            1 to "1 hour",
+            6 to "6 hours",
+            24 to "24 hours (1 day)",
+            72 to "3 days",
+            168 to "7 days",
+            720 to "30 days",
+            -1 to "Forever (until cache cleared)"
+        )
+        var showCustomPdfRetentionDialog by remember { mutableStateOf(false) }
+        val currentPdfRetention = prefs.pdfClosedTabHistoryRetentionHours
+        val currentPdfRetentionLabel = pdfRetentionPresets.firstOrNull { it.first == currentPdfRetention }?.second
+            ?: "$currentPdfRetention hours (custom)"
+
+        if (showCustomPdfRetentionDialog) {
+            var hoursInput by remember(currentPdfRetention) {
+                mutableStateOf(if (currentPdfRetention > 0) currentPdfRetention.toString() else "24")
+            }
+            AlertDialog(
+                onDismissRequest = { showCustomPdfRetentionDialog = false },
+                title = { Text("Custom retention (hours)") },
+                text = {
+                    OutlinedTextField(
+                        value = hoursInput,
+                        onValueChange = { s -> hoursInput = s.filter { it.isDigit() }.take(5) },
+                        label = { Text("Hours to keep closed PDF tabs") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val parsed = hoursInput.toIntOrNull()?.coerceAtLeast(1) ?: return@TextButton
+                            prefs.pdfClosedTabHistoryRetentionHours = parsed
+                            com.techflyers.compose.file.explorer.screen.viewer.pdf.PdfDocumentSessionManager.pruneExpiredHistory(context)
+                            showCustomPdfRetentionDialog = false
+                        }
+                    ) { Text(stringResource(R.string.apply)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showCustomPdfRetentionDialog = false }) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                }
+            )
+        }
+
+        PreferenceItem(
+            label = "Closed PDF tab history retention",
+            supportingText = "Stored in app cache • $currentPdfRetentionLabel",
+            icon = Icons.Rounded.History,
+            onClick = {
+                val choices = pdfRetentionPresets.map { it.second } + "Custom hours…"
+                val selectedIdx = pdfRetentionPresets.indexOfFirst { it.first == currentPdfRetention }
+                    .let { if (it >= 0) it else pdfRetentionPresets.size }
+                prefs.singleChoiceDialog.show(
+                    title = "Closed PDF tab history retention",
+                    description = "Choose how long recently closed PDF and Office document tabs remain cached before expiring",
+                    choices = choices,
+                    selectedChoice = selectedIdx,
+                    onSelect = { idx ->
+                        if (idx == pdfRetentionPresets.size) {
+                            showCustomPdfRetentionDialog = true
+                        } else {
+                            prefs.pdfClosedTabHistoryRetentionHours = pdfRetentionPresets[idx].first
+                            com.techflyers.compose.file.explorer.screen.viewer.pdf.PdfDocumentSessionManager.pruneExpiredHistory(context)
+                        }
+                    }
+                )
+            }
         )
 
         PreferenceDivider()

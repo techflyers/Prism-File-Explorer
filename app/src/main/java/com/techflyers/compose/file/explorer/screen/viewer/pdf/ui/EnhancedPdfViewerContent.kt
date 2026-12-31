@@ -182,6 +182,7 @@ fun EnhancedPdfViewerContent(
     isOfficeConverted: Boolean = false,
     renderedByLibreOffice: Boolean = false,
     originalSourceUri: Uri? = null,
+    onActiveSourceChanged: ((String) -> Unit)? = null,
     onBackPress: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -199,10 +200,16 @@ fun EnhancedPdfViewerContent(
 
     LaunchedEffect(Unit) {
         PdfDocumentSessionManager.ensureLoaded(context)
+        PdfDocumentSessionManager.pruneUnavailableAndExpired(context)
     }
     val openTabs by PdfDocumentSessionManager.openTabs.collectAsState()
     val closedHistory by PdfDocumentSessionManager.closedHistory.collectAsState()
     var showHistorySheet by remember { mutableStateOf(false) }
+    LaunchedEffect(showHistorySheet) {
+        if (showHistorySheet) {
+            PdfDocumentSessionManager.pruneUnavailableAndExpired(context)
+        }
+    }
     var sidebarVisible by remember { mutableStateOf(true) }
 
     var showToolbars by remember { mutableStateOf(true) }
@@ -253,12 +260,23 @@ fun EnhancedPdfViewerContent(
 
     // Register active document in Tabs manager and track page progress
     LaunchedEffect(activeSourceUri, activeDocUri, activeFileName, activeIsOffice) {
+        onActiveSourceChanged?.invoke(activeSourceUri.toString())
         PdfDocumentSessionManager.registerOrFocusTab(
             context = context,
             sourceUri = activeSourceUri,
             renderedPdfUri = activeDocUri,
             fileName = activeFileName,
             isOfficeConverted = activeIsOffice
+        )
+        com.techflyers.compose.file.explorer.screen.viewer.LauncherViewerShortcuts.recordLastOpened(
+            context = context,
+            viewer = if (activeIsOffice) {
+                com.techflyers.compose.file.explorer.screen.viewer.ViewerShortcutItem.DOCUMENT
+            } else {
+                com.techflyers.compose.file.explorer.screen.viewer.ViewerShortcutItem.PDF
+            },
+            uri = activeSourceUri,
+            fileName = activeFileName
         )
     }
 
@@ -268,7 +286,27 @@ fun EnhancedPdfViewerContent(
         }
     }
 
+    data class TabStateSnapshot(
+        val sourceUri: Uri,
+        val renderedPdfUri: Uri,
+        val fileName: String,
+        val isOffice: Boolean,
+        val renderedByLibreOffice: Boolean,
+        val currentPage: Int,
+        val totalPages: Int
+    )
+    var previousTabSnapshot by remember { mutableStateOf<TabStateSnapshot?>(null) }
+
     fun switchToPdfInPlace(sourceUri: Uri, renderedPdfUri: Uri, name: String, isOffice: Boolean, targetPage: Int = 0) {
+        previousTabSnapshot = TabStateSnapshot(
+            sourceUri = activeSourceUri,
+            renderedPdfUri = activeDocUri,
+            fileName = activeFileName,
+            isOffice = activeIsOffice,
+            renderedByLibreOffice = activeRenderedByLibreOffice,
+            currentPage = currentPage,
+            totalPages = totalPages
+        )
         activeSourceUri = sourceUri
         activeDocUri = renderedPdfUri
         activeFileName = name
@@ -292,46 +330,98 @@ fun EnhancedPdfViewerContent(
     }
 
     fun switchToTab(tab: DocumentTabEntry) {
-        if (tab.isOfficeConverted && tab.renderedPdfUri == tab.sourceUri) {
-            PdfDocumentSessionManager.launchDocument(context, tab.sourceUri, tab.fileName, isOfficeConverted = true)
-            return
-        }
-        val renderedUri = runCatching { Uri.parse(tab.renderedPdfUri) }.getOrNull()
-        val srcUri = runCatching { Uri.parse(tab.sourceUri) }.getOrNull()
-        if (renderedUri != null && srcUri != null) {
-            // Check if cached converted PDF still exists; if not, re-open via DocumentViewerActivity
-            val missingCache = tab.isOfficeConverted && renderedUri.scheme == "file" &&
-                renderedUri.path?.let { !File(it).exists() } == true
-            if (missingCache) {
-                PdfDocumentSessionManager.launchDocument(context, tab.sourceUri, tab.fileName, isOfficeConverted = true)
-            } else {
-                switchToPdfInPlace(srcUri, renderedUri, tab.fileName, tab.isOfficeConverted, tab.lastPage)
+        scope.launch {
+            val available = withContext(Dispatchers.IO) {
+                PdfDocumentSessionManager.isUriAvailable(context, tab.sourceUri)
             }
-        } else {
-            PdfDocumentSessionManager.launchDocument(context, tab.sourceUri, tab.fileName, tab.isOfficeConverted)
+            if (!available) {
+                PdfDocumentSessionManager.removeTabWithoutHistory(context, tab.sourceUri)
+                Toast.makeText(context, "File is no longer available", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            if (tab.isOfficeConverted && tab.renderedPdfUri == tab.sourceUri) {
+                PdfDocumentSessionManager.launchDocument(context, tab.sourceUri, tab.fileName, isOfficeConverted = true)
+                return@launch
+            }
+            val renderedUri = runCatching { Uri.parse(tab.renderedPdfUri) }.getOrNull()
+            val srcUri = runCatching { Uri.parse(tab.sourceUri) }.getOrNull()
+            if (renderedUri != null && srcUri != null) {
+                // Check if cached converted PDF still exists; if not, re-open via DocumentViewerActivity
+                val missingCache = tab.isOfficeConverted && renderedUri.scheme == "file" &&
+                    renderedUri.path?.let { !File(it).exists() } == true
+                if (missingCache) {
+                    PdfDocumentSessionManager.launchDocument(context, tab.sourceUri, tab.fileName, isOfficeConverted = true)
+                } else {
+                    switchToPdfInPlace(srcUri, renderedUri, tab.fileName, tab.isOfficeConverted, tab.lastPage)
+                }
+            } else {
+                PdfDocumentSessionManager.launchDocument(context, tab.sourceUri, tab.fileName, tab.isOfficeConverted)
+            }
         }
     }
 
     fun closeTabEntry(tab: DocumentTabEntry) {
-        val next = PdfDocumentSessionManager.closeTab(context, tab.sourceUri)
-        if (tab.sourceUri == activeSourceUri.toString()) {
-            if (next != null) {
-                switchToTab(next)
-            } else {
-                onBackPress()
+        val wasActive = tab.sourceUri == activeSourceUri.toString()
+        val firstNext = PdfDocumentSessionManager.closeTab(context, tab.sourceUri)
+        if (!wasActive) return
+        if (firstNext == null) {
+            onBackPress()
+            return
+        }
+        scope.launch {
+            var candidate: DocumentTabEntry? = firstNext
+            while (candidate != null) {
+                val ok = withContext(Dispatchers.IO) {
+                    PdfDocumentSessionManager.isUriAvailable(context, candidate!!.sourceUri)
+                }
+                if (ok) {
+                    val chosen = candidate!!
+                    if (chosen.isOfficeConverted && chosen.renderedPdfUri == chosen.sourceUri) {
+                        PdfDocumentSessionManager.launchDocument(context, chosen.sourceUri, chosen.fileName, isOfficeConverted = true)
+                    } else {
+                        val renderedUri = runCatching { Uri.parse(chosen.renderedPdfUri) }.getOrNull()
+                        val srcUri = runCatching { Uri.parse(chosen.sourceUri) }.getOrNull()
+                        if (renderedUri != null && srcUri != null) {
+                            val missingCache = chosen.isOfficeConverted && renderedUri.scheme == "file" &&
+                                renderedUri.path?.let { !File(it).exists() } == true
+                            if (missingCache) {
+                                PdfDocumentSessionManager.launchDocument(context, chosen.sourceUri, chosen.fileName, isOfficeConverted = true)
+                            } else {
+                                switchToPdfInPlace(srcUri, renderedUri, chosen.fileName, chosen.isOfficeConverted, chosen.lastPage)
+                            }
+                        } else {
+                            PdfDocumentSessionManager.launchDocument(context, chosen.sourceUri, chosen.fileName, chosen.isOfficeConverted)
+                        }
+                    }
+                    return@launch
+                } else {
+                    candidate = PdfDocumentSessionManager.removeTabWithoutHistory(context, candidate!!.sourceUri)
+                }
             }
+            onBackPress()
         }
     }
 
     fun restoreHistoryEntry(entry: DocumentHistoryEntry) {
-        if (entry.isOfficeConverted || PdfDocumentSessionManager.isOfficeFileName(entry.fileName)) {
-            PdfDocumentSessionManager.launchDocument(context, entry.sourceUri, entry.fileName, isOfficeConverted = true)
-        } else {
-            val uri = runCatching { Uri.parse(entry.sourceUri) }.getOrNull()
-            if (uri != null) {
-                switchToPdfInPlace(uri, uri, entry.fileName, isOffice = false, targetPage = entry.lastPage)
+        scope.launch {
+            val available = withContext(Dispatchers.IO) {
+                PdfDocumentSessionManager.isUriAvailable(context, entry.sourceUri)
+            }
+            if (!available) {
+                PdfDocumentSessionManager.removeHistoryEntry(context, entry.sourceUri)
+                Toast.makeText(context, "File is no longer available", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            if (entry.isOfficeConverted || PdfDocumentSessionManager.isOfficeFileName(entry.fileName)) {
+                PdfDocumentSessionManager.launchDocument(context, entry.sourceUri, entry.fileName, isOfficeConverted = true)
             } else {
-                PdfDocumentSessionManager.launchDocument(context, entry.sourceUri, entry.fileName, isOfficeConverted = false)
+                val uri = runCatching { Uri.parse(entry.sourceUri) }.getOrNull()
+                if (uri != null) {
+                    switchToPdfInPlace(uri, uri, entry.fileName, isOffice = false, targetPage = entry.lastPage)
+                } else {
+                    PdfDocumentSessionManager.removeHistoryEntry(context, entry.sourceUri)
+                    Toast.makeText(context, "File is no longer available", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -693,12 +783,14 @@ fun EnhancedPdfViewerContent(
                             val success = if (localFile != null && localFile.exists() && localFile.canWrite()) {
                                 srcFile.copyTo(localFile, overwrite = true)
                                 MediaScannerConnection.scanFile(context, arrayOf(localFile.absolutePath), arrayOf("application/pdf"), null)
+                                com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyFileMutated(localFile)
                                 true
                             } else {
                                 val out = context.contentResolver.openOutputStream(effectiveSourceUri, "rwt")
                                     ?: context.contentResolver.openOutputStream(effectiveSourceUri, "wt")
                                 out?.use { stream ->
                                     srcFile.inputStream().use { input -> input.copyTo(stream) }
+                                    com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyUriMutated(context, effectiveSourceUri)
                                     true
                                 } ?: false
                             }
@@ -731,6 +823,7 @@ fun EnhancedPdfViewerContent(
                             val destFile = File(targetDir, cleanName)
                             srcFile.copyTo(destFile, overwrite = true)
                             MediaScannerConnection.scanFile(context, arrayOf(destFile.absolutePath), arrayOf("application/pdf"), null)
+                            com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyFileMutated(destFile)
                             withContext(Dispatchers.Main) {
                                 hasUnsavedChanges = false
                                 Toast.makeText(context, "Saved copy to ${destFile.parentFile?.name ?: "folder"}: $cleanName", Toast.LENGTH_LONG).show()
@@ -850,6 +943,7 @@ fun EnhancedPdfViewerContent(
                                 arrayOf("application/pdf"),
                                 null
                             )
+                            com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyFileMutated(destFile)
                             withContext(Dispatchers.Main) {
                                 Toast.makeText(
                                     context,
@@ -1046,6 +1140,7 @@ fun EnhancedPdfViewerContent(
             activeSourceUri = activeSourceUri.toString(),
             history = closedHistory,
             showTabsSection = !isLargeLandscape || openTabs.size > 1,
+            isHistoryDisabled = com.techflyers.compose.file.explorer.App.globalClass.preferencesManager.pdfClosedTabHistoryRetentionHours == 0,
             onSelectTab = { tab -> switchToTab(tab) },
             onCloseTab = { tab -> closeTabEntry(tab) },
             onOpenNewDocument = { launchOpenNewDocument() },
@@ -1251,6 +1346,30 @@ fun EnhancedPdfViewerContent(
                     selectedText = null
                     currentSelectionBounds = emptyList()
                     selectionAnchorPoint = null
+                }
+
+                fragment.onDocumentLoadFailed = { failedUri, _ ->
+                    if (failedUri == activeDocUri) {
+                        val failedSourceKey = activeSourceUri.toString()
+                        PdfDocumentSessionManager.removeOpenTabAndHistory(context, failedSourceKey)
+                        val prev = previousTabSnapshot
+                        previousTabSnapshot = null
+                        if (prev != null && prev.renderedPdfUri != failedUri) {
+                            activeSourceUri = prev.sourceUri
+                            activeDocUri = prev.renderedPdfUri
+                            activeFileName = prev.fileName
+                            activeIsOffice = prev.isOffice
+                            activeRenderedByLibreOffice = prev.renderedByLibreOffice
+                            currentWorkingUri = prev.renderedPdfUri
+                            currentPage = prev.currentPage
+                            totalPages = prev.totalPages
+                        }
+                        Toast.makeText(
+                            context,
+                            "File is no longer available or could not be opened",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }
             }
         )

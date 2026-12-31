@@ -10,6 +10,7 @@ import android.system.Os
 import android.system.OsConstants
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.App.Companion.logger
+import com.techflyers.compose.file.explorer.common.PerfTrace
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -48,8 +49,8 @@ class FileNameIndex private constructor(val showHidden: Boolean) :
         limit: Int,
         includeSubdirs: Boolean = true,
         nameMatches: (String) -> Boolean
-    ): List<File> {
-        val match = toFtsMatch(query) ?: return emptyList()
+    ): List<File> = PerfTrace.trace("prism.search.fts") {
+        val match = toFtsMatch(query) ?: return@trace emptyList()
         val hits = ArrayList<File>()
         readableDatabase.rawQuery(
             "SELECT d.path, n.name FROM names n CROSS JOIN dirs d ON d.id = (n.docid >> $DIR_SHIFT) WHERE n.names MATCH ?",
@@ -62,11 +63,11 @@ class FileNameIndex private constructor(val showHidden: Boolean) :
                 if (inScope && nameMatches(name)) hits.add(File(dir, name))
             }
         }
-        return hits
+        hits
     }
 
     /** Re-lists only folders that are new or whose mtime changed, and drops folders that are gone. */
-    private fun refresh() {
+    private fun refresh() = PerfTrace.trace("prism.search.fts.refresh") {
         val root = Environment.getExternalStorageDirectory().absolutePath
         val db = writableDatabase
         val known = HashMap<String, LongArray>() // path -> [id, mtime]; mtime 0 means "not listed yet"

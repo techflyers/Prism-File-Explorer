@@ -572,6 +572,7 @@ private fun LatexViewerScreen(
                             context.contentResolver.openOutputStream(instance.uri, "wt")?.use { out ->
                                 out.write(newText.toByteArray())
                             }
+                            com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyUriMutated(context, instance.uri)
                         } catch (_: Exception) {}
                     }
                     withContext(Dispatchers.Main) {

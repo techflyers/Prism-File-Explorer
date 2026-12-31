@@ -1618,6 +1618,11 @@ private fun StorageDrawerItem(
         label = "storageProgress"
     )
     val freeSize = (device.totalSize - device.usedSize).coerceAtLeast(0L)
+    val barAccentColor = when {
+        device.type == ROOT -> MaterialTheme.colorScheme.outline
+        progress > 0.85f -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.primary
+    }
 
     val deviceIcon = when (device.type) {
         INTERNAL_STORAGE -> Icons.Rounded.Smartphone
@@ -1667,8 +1672,6 @@ private fun StorageDrawerItem(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                 }
-                val barAccentColor = if (progress > 0.85f) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.primary
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1787,11 +1790,7 @@ private fun StorageDrawerItem(
                             .fillMaxWidth()
                             .height(5.dp),
                         strokeCap = StrokeCap.Round,
-                        color = if (progress > 0.85f) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        }
+                        color = barAccentColor
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(

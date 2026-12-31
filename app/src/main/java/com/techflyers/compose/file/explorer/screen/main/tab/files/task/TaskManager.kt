@@ -350,7 +350,7 @@ class TaskManager {
                     break
                 }
 
-                delay(80)
+                delay(160)
             }
         } finally {
             isMonitoring = false
@@ -467,6 +467,19 @@ class TaskManager {
         }
 
         fun updateInfo(progressMonitor: TaskProgressMonitor) {
+            val current = this.progressMonitor
+            if (current != null &&
+                current.status == progressMonitor.status &&
+                current.taskTitle == progressMonitor.taskTitle &&
+                current.processName == progressMonitor.processName &&
+                current.contentName == progressMonitor.contentName &&
+                current.totalContent == progressMonitor.totalContent &&
+                current.remainingContent == progressMonitor.remainingContent &&
+                current.progress == progressMonitor.progress &&
+                current.summary == progressMonitor.summary
+            ) {
+                return
+            }
             this.progressMonitor = TaskProgressMonitor(
                 status = progressMonitor.status,
                 taskTitle = progressMonitor.taskTitle,

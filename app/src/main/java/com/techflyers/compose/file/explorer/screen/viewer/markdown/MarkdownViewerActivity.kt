@@ -6,6 +6,7 @@ import android.print.PrintAttributes
 import android.print.PrintManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.techflyers.compose.file.explorer.common.destroySafely
 import android.widget.Toast
 import androidx.activity.compose.setContent
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
@@ -188,6 +189,7 @@ private fun MarkdownViewerScreen(
                             context.contentResolver.openOutputStream(instance.uri, "wt")?.use { out ->
                                 out.write(newText.toByteArray())
                             }
+                            com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyUriMutated(context, instance.uri)
                         } catch (_: Exception) {}
                     }
                 }
@@ -542,6 +544,10 @@ private fun MarkdownViewerScreen(
                                         webView.loadDataWithBaseURL(baseDir, splitHtml, "text/html", "UTF-8", null)
                                     }
                                 },
+                                onRelease = { webView ->
+                                    if (webViewRef === webView) webViewRef = null
+                                    webView.destroySafely()
+                                },
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -566,12 +572,8 @@ private fun MarkdownViewerScreen(
                     // Dedicated A4 document/sheet print preview layout
                     val isDark = isSystemInDarkTheme()
                     val baseDir = remember(filePath) {
-                        try {
-                            val f = File(filePath)
-                            if (f.exists() && f.parentFile != null) "file://${f.parentFile!!.absolutePath}/" else null
-                        } catch (_: Exception) {
-                            null
-                        }
+                        val parent = filePath.takeIf { it.isNotBlank() }?.let { File(it).parent }
+                        if (!parent.isNullOrEmpty()) "file://$parent/" else null
                     }
                     val printHtml = remember(fileName, sourceContent, isDark) {
                         generatePrintHtml(
@@ -609,17 +611,17 @@ private fun MarkdownViewerScreen(
                                 webView.loadDataWithBaseURL(baseDir, printHtml, "text/html", "UTF-8", null)
                             }
                         },
+                        onRelease = { webView ->
+                            if (webViewRef === webView) webViewRef = null
+                            webView.destroySafely()
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
                     // Markdown rendered preview (mobile style): commonmark-java HTML in a WebView, colored like the app theme
                     val baseDir = remember(filePath) {
-                        try {
-                            val f = File(filePath)
-                            if (f.exists() && f.parentFile != null) "file://${f.parentFile!!.absolutePath}/" else null
-                        } catch (_: Exception) {
-                            null
-                        }
+                        val parent = filePath.takeIf { it.isNotBlank() }?.let { File(it).parent }
+                        if (!parent.isNullOrEmpty()) "file://$parent/" else null
                     }
                     val mobileHtml = remember(sourceContent, textColor, linkColor, surfaceColor) {
                         generateMobileHtml(sourceContent, textColor, linkColor, surfaceColor)
@@ -646,6 +648,10 @@ private fun MarkdownViewerScreen(
                                 webView.tag = mobileHtml
                                 webView.loadDataWithBaseURL(baseDir, mobileHtml, "text/html", "UTF-8", null)
                             }
+                        },
+                        onRelease = { webView ->
+                            if (webViewRef === webView) webViewRef = null
+                            webView.destroySafely()
                         },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -699,12 +705,10 @@ private fun printMarkdownDocument(context: Context, fileName: String, content: S
         }
         val html = generatePrintHtml(fileName, content, isScreenPreview = false)
 
-        val baseDir = try {
-            val f = File(sourcePath)
-            if (f.exists() && f.parentFile != null) "file://${f.parentFile!!.absolutePath}/" else null
-        } catch (_: Exception) {
-            null
-        }
+        val baseDir = sourcePath.takeIf { it.isNotBlank() }
+            ?.let { File(it).parent }
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { "file://$it/" }
 
         webView.webViewClient = object : ExternalLinkWebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -713,15 +717,50 @@ private fun printMarkdownDocument(context: Context, fileName: String, content: S
                     android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED)
                 )
                 webView.layout(0, 0, 794, webView.measuredHeight.coerceAtLeast(1123))
-                val printAdapter = webView.createPrintDocumentAdapter(jobName)
+                val delegate = webView.createPrintDocumentAdapter(jobName)
+                val cleanupAdapter = object : android.print.PrintDocumentAdapter() {
+                    override fun onStart() = delegate.onStart()
+                    override fun onLayout(
+                        oldAttributes: PrintAttributes?,
+                        newAttributes: PrintAttributes?,
+                        cancellationSignal: android.os.CancellationSignal?,
+                        callback: LayoutResultCallback?,
+                        extras: android.os.Bundle?
+                    ) = delegate.onLayout(oldAttributes, newAttributes, cancellationSignal, callback, extras)
+
+                    override fun onWrite(
+                        pages: Array<out android.print.PageRange>?,
+                        destination: android.os.ParcelFileDescriptor?,
+                        cancellationSignal: android.os.CancellationSignal?,
+                        callback: WriteResultCallback?
+                    ) = delegate.onWrite(pages, destination, cancellationSignal, callback)
+
+                    override fun onFinish() {
+                        try {
+                            delegate.onFinish()
+                        } finally {
+                            webView.destroySafely()
+                        }
+                    }
+                }
                 val printAttributes = PrintAttributes.Builder()
                     .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
                     .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
                     .build()
-                printManager.print(jobName, printAdapter, printAttributes)
+                try {
+                    printManager.print(jobName, cleanupAdapter, printAttributes)
+                } catch (e: Exception) {
+                    webView.destroySafely()
+                    throw e
+                }
             }
         }
-        webView.loadDataWithBaseURL(baseDir, html, "text/html", "UTF-8", null)
+        try {
+            webView.loadDataWithBaseURL(baseDir, html, "text/html", "UTF-8", null)
+        } catch (e: Exception) {
+            webView.destroySafely()
+            throw e
+        }
     } catch (e: Exception) {
         e.printStackTrace()
         Toast.makeText(context, "Print error: ${e.message}", Toast.LENGTH_SHORT).show()

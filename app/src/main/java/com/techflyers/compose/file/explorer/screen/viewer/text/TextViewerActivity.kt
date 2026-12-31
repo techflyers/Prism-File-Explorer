@@ -42,6 +42,8 @@ import io.github.rosemoe.sora.event.PublishSearchResultEvent
 import io.github.rosemoe.sora.event.SelectionChangeEvent
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.subscribeAlways
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class TextViewerActivity : ViewerActivity() {
     private lateinit var codeEditor: CodeEditor
@@ -64,7 +66,6 @@ class TextViewerActivity : ViewerActivity() {
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         val symbols = remember { mutableStateListOf<SymbolHolder>() }
-                        val activityScope = rememberCoroutineScope()
 
                         BackHandler(
                             textViewerInstance.requireSave
@@ -90,13 +91,15 @@ class TextViewerActivity : ViewerActivity() {
                         LaunchedEffect(Unit) {
                             // Temporary solution to prevent OOM exception. Text Editor needs to be refactored to handle large files.
                             val maxFileSizeBytes = 15 * 1024 * 1024 // 15 MB limit
-                            val fileSize = try {
-                                contentResolver.openFileDescriptor(textViewerInstance.uri, "r")
-                                    ?.use { pfd ->
-                                        pfd.statSize
-                                    } ?: 0L
-                            } catch (_: Exception) {
-                                0L
+                            val fileSize = withContext(Dispatchers.IO) {
+                                try {
+                                    contentResolver.openFileDescriptor(textViewerInstance.uri, "r")
+                                        ?.use { pfd ->
+                                            pfd.statSize
+                                        } ?: 0L
+                                } catch (_: Exception) {
+                                    0L
+                                }
                             }
 
                             if (fileSize > maxFileSizeBytes) {
@@ -105,7 +108,7 @@ class TextViewerActivity : ViewerActivity() {
                                 return@LaunchedEffect
                             }
 
-                            textViewerInstance.readContent(scope = activityScope) {
+                            textViewerInstance.readContent(scope = textViewerInstance.scope) {
                                 codeEditor.apply {
                                     setText(textViewerInstance.content, false, null)
                                     subscribeAlways<SelectionChangeEvent> {
@@ -135,7 +138,10 @@ class TextViewerActivity : ViewerActivity() {
                                 textViewerInstance.changeFontStyle(codeEditor)
                             }
 
-                            symbols.addAll(textViewerInstance.updateSymbols())
+                            val loadedSymbols = withContext(Dispatchers.IO) {
+                                textViewerInstance.updateSymbols()
+                            }
+                            symbols.addAll(loadedSymbols)
                         }
 
                         LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -180,7 +186,12 @@ class TextViewerActivity : ViewerActivity() {
                                 currentScope = textViewerInstance.activeLanguageType.textmateScope,
                                 onAutoDetect = { textViewerInstance.autoDetectLanguageForEditor(codeEditor) },
                                 onSelectLanguage = { selectedType ->
-                                    textViewerInstance.applyFileType(codeEditor, selectedType, autoDetected = false)
+                                    textViewerInstance.applyFileType(
+                                        codeEditor,
+                                        selectedType,
+                                        autoDetected = false,
+                                        allowLargeFileHighlight = true
+                                    )
                                 },
                                 onDismiss = { textViewerInstance.showLanguageSelectorDialog = false }
                             )

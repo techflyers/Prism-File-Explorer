@@ -3,6 +3,7 @@ package com.techflyers.compose.file.explorer.screen.viewer.html
 import android.net.Uri
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.techflyers.compose.file.explorer.common.destroySafely
 import androidx.activity.compose.setContent
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
 import androidx.compose.foundation.layout.Box
@@ -101,6 +102,7 @@ private fun HtmlViewerScreen(
     onBackPress: () -> Unit
 ) {
     var sourceContent by remember { mutableStateOf("") }
+    var fileExists by remember { mutableStateOf(false) }
     var showSource by remember { mutableStateOf(false) }
     var showMetadataSheet by remember { mutableStateOf(false) }
     var searchVisible by remember { mutableStateOf(false) }
@@ -122,8 +124,10 @@ private fun HtmlViewerScreen(
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             try {
-                val file = File(filePath)
-                if (file.exists()) {
+                val file = if (filePath.isNotBlank()) File(filePath) else null
+                val exists = file?.exists() == true
+                fileExists = exists
+                if (exists && file != null) {
                     sourceContent = file.readText()
                 } else {
                     context.contentResolver.openInputStream(instance.uri)?.use { stream ->
@@ -159,6 +163,7 @@ private fun HtmlViewerScreen(
                             context.contentResolver.openOutputStream(instance.uri, "wt")?.use { out ->
                                 out.write(newText.toByteArray())
                             }
+                            com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyUriMutated(context, instance.uri)
                         } catch (_: Exception) {}
                     }
                 }
@@ -349,18 +354,25 @@ private fun HtmlViewerScreen(
                             }
                         },
                         update = { webView ->
-                            val file = File(filePath)
-                            if (file.exists()) {
-                                webView.loadUrl("file://${file.absolutePath}")
-                            } else {
-                                webView.loadDataWithBaseURL(
-                                    null,
-                                    sourceContent,
-                                    "text/html",
-                                    "UTF-8",
-                                    null
-                                )
+                            val targetKey = Triple(filePath, fileExists, sourceContent)
+                            if (webView.tag != targetKey) {
+                                webView.tag = targetKey
+                                if (fileExists && filePath.isNotBlank()) {
+                                    webView.loadUrl("file://$filePath")
+                                } else {
+                                    webView.loadDataWithBaseURL(
+                                        null,
+                                        sourceContent,
+                                        "text/html",
+                                        "UTF-8",
+                                        null
+                                    )
+                                }
                             }
+                        },
+                        onRelease = { webView ->
+                            if (webViewRef === webView) webViewRef = null
+                            webView.destroySafely()
                         },
                         modifier = Modifier.fillMaxSize()
                     )

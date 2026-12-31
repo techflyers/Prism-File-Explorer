@@ -30,6 +30,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +70,20 @@ fun TypeFilterRibbon(tab: FilesTab) {
     }
     val configuredFilters = remember(prefs.generalFiltersConfigJson, prefs.filterConfigVersion) {
         FilterConfigManager.getGeneralFilters().filter { it.isEnabled }
+    }
+    val textFilterEnabled = remember(configuredFilters) {
+        configuredFilters.any { it.isTextFilter() }
+    }
+    LaunchedEffect(textFilterEnabled) {
+        if (!textFilterEnabled && (tab.showTextFilterBar || tab.filterQuery.isNotBlank())) {
+            tab.showTextFilterBar = false
+            if (tab.filterQuery.isNotBlank()) {
+                tab.filterQuery = ""
+                tab.updateContentSnapshot()
+                tab.pruneSelectionToVisible()
+                tab.requestHomeToolbarUpdate()
+            }
+        }
     }
 
     if (showCustomTimeDialog) {
@@ -165,27 +180,26 @@ fun TypeFilterRibbon(tab: FilesTab) {
             )
         }
 
-        item(key = "text_filter_toggle") {
-            val isTextFilterActive = tab.showTextFilterBar || tab.filterQuery.isNotBlank()
-            CompactFilterChip(
-                label = if (tab.filterQuery.isNotBlank()) "Filter: ${tab.filterQuery}" else "Filter",
-                selected = isTextFilterActive,
-                onClick = {
-                    tab.showTextFilterBar = !tab.showTextFilterBar
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = "Filter by text",
-                        modifier = Modifier.size(14.dp),
-                        tint = if (isTextFilterActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            )
-        }
-
         items(configuredFilters, key = { it.id }) { filterItem ->
-            if (filterItem.isTimeFilter()) {
+            if (filterItem.isTextFilter()) {
+                val isTextFilterActive = tab.showTextFilterBar || tab.filterQuery.isNotBlank()
+                CompactFilterChip(
+                    label = if (tab.filterQuery.isNotBlank()) "${filterItem.name}: ${tab.filterQuery}" else filterItem.name,
+                    selected = isTextFilterActive,
+                    onClick = {
+                        tab.showTextFilterBar = !tab.showTextFilterBar
+                    },
+                    onLongClick = { showCustomizeDialog = true },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Filter by text",
+                            modifier = Modifier.size(14.dp),
+                            tint = if (isTextFilterActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                )
+            } else if (filterItem.isTimeFilter()) {
                 val isTimeActive = activeTimeFilter != TimeFilterOption.ALL || activeCustomHours != null
                 val timeLabel = when {
                     activeCustomHours != null -> {

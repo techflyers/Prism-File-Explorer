@@ -1,5 +1,6 @@
 package com.techflyers.compose.file.explorer.utils
 
+import com.techflyers.compose.file.explorer.common.destroySafely
 import android.content.Context
 import android.graphics.pdf.PdfDocument
 import android.os.Bundle
@@ -173,7 +174,7 @@ internal object DocxWebRenderer {
         }
 
         val completed = runCatching { latch.await(TimeoutSeconds, TimeUnit.SECONDS) }.getOrDefault(false)
-        main.post { runCatching { webView?.destroy() } }
+        main.post { webView?.destroySafely() }
 
         if (!completed || !succeeded.get()) {
             runCatching { if (outFile.exists()) outFile.delete() }

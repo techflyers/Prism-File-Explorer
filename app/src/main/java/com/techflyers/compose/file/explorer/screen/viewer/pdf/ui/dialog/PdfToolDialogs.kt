@@ -65,6 +65,9 @@ private fun uniquePdf(dir: File, name: String): File =
 
 private fun announceSaved(context: Context, files: List<File>) {
     MediaScannerConnection.scanFile(context, files.map { it.absolutePath }.toTypedArray(), null, null)
+    files.forEach {
+        com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyFileMutated(it)
+    }
     val where = files.first().parentFile?.name ?: "folder"
     val what = if (files.size == 1) files.first().name else "${files.size} files"
     Toast.makeText(context, "Saved to $where: $what", Toast.LENGTH_LONG).show()

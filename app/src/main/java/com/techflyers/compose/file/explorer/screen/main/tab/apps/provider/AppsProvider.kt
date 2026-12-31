@@ -6,45 +6,36 @@ import android.content.pm.PackageManager
 import android.os.Build
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.R
+import com.techflyers.compose.file.explorer.common.PerfTrace
 import com.techflyers.compose.file.explorer.common.emptyString
 import com.techflyers.compose.file.explorer.common.isNot
 import com.techflyers.compose.file.explorer.screen.main.tab.apps.holder.AppHolder
 import java.io.File
 import java.util.Date
 
-suspend fun getInstalledApps(context: Context): List<AppHolder> {
+suspend fun getInstalledApps(context: Context): List<AppHolder> = PerfTrace.trace("prism.apps.getInstalledApps") {
     val packageManager = context.packageManager
     val packages = try {
+        // Avoid GET_PERMISSIONS on bulk queries (prevents TransactionTooLargeException / Binder overhead).
+        // AppInfoBottomSheet loads permissions lazily for the single inspected app.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            packageManager.getInstalledPackages(
-                PackageManager.PackageInfoFlags.of(
-                    PackageManager.GET_PERMISSIONS.toLong()
-                )
-            )
+            packageManager.getInstalledPackages(PackageManager.PackageInfoFlags.of(0L))
         } else {
             @Suppress("DEPRECATION")
-            packageManager.getInstalledPackages(
-                PackageManager.GET_PERMISSIONS
-            )
+            packageManager.getInstalledPackages(0)
         }
     } catch (_: Exception) {
-        // Fallback if bulk query encounters TransactionTooLargeException
         try {
             packageManager.getInstalledApplications(0).mapNotNull { appInfo ->
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         packageManager.getPackageInfo(
                             appInfo.packageName,
-                            PackageManager.PackageInfoFlags.of(
-                                PackageManager.GET_PERMISSIONS.toLong()
-                            )
+                            PackageManager.PackageInfoFlags.of(0L)
                         )
                     } else {
                         @Suppress("DEPRECATION")
-                        packageManager.getPackageInfo(
-                            appInfo.packageName,
-                            PackageManager.GET_PERMISSIONS
-                        )
+                        packageManager.getPackageInfo(appInfo.packageName, 0)
                     }
                 } catch (_: Exception) { null }
             }
@@ -53,7 +44,7 @@ suspend fun getInstalledApps(context: Context): List<AppHolder> {
         }
     }
 
-    return packages.mapNotNull { packageInfo ->
+    packages.mapNotNull { packageInfo ->
         try {
             val appInfo = packageInfo.applicationInfo ?: return@mapNotNull null
             createAppHolder(packageManager, packageInfo, appInfo)

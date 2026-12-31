@@ -4,11 +4,17 @@ import android.net.Uri
 import android.provider.MediaStore
 import android.os.Bundle
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.lifecycleScope
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.base.BaseActivity
+import com.techflyers.compose.file.explorer.common.PerfTrace
 import com.techflyers.compose.file.explorer.common.emptyString
 import com.techflyers.compose.file.explorer.common.randomString
+import com.techflyers.compose.file.explorer.common.resolveUriToPath
 import com.techflyers.compose.file.explorer.screen.main.tab.home.HomeTab
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import java.io.File
 
 abstract class ViewerActivity : BaseActivity() {
     private var uri: Uri? = null
@@ -39,6 +45,27 @@ abstract class ViewerActivity : BaseActivity() {
 
         uri = incomingUri
 
+        // Record last opened file for non-PDF/Document viewers (PDF & Document viewers record
+        // their resolved/cached URI in EnhancedPdfViewerContent after copying external URIs).
+        val activityClass = this::class.java
+        if (activityClass != com.techflyers.compose.file.explorer.screen.viewer.pdf.PdfViewerActivity::class.java &&
+            activityClass != com.techflyers.compose.file.explorer.screen.viewer.document.DocumentViewerActivity::class.java
+        ) {
+            val extraPath = intent.getStringExtra("extra_file_path")
+            lifecycleScope.launch(Dispatchers.IO) {
+                val resolvedPath = resolveUriToPath(this@ViewerActivity, incomingUri, extraPath)
+                val targetFile = resolvedPath.takeIf { it.isNotBlank() }?.let(::File)
+                    ?.takeIf { it.isFile && it.canRead() }
+                val recordUri = targetFile?.let { Uri.fromFile(it) } ?: incomingUri
+                LauncherViewerShortcuts.recordLastOpenedForActivity(
+                    context = this@ViewerActivity,
+                    activityClass = activityClass,
+                    uri = recordUri,
+                    fileName = targetFile?.name
+                )
+            }
+        }
+
         if (savedInstanceState != null) {
             uid = savedInstanceState.getString("uid", String.randomString(12))
         }
@@ -50,7 +77,9 @@ abstract class ViewerActivity : BaseActivity() {
         val instance = globalClass.viewersManager.instances.find { it.id == uid }
 
         if (instance == null) {
-            val newInstance = onCreateNewInstance(uri!!, uid)
+            val newInstance = PerfTrace.trace({ "prism.viewer.${this::class.java.simpleName}.create" }) {
+                onCreateNewInstance(uri!!, uid)
+            }
             currentInstance = newInstance
             globalClass.viewersManager.instances.add(newInstance)
         } else {
@@ -93,10 +122,15 @@ abstract class ViewerActivity : BaseActivity() {
             globalClass.mainActivityManager.state.value.tabs
                 .filterIsInstance<HomeTab>()
                 .forEach { it.removeRecentFile(path) }
+            com.techflyers.compose.file.explorer.screen.viewer.pdf.PdfDocumentSessionManager.onFileDeleted(this, path)
+            com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyFileMutated(java.io.File(path))
+            globalClass.mainActivityManager.refreshAllTabs()
         }
     }
 
     override fun onPermissionGranted() {
-        onReady(currentInstance!!)
+        PerfTrace.trace({ "prism.viewer.${this::class.java.simpleName}.onReady" }) {
+            onReady(currentInstance!!)
+        }
     }
 }

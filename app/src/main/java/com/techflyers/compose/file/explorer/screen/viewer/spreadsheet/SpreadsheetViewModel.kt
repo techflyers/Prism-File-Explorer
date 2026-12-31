@@ -87,11 +87,19 @@ class SpreadsheetViewModel : ViewModel() {
                     if (isOldXls) {
                         // Old binary .xls: LibreOffice turns it into .xlsx, which the full viewer reads.
                         com.techflyers.compose.file.explorer.office.OfficeEngine.tryConvertToXlsx(context, local, name)
-                            ?.inputStream()?.use { XlsxReader.read(it) }
+                            ?.let { XlsxReader.read(it) }
                             // Read-only: saving patches the source file, which is still the binary .xls.
                             ?.let { XlsxWorkbook(it.sheets, it.styles, it.sharedStrings, editable = false) }
-                    } else if (isLegacy) fromLegacy(SpreadsheetParser.parse(context, local))
-                    else context.contentResolver.openInputStream(local)?.use { XlsxReader.read(it) }
+                    } else if (isLegacy) {
+                        val delim = if (name.lowercase().endsWith(".tsv")) '\t' else ','
+                        context.contentResolver.openInputStream(local)?.use { stream ->
+                            fromCsvStream(stream, delim)
+                        }
+                    } else if (local.scheme == "file" && !local.path.isNullOrEmpty()) {
+                        XlsxReader.read(File(local.path!!))
+                    } else {
+                        context.contentResolver.openInputStream(local)?.use { XlsxReader.read(it) }
+                    }
                 }.getOrNull()
                 book to local
             }
@@ -102,6 +110,41 @@ class SpreadsheetViewModel : ViewModel() {
                 UiState(fileName = name, fileUri = localUri, sourceUri = uri, sourceFilePath = resolvedPath, workbook = wb, isLoading = false)
             }
         }
+    }
+
+    /** Stream CSV/TSV directly into an [XlsxWorkbook] without building intermediate Sheet copies. */
+    private fun fromCsvStream(stream: java.io.InputStream, delimiter: Char): XlsxWorkbook? {
+        val sheet = XlsxSheet("Sheet 1", "legacy0")
+        var rowNo = 0
+        SpreadsheetParser.forEachCsvRow(stream, delimiter) { row ->
+            val rd = com.techflyers.compose.file.explorer.utils.xlsx.RowData()
+            var hasCell = false
+            for (c in row.indices) {
+                val v = row[c]
+                if (v.isNotEmpty()) {
+                    rd.cells[c] = CellData(if (looksNumeric(v) && v.toDoubleOrNull() != null) "" else "inlineStr", v, 0)
+                    hasCell = true
+                }
+            }
+            if (hasCell) {
+                sheet.rows[rowNo] = rd
+            }
+            rowNo++
+        }
+        if (sheet.rows.isEmpty()) return null
+        return XlsxWorkbook(listOf(sheet), StyleTable.empty(), emptyList(), editable = false)
+    }
+
+    private fun looksNumeric(s: String): Boolean {
+        if (s.isEmpty()) return false
+        var idx = 0
+        val first = s[0]
+        if (first == '-' || first == '+') {
+            if (s.length == 1) return false
+            idx = 1
+        }
+        val ch = s[idx]
+        return ch in '0'..'9' || ch == '.'
     }
 
     /** Legacy .xls / .csv / .tsv: values only, read-only. */
@@ -115,7 +158,7 @@ class SpreadsheetViewModel : ViewModel() {
                         if (v.isNotEmpty()) {
                             val col = XlsxRefs.colIndex(s.labelAt(c)).coerceAtLeast(0)
                             xs.rows.getOrPut(rowNo) { com.techflyers.compose.file.explorer.utils.xlsx.RowData() }.cells[col] =
-                                CellData(if (v.toDoubleOrNull() != null) "" else "inlineStr", v, 0)
+                                CellData(if (looksNumeric(v) && v.toDoubleOrNull() != null) "" else "inlineStr", v, 0)
                         }
                     }
                 }
@@ -320,6 +363,7 @@ class SpreadsheetViewModel : ViewModel() {
                                 }
                             }
                             android.media.MediaScannerConnection.scanFile(context, arrayOf(realFile.absolutePath), null, null)
+                            com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyFileMutated(realFile)
                             true
                         } else {
                             writeWithBackup(context, dest, patched)
@@ -343,6 +387,13 @@ class SpreadsheetViewModel : ViewModel() {
                         }
                         st.sourceUri?.path?.let { path ->
                             com.techflyers.compose.file.explorer.screen.main.tab.files.service.VaultService.syncTempFileIfNeeded(context, File(path))
+                        }
+                        if (target != null) {
+                            com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyUriMutated(context, target)
+                        } else if (!st.sourceFilePath.isNullOrEmpty()) {
+                            com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyFileMutated(File(st.sourceFilePath))
+                        } else {
+                            com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyUriMutated(context, dest)
                         }
                         SaveResult.Saved
                     } else if (target == null) SaveResult.NeedsSaveAs else SaveResult.Failed("Couldn't save to that location.")

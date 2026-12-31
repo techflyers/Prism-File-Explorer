@@ -118,7 +118,11 @@ class FileExplorerLogger(
         }
     }
 
+    private val breadcrumbRing = ArrayDeque<String>(80)
     private val fileLock = Any()
+    private val breadcrumbExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "prism-breadcrumb-io").apply { isDaemon = true }
+    }
     private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
     private val fileDateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
 
@@ -135,14 +139,20 @@ class FileExplorerLogger(
     }
 
     /**
-     * Synchronously appends a lightweight diagnostic breadcrumb to disk so native crashes
-     * or sudden process kills still leave behind the exact last startup step.
+     * Asynchronously appends a lightweight diagnostic breadcrumb to disk in strict FIFO order
+     * so startup/UI callers never block on main-thread disk I/O.
      */
     fun recordBreadcrumb(tag: String, message: String) {
         val line = "[${formatFileTimestamp()}] [$tag] $message\n"
         Log.i(LOG_TAG, "[$tag] $message")
-        synchronized(fileLock) {
-            runCatching { appendBreadcrumbToDir(crashDir(), line) }
+        synchronized(breadcrumbRing) {
+            if (breadcrumbRing.size >= 80) breadcrumbRing.removeFirst()
+            breadcrumbRing.addLast(line.trimEnd('\n'))
+        }
+        breadcrumbExecutor.execute {
+            synchronized(fileLock) {
+                runCatching { appendBreadcrumbToDir(crashDir(), line) }
+            }
         }
     }
 
@@ -162,7 +172,9 @@ class FileExplorerLogger(
             appendLine("Thread: ${thread.name} (id=${thread.id})")
             appendLine()
             appendLine(exception.stackTraceToString())
-            val breadcrumbs = readBreadcrumbsInternal()
+            val breadcrumbs = synchronized(breadcrumbRing) {
+                if (breadcrumbRing.isNotEmpty()) breadcrumbRing.joinToString("\n") else ""
+            }.ifBlank { readBreadcrumbsInternal() }
             if (breadcrumbs.isNotBlank()) {
                 appendLine()
                 appendLine("=== Recent Startup Breadcrumbs ===")

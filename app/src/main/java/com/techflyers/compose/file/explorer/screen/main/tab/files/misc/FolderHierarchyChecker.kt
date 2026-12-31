@@ -6,6 +6,20 @@ import java.io.File
 object FolderHierarchyChecker {
     private val emptyWithinCache = LruCache<String, Boolean>(1000)
 
+    init {
+        if (com.techflyers.compose.file.explorer.App.isInitialized) {
+            com.techflyers.compose.file.explorer.App.globalClass.registerTrimCallback(::trimMemory)
+        }
+    }
+
+    fun trimMemory(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            emptyWithinCache.evictAll()
+        } else {
+            emptyWithinCache.trimToSize((emptyWithinCache.size() / 2).coerceAtLeast(0))
+        }
+    }
+
     /**
      * Recursively checks whether the given directory contains any files (depth-first search).
      * Returns true as soon as any file (excluding metadata.json) is encountered.

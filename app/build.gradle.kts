@@ -216,6 +216,13 @@ android {
     }
 }
 
+if (providers.gradleProperty("prism.composeReports").orNull?.toBoolean() == true) {
+    composeCompiler {
+        metricsDestination = layout.buildDirectory.dir("compose-metrics")
+        reportsDestination = layout.buildDirectory.dir("compose-reports")
+    }
+}
+
 dependencies {
     "baselineProfile"(project(":baselineprofile"))
     implementation(libs.androidx.profileinstaller)
@@ -394,6 +401,9 @@ dependencies {
     implementation("dev.rikka.shizuku:provider:13.1.5")
 
     testImplementation("junit:junit:4.13.2")
+    if (providers.gradleProperty("prism.leakcanary").orNull?.toBoolean() == true) {
+        debugImplementation("com.squareup.leakcanary:leakcanary-android:2.14")
+    }
 }
 
 configurations.all {

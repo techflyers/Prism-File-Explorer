@@ -619,11 +619,17 @@ class ImageEditorActivity : ViewerActivity() {
                 } finally {
                     if (toCompress !== bitmap) toCompress.recycle()
                 }
-                if (compressed) return Pair(true, ext)
+                if (compressed) {
+                    StorageProvider.notifyUriMutated(context, uri)
+                    return Pair(true, ext)
+                }
             }
             if (MagickEngine.isEngineAvailable(context)) {
                 val res = MagickEngine.encodeBitmapToUri(context, bitmap, uri, ext, quality = 95)
-                if (res.success) return Pair(true, ext)
+                if (res.success) {
+                    StorageProvider.notifyUriMutated(context, uri)
+                    return Pair(true, ext)
+                }
                 return Pair(false, res.error ?: "ImageMagick URI write failed")
             }
             Pair(false, "Unsupported URI save format .$ext")

@@ -65,6 +65,11 @@ fun StorageDeviceView(
         animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
         label = "storageProgress"
     )
+    val accentColor = when {
+        storageDevice.type == ROOT -> MaterialTheme.colorScheme.outline
+        progress > 0.85f -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.primary
+    }
 
     Row(
         modifier = Modifier
@@ -128,11 +133,7 @@ fun StorageDeviceView(
                         text = stringResource(R.string.free_storage, free.toFormattedSize()),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (progress > 0.85f) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        }
+                        color = accentColor
                     )
                 }
             }
@@ -144,11 +145,7 @@ fun StorageDeviceView(
                         .height(6.dp),
                     progress = { animatedProgress },
                     strokeCap = StrokeCap.Round,
-                    color = if (progress > 0.85f) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
+                    color = accentColor,
                     trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                 )
                 Spacer(modifier = Modifier.height(4.dp))

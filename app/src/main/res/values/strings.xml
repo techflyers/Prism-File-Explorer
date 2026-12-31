@@ -945,4 +945,6 @@
     <string name="shizuku_action_authorize">Authorize</string>
     <string name="shizuku_action_open_manager">Open %1$s</string>
     <string name="shizuku_action_settings">Settings</string>
+    <string name="shortcut_all_viewers_short">Viewers</string>
+    <string name="shortcut_all_viewers_long">All Viewers</string>
 </resources>

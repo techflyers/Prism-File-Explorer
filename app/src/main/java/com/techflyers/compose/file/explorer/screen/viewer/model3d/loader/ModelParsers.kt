@@ -27,21 +27,62 @@ object ModelParsers {
 
     private val json = Json { ignoreUnknownKeys = true }
 
+    internal fun readFileToDirectBuffer(file: File): ByteBuffer {
+        val size = file.length()
+        require(size in 0..Int.MAX_VALUE.toLong()) { "3D model file is too large to map into memory (${size} bytes)" }
+        val buf = ByteBuffer.allocateDirect(size.toInt())
+        FileInputStream(file).channel.use { ch ->
+            while (buf.hasRemaining()) {
+                if (ch.read(buf) == -1) break
+            }
+        }
+        buf.flip()
+        return buf
+    }
+
+    private fun readExternalGltfResources(gltfJsonText: String, baseDir: File?): Map<String, ByteBuffer> {
+        if (baseDir == null) return emptyMap()
+        return runCatching {
+            val root = json.parseToJsonElement(gltfJsonText).jsonObject
+            val out = LinkedHashMap<String, ByteBuffer>()
+            val canonicalBase = baseDir.canonicalFile
+            fun loadUri(uri: String) {
+                if (uri.isBlank() || uri.startsWith("data:") || uri in out) return
+                val decoded = runCatching { java.net.URLDecoder.decode(uri, "UTF-8") }.getOrDefault(uri)
+                val target = File(baseDir, decoded).canonicalFile
+                if (target.path.startsWith(canonicalBase.path + File.separator) && target.isFile) {
+                    out[uri] = readFileToDirectBuffer(target)
+                }
+            }
+            root["buffers"]?.jsonArray?.forEach { el ->
+                el.jsonObject["uri"]?.jsonPrimitive?.content?.let(::loadUri)
+            }
+            root["images"]?.jsonArray?.forEach { el ->
+                el.jsonObject["uri"]?.jsonPrimitive?.content?.let(::loadUri)
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
     fun loadModel(file: File): LoadedModelPayload {
         val ext = file.extension.lowercase()
         return when (ext) {
             "glb" -> {
-                val bytes = file.readBytes()
-                val buf = ByteBuffer.allocateDirect(bytes.size).put(bytes).apply { flip() }
-                val stats = inspectGlbBytes(bytes)
+                val buf = readFileToDirectBuffer(file)
+                val stats = inspectGlbBuffer(buf)
+                buf.position(0)
                 LoadedModelPayload("GLB", true, buf, file.parentFile, stats)
             }
 
             "gltf" -> {
-                val bytes = file.readBytes()
-                val buf = ByteBuffer.allocateDirect(bytes.size).put(bytes).apply { flip() }
-                val stats = inspectGltfJson(bytes.toString(Charsets.UTF_8))
-                LoadedModelPayload("glTF", true, buf, file.parentFile, stats)
+                val buf = readFileToDirectBuffer(file)
+                val copy = ByteArray(buf.remaining())
+                buf.get(copy)
+                buf.position(0)
+                val jsonText = copy.toString(Charsets.UTF_8)
+                val stats = inspectGltfJson(jsonText)
+                val externalResources = readExternalGltfResources(jsonText, file.parentFile)
+                LoadedModelPayload("glTF", true, buf, file.parentFile, stats, externalResources)
             }
 
             "obj" -> {
@@ -84,13 +125,14 @@ object ModelParsers {
         if (!file.isFile || file.length() <= 0L) return null
         return runCatching {
             when (val ext = file.extension.lowercase()) {
-                "glb" -> inspectGlbBytes(file.readBytes())
+                "glb" -> inspectGlbHeaderFromFile(file)
                 "gltf" -> if (file.length() < 12 * 1024 * 1024) inspectGltfJson(file.readText()) else ModelStats("glTF", 0, 0, 0, false)
                 "stl" -> {
-                    val header = ByteArray(minOf(file.length().toInt(), 4096))
+                    val header = ByteArray(minOf(file.length(), 4096L).toInt())
                     FileInputStream(file).use { it.read(header) }
-                    val looksAscii = header.toString(Charsets.UTF_8).trimStart().startsWith("solid") &&
-                        "facet normal" in header.toString(Charsets.UTF_8)
+                    val headerText = header.toString(Charsets.UTF_8)
+                    val looksAscii = headerText.trimStart().startsWith("solid") &&
+                        "facet normal" in headerText
                     if (!looksAscii && file.length() >= 84L) {
                         val tris = ByteBuffer.wrap(header, 80, 4).order(ByteOrder.LITTLE_ENDIAN).int
                         ModelStats("STL (Binary)", tris * 3, tris, 1, false)
@@ -112,21 +154,56 @@ object ModelParsers {
         }.getOrNull()
     }
 
-    internal fun inspectGlbBytes(bytes: ByteArray): ModelStats {
-        if (bytes.size < 20) return ModelStats("GLB", 0, 0, 0, false)
-        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        val magic = bb.int
-        val version = bb.int
-        bb.int // total length
+    private fun inspectGlbHeaderFromFile(file: File): ModelStats {
+        val len = file.length()
+        if (len < 20L) return ModelStats("GLB", 0, 0, 0, false)
+        FileInputStream(file).use { fis ->
+            val header = ByteArray(20)
+            var readTotal = 0
+            while (readTotal < header.size) {
+                val r = fis.read(header, readTotal, header.size - readTotal)
+                if (r <= 0) return ModelStats("GLB", 0, 0, 0, false)
+                readTotal += r
+            }
+            val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+            val magic = bb.int
+            val version = bb.int
+            bb.int // total length
+            if (magic != 0x46546C67 || version != 2) return ModelStats("GLB", 0, 0, 0, false)
+            val chunkLen = bb.int
+            val chunkType = bb.int
+            if (chunkType != 0x4E4F534A || chunkLen <= 0 || 20L + chunkLen > len || chunkLen > 32 * 1024 * 1024) {
+                return ModelStats("GLB", 0, 0, 0, false)
+            }
+            val jsonBytes = ByteArray(chunkLen)
+            readTotal = 0
+            while (readTotal < chunkLen) {
+                val r = fis.read(jsonBytes, readTotal, chunkLen - readTotal)
+                if (r <= 0) return ModelStats("GLB", 0, 0, 0, false)
+                readTotal += r
+            }
+            return inspectGltfJson(String(jsonBytes, Charsets.UTF_8), formatLabel = "GLB (glTF 2.0)")
+        }
+    }
+
+    internal fun inspectGlbBuffer(buffer: ByteBuffer): ModelStats {
+        val slice = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+        if (slice.remaining() < 20) return ModelStats("GLB", 0, 0, 0, false)
+        val magic = slice.int
+        val version = slice.int
+        slice.int // total length
         if (magic != 0x46546C67 || version != 2) return ModelStats("GLB", 0, 0, 0, false)
-        val chunkLen = bb.int
-        val chunkType = bb.int
-        if (chunkType != 0x4E4F534A || chunkLen <= 0 || 20 + chunkLen > bytes.size) {
+        val chunkLen = slice.int
+        val chunkType = slice.int
+        if (chunkType != 0x4E4F534A || chunkLen <= 0 || chunkLen > slice.remaining()) {
             return ModelStats("GLB", 0, 0, 0, false)
         }
-        val jsonStr = String(bytes, 20, chunkLen, Charsets.UTF_8)
-        return inspectGltfJson(jsonStr, formatLabel = "GLB (glTF 2.0)")
+        val jsonBytes = ByteArray(chunkLen)
+        slice.get(jsonBytes)
+        return inspectGltfJson(String(jsonBytes, Charsets.UTF_8), formatLabel = "GLB (glTF 2.0)")
     }
+
+    internal fun inspectGlbBytes(bytes: ByteArray): ModelStats = inspectGlbBuffer(ByteBuffer.wrap(bytes))
 
     internal fun inspectGltfJson(jsonText: String, formatLabel: String = "glTF 2.0"): ModelStats {
         return runCatching {

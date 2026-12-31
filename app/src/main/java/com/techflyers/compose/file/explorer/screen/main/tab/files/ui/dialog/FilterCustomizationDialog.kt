@@ -128,6 +128,7 @@ fun FilterCustomizationDialog(
             },
             text = {
                 val isTimeEdit = current?.isTimeFilter() == true
+                val isTextFilterEdit = current?.isTextFilter() == true
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = nameInput,
@@ -137,7 +138,7 @@ fun FilterCustomizationDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (!isTimeEdit) {
+                    if (!isTimeEdit && !isTextFilterEdit) {
                         OutlinedTextField(
                             value = extInput,
                             onValueChange = { extInput = it },
@@ -150,9 +151,15 @@ fun FilterCustomizationDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    } else {
+                    } else if (isTimeEdit) {
                         Text(
                             text = "Dynamic time filter chip. Reorder, rename, toggle, or remove it here; choose time presets & custom ranges from its dropdown.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Text(
+                            text = "Inline text filter (search) chip in the directory ribbon. Reorder, rename, toggle off to hide, or remove it here.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -164,10 +171,11 @@ fun FilterCustomizationDialog(
                     onClick = {
                         val trimmedName = nameInput.trim()
                         val isTimeEdit = current?.isTimeFilter() == true
-                        val parsedExts = if (isTimeEdit) {
-                            listOf("__time__")
-                        } else {
-                            extInput
+                        val isTextFilterEdit = current?.isTextFilter() == true
+                        val parsedExts = when {
+                            isTimeEdit -> listOf("__time__")
+                            isTextFilterEdit -> listOf("__text_filter__")
+                            else -> extInput
                                 .split(",", ";", " ")
                                 .map { it.trim().lowercase().removePrefix(".") }
                                 .filter { it.isNotEmpty() }
@@ -385,8 +393,11 @@ fun FilterCustomizationDialog(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = if (item.isTimeFilter()) "Dynamic time filter & custom ranges"
-                                        else item.extensions.joinToString(", "),
+                                        text = when {
+                                            item.isTimeFilter() -> "Dynamic time filter & custom ranges"
+                                            item.isTextFilter() -> "Inline text filter (search) chip"
+                                            else -> item.extensions.joinToString(", ")
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,

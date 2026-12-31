@@ -212,6 +212,28 @@ fun AppearanceContainer() {
 
         PreferenceDivider()
 
+        var showFavoriteViewersDialog by remember { mutableStateOf(false) }
+        val favoriteViewerLabels = remember(prefs.launcherFavoriteViewerIdsJson) {
+            com.techflyers.compose.file.explorer.screen.viewer.LauncherViewerShortcuts
+                .getFavoriteViewerIds()
+                .mapNotNull { com.techflyers.compose.file.explorer.screen.viewer.ViewerShortcutItem.fromId(it)?.title }
+                .joinToString(", ")
+                .ifBlank { "None (only All Viewers)" }
+        }
+        PreferenceItem(
+            label = "Launcher viewer shortcuts",
+            supportingText = "All Viewers + $favoriteViewerLabels",
+            icon = Icons.Rounded.Apps,
+            onClick = { showFavoriteViewersDialog = true }
+        )
+        if (showFavoriteViewersDialog) {
+            com.techflyers.compose.file.explorer.screen.viewer.ui.FavoriteViewerShortcutsDialog(
+                onDismiss = { showFavoriteViewersDialog = false }
+            )
+        }
+
+        PreferenceDivider()
+
         PreferenceItem(
             label = if (prefs.enableBottomToolbar) "Customize bottom toolbar" else "Customize top toolbar",
             supportingText = "Reorder or toggle toolbar buttons (including hamburger menu) and overflow menu (⋮) items",

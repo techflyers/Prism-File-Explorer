@@ -14,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap
 import androidx.core.content.ContextCompat
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.R
+import com.techflyers.compose.file.explorer.common.PerfTrace
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.ContentHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.RemoteFileHolder
@@ -670,9 +671,64 @@ object StorageProvider {
         sortedIndexedRecords = snapshot
     }
 
+    private val mutatedParentDirs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var lastUnresolvedUriMutationCounter: Long = 0L
+
+    fun getLastMutationCounter(): Long = lastMutationCounter
+
+    private fun markDirMutated(dirPath: String) {
+        val normalized = dirPath.trimEnd('/')
+        if (normalized.isEmpty()) return
+        val counter = lastMutationCounter
+        mutatedParentDirs[normalized] = counter
+        if (mutatedParentDirs.size > 256) {
+            val threshold = counter - 256L
+            mutatedParentDirs.entries.removeIf { it.value < threshold }
+        }
+        LocalFileHolder.invalidateDirectoryListingCache(normalized)
+    }
+
+    fun hasDirectoryMutationSince(dirPath: String, sinceCounter: Long): Boolean {
+        if (lastMutationCounter <= sinceCounter) return false
+        if (lastUnresolvedUriMutationCounter > sinceCounter) return true
+        val normalized = dirPath.trimEnd('/')
+        return (mutatedParentDirs[normalized] ?: 0L) > sinceCounter
+    }
+
     fun invalidateRecentFilesCache() {
         cachedAllDeviceTimestamp = 0L
         lastMutationCounter++
+    }
+
+    fun notifyUriMutated(context: Context, uri: Uri?) {
+        if (uri == null) return
+        try {
+            if (uri.scheme.equals("file", ignoreCase = true)) {
+                uri.path?.let { notifyFileMutated(File(it)) }
+                return
+            }
+            val resolvedPath = runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(MediaStore.MediaColumns.DATA),
+                    null,
+                    null,
+                    null
+                )?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull()
+            if (!resolvedPath.isNullOrBlank()) {
+                notifyFileMutated(File(resolvedPath))
+            } else {
+                invalidateRecentFilesCache()
+                lastUnresolvedUriMutationCounter = lastMutationCounter
+            }
+        } catch (_: Exception) {
+            invalidateRecentFilesCache()
+            lastUnresolvedUriMutationCounter = lastMutationCounter
+        }
     }
 
     fun notifyFileMutated(file: File) {
@@ -705,6 +761,18 @@ object StorageProvider {
             }
             indexedRecentFilesCount = indexedFilesByPath.size
             invalidateRecentFilesCache()
+            file.parentFile?.absolutePath?.let { markDirMutated(it) }
+            if (file.isDirectory) {
+                markDirMutated(file.absolutePath)
+            }
+            runCatching {
+                val loader = coil3.SingletonImageLoader.get(globalClass)
+                val targetPath = file.absolutePath
+                loader.memoryCache?.let { mc ->
+                    mc.keys.filter { it.key.contains(targetPath) }.forEach { mc.remove(it) }
+                }
+                loader.diskCache?.remove(targetPath)
+            }
             MediaScannerConnection.scanFile(
                 globalClass,
                 arrayOf(file.absolutePath),
@@ -836,7 +904,7 @@ object StorageProvider {
         }
     }
 
-    private fun buildOrUpdateExtensiveIndex(forceFullRebuild: Boolean = false): Boolean {
+    private fun buildOrUpdateExtensiveIndex(forceFullRebuild: Boolean = false): Boolean = PerfTrace.trace("prism.startup.recentIndex") {
         ensurePersistentIndexLoaded()
         val recycleBinPath = runCatching { globalClass.recycleBinDir.file.absolutePath }.getOrDefault("")
 
@@ -1001,7 +1069,7 @@ object StorageProvider {
         if (anyDirChanged) {
             savePersistentIndexToDisk()
         }
-        return anyDirChanged
+        anyDirChanged
     }
 
     private fun shouldIncludePath(
@@ -1500,7 +1568,6 @@ object StorageProvider {
 
         try {
             val queryArgs = Bundle().apply {
-                putInt(ContentResolver.QUERY_ARG_LIMIT, 1)
                 putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
                 putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(MediaStore.Files.FileColumns.DATE_MODIFIED))
                 putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
@@ -1513,8 +1580,7 @@ object StorageProvider {
             }
         } catch (_: Exception) {
             try {
-                val queryUri = uri.buildUpon().appendQueryParameter("limit", "1").build()
-                globalClass.contentResolver.query(queryUri, projection, selection, null, sortOrder)?.use { cursor ->
+                globalClass.contentResolver.query(uri, projection, selection, null, sortOrder)?.use { cursor ->
                     count = cursor.count
                     if (cursor.moveToFirst()) {
                         maxMtime = cursor.getLong(0)

@@ -12,6 +12,7 @@ import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.App.Companion.logger
 import com.techflyers.compose.file.explorer.BuildConfig
 import com.techflyers.compose.file.explorer.R
+import com.techflyers.compose.file.explorer.common.PerfTrace
 import com.techflyers.compose.file.explorer.common.appJson
 import com.techflyers.compose.file.explorer.common.emptyString
 import com.techflyers.compose.file.explorer.common.fromJson
@@ -60,15 +61,24 @@ class MainActivityManager {
     var newUpdate: GithubRelease? = null
 
     private val storageDevicesMutex = Mutex()
+    @Volatile
+    private var lastStorageRefreshElapsedMs: Long = 0L
 
     /**
      * Loads available storage devices (Internal Storage, SD cards, etc),
-     * coalescing concurrent startup refreshes.
+     * coalescing concurrent and back-to-back startup refreshes.
      */
-    suspend fun updateStorageDevices() {
+    suspend fun updateStorageDevices(force: Boolean = false) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force && lastStorageRefreshElapsedMs > 0L && now - lastStorageRefreshElapsedMs < STORAGE_REFRESH_TTL_MS) {
+            return
+        }
         if (!storageDevicesMutex.tryLock()) return
         try {
-            val devices = StorageProvider.getStorageDevices(globalClass)
+            val devices = PerfTrace.trace("prism.startup.storageDevices") {
+                StorageProvider.getStorageDevices(globalClass)
+            }
+            lastStorageRefreshElapsedMs = android.os.SystemClock.elapsedRealtime()
             _state.update {
                 it.copy(storageDevices = devices)
             }
@@ -80,9 +90,9 @@ class MainActivityManager {
         }
     }
 
-    fun refreshStorageDevices() {
+    fun refreshStorageDevices(force: Boolean = false) {
         managerScope.launch {
-            updateStorageDevices()
+            updateStorageDevices(force = force)
         }
     }
 
@@ -130,7 +140,7 @@ class MainActivityManager {
         }
         val launched = baseActivity.launchCustomSafRootPicker { entry ->
             if (entry != null) {
-                refreshStorageDevices()
+                refreshStorageDevices(force = true)
                 managerScope.launch(Dispatchers.Main) {
                     replaceCurrentTabWith(
                         FilesTab(com.techflyers.compose.file.explorer.screen.main.tab.files.holder.SafFileHolder.rootHolder(entry)),
@@ -148,15 +158,19 @@ class MainActivityManager {
     fun removeCustomSafStorage(context: Context, rootId: String) {
         managerScope.launch {
             if (com.techflyers.compose.file.explorer.saf.SafRootStore.removeRoot(context, rootId)) {
-                updateStorageDevices()
+                updateStorageDevices(force = true)
                 showMsg("Removed storage shortcut")
             }
         }
     }
 
     fun setup() {
-        refreshStorageDevices()
+        refreshStorageDevices(force = true)
         StorageProvider.triggerRecentFilesIndexingIfNeeded(forceRebuild = false)
+    }
+
+    companion object {
+        private const val STORAGE_REFRESH_TTL_MS = 3_000L
     }
 
     private val closedTabsHistory = mutableListOf<ClosedTabEntry>()

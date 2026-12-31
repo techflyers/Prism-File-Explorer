@@ -93,6 +93,8 @@ class VlcPlaybackService : Service() {
     private var pendingVolume: Int = 100
     private var pendingEqBands: FloatArray? = null
     @Volatile
+    private var lastEmittedState: Int = -1
+    @Volatile
     private var currentVideoWidth: Int = 0
     @Volatile
     private var currentVideoHeight: Int = 0
@@ -383,6 +385,7 @@ class VlcPlaybackService : Service() {
         pendingRate = 1.0f
         pendingVolume = 100
         pendingEqBands = null
+        lastEmittedState = -1
         currentVideoWidth = 0
         currentVideoHeight = 0
         isAudioOnly = false
@@ -442,6 +445,12 @@ class VlcPlaybackService : Service() {
         runCatching { cb.onTracksChanged(bundle) }
     }
 
+    private fun emitStateIfChanged(cb: IVlcPlaybackCallback, state: Int, pos: Long, dur: Long) {
+        if (state == lastEmittedState) return
+        lastEmittedState = state
+        runCatching { cb.onStateChanged(state, pos, dur) }
+    }
+
     private fun handlePlayerEvent(sourcePlayer: MediaPlayer, event: MediaPlayer.Event) {
         val eventType = event.type
         val bufferingPct = if (eventType == MediaPlayer.Event.Buffering) event.buffering else 100f
@@ -451,19 +460,19 @@ class VlcPlaybackService : Service() {
             val cb = activeCallback ?: return@post
             when (eventType) {
                 MediaPlayer.Event.Opening -> {
-                    runCatching { cb.onStateChanged(PluginVlcContract.STATE_OPENING, 0L, 0L) }
+                    emitStateIfChanged(cb, PluginVlcContract.STATE_OPENING, 0L, 0L)
                 }
                 MediaPlayer.Event.Buffering -> {
                     val pos = runCatching { sourcePlayer.time.coerceAtLeast(0L) }.getOrDefault(0L)
                     val dur = runCatching { sourcePlayer.length.coerceAtLeast(0L) }.getOrDefault(0L)
                     if (bufferingPct < 100f) {
-                        runCatching { cb.onStateChanged(PluginVlcContract.STATE_BUFFERING, pos, dur) }
+                        emitStateIfChanged(cb, PluginVlcContract.STATE_BUFFERING, pos, dur)
                     } else {
                         when (runCatching { sourcePlayer.playerState }.getOrDefault(IMedia.State.NothingSpecial)) {
                             IMedia.State.Playing ->
-                                runCatching { cb.onStateChanged(PluginVlcContract.STATE_PLAYING, pos, dur) }
+                                emitStateIfChanged(cb, PluginVlcContract.STATE_PLAYING, pos, dur)
                             IMedia.State.Paused ->
-                                runCatching { cb.onStateChanged(PluginVlcContract.STATE_PAUSED, pos, dur) }
+                                emitStateIfChanged(cb, PluginVlcContract.STATE_PAUSED, pos, dur)
                             else -> Unit
                         }
                     }
@@ -484,7 +493,8 @@ class VlcPlaybackService : Service() {
                     }
                     val pos = runCatching { sourcePlayer.time.coerceAtLeast(0L) }.getOrDefault(0L)
                     val dur = runCatching { sourcePlayer.length.coerceAtLeast(0L) }.getOrDefault(0L)
-                    runCatching { cb.onStateChanged(PluginVlcContract.STATE_PLAYING, pos, dur) }
+                    emitStateIfChanged(cb, PluginVlcContract.STATE_PLAYING, pos, dur)
+                    runCatching { cb.onPositionChanged(pos, dur, true) }
                     pushTracksSnapshot()
                     engineHandler.removeCallbacks(positionTicker)
                     engineHandler.postDelayed(positionTicker, POSITION_TICK_MS)
@@ -493,26 +503,26 @@ class VlcPlaybackService : Service() {
                     engineHandler.removeCallbacks(positionTicker)
                     val pos = runCatching { sourcePlayer.time.coerceAtLeast(0L) }.getOrDefault(0L)
                     val dur = runCatching { sourcePlayer.length.coerceAtLeast(0L) }.getOrDefault(0L)
-                    runCatching { cb.onStateChanged(PluginVlcContract.STATE_PAUSED, pos, dur) }
+                    emitStateIfChanged(cb, PluginVlcContract.STATE_PAUSED, pos, dur)
                 }
                 MediaPlayer.Event.Stopped -> {
                     engineHandler.removeCallbacks(positionTicker)
                     if (!loadInProgress) {
-                        runCatching { cb.onStateChanged(PluginVlcContract.STATE_STOPPED, 0L, 0L) }
+                        emitStateIfChanged(cb, PluginVlcContract.STATE_STOPPED, 0L, 0L)
                     }
                 }
                 MediaPlayer.Event.EndReached -> {
                     engineHandler.removeCallbacks(positionTicker)
                     if (!loadInProgress) {
                         val dur = runCatching { sourcePlayer.length.coerceAtLeast(0L) }.getOrDefault(0L)
-                        runCatching { cb.onStateChanged(PluginVlcContract.STATE_ENDED, dur, dur) }
+                        emitStateIfChanged(cb, PluginVlcContract.STATE_ENDED, dur, dur)
                         runCatching { cb.onEnded() }
                     }
                 }
                 MediaPlayer.Event.EncounteredError -> {
                     engineHandler.removeCallbacks(positionTicker)
                     if (!loadInProgress) {
-                        runCatching { cb.onStateChanged(PluginVlcContract.STATE_ERROR, 0L, 0L) }
+                        emitStateIfChanged(cb, PluginVlcContract.STATE_ERROR, 0L, 0L)
                         runCatching { cb.onError("LibVLC encountered a playback error for this stream.") }
                     }
                 }

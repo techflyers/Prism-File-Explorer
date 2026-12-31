@@ -137,12 +137,14 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -171,8 +173,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.palette.graphics.Palette
 import coil3.BitmapImage
+import coil3.DrawableImage
 import coil3.Image
 import coil3.request.ImageRequest
+import coil3.request.crossfade
 import coil3.toBitmap
 import com.techflyers.compose.file.explorer.App.Companion.logger
 import com.techflyers.compose.file.explorer.R
@@ -281,6 +285,9 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
     var showMagickDownloadDialog by remember { mutableStateOf(false) }
     var magickPromptReason by remember { mutableStateOf<String?>(null) }
     var magickRetryNonce by remember { mutableIntStateOf(0) }
+    var lastSeenMutationCounter by remember {
+        mutableStateOf(com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.getLastMutationCounter())
+    }
 
     val scope = rememberCoroutineScope()
     var imageUris by remember { mutableStateOf(instance.imageList.ifEmpty { listOf(instance.uri) }) }
@@ -305,7 +312,21 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
 
     val safeIndex = if (realCount > 0) ((pagerState.currentPage % realCount) + realCount) % realCount else 0
     val currentUri = imageList.getOrNull(safeIndex)
-    val currentResolvedPath = imagePaths.getOrNull(safeIndex) ?: imageInfo?.path ?: (context as? ImageViewerActivity)?.let { ImageViewerActivity.resolveFilePath(it, currentUri ?: instance.uri) }
+    val knownPath = imagePaths.getOrNull(safeIndex) ?: imageInfo?.path
+    val currentResolvedPath by produceState(initialValue = knownPath, knownPath, currentUri) {
+        if (knownPath != null) {
+            value = knownPath
+        } else {
+            val act = context as? ImageViewerActivity
+            value = if (act != null) {
+                withContext(Dispatchers.IO) {
+                    ImageViewerActivity.resolveFilePath(act, currentUri ?: instance.uri)
+                }
+            } else {
+                null
+            }
+        }
+    }
 
     val archiveSession = remember { (context as? ImageViewerActivity)?.intent?.let { ArchiveMediaQueueManager.getOrCreateSession(it) } }
 
@@ -323,10 +344,23 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
     }
 
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    androidx.compose.runtime.DisposableEffect(lifecycleOwner, mediaQueueSession, realCount) {
+    var isLifecycleStarted by remember(lifecycleOwner) {
+        mutableStateOf(
+            lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+        )
+    }
+    DisposableEffect(lifecycleOwner, mediaQueueSession, realCount) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            isLifecycleStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(
+                androidx.lifecycle.Lifecycle.State.STARTED
+            )
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 hasHandedOff = false
+                val latestMutCounter = com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.getLastMutationCounter()
+                if (latestMutCounter != lastSeenMutationCounter) {
+                    lastSeenMutationCounter = latestMutCounter
+                    magickRetryNonce++
+                }
                 val saved = instance.savedScreenBrightness
                 if (saved != null) {
                     (context as? ImageViewerActivity)?.applySavedBrightness(saved)
@@ -951,18 +985,27 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
             Box(modifier = Modifier.fillMaxSize()) {
                 val targetPath = imagePaths.getOrNull(page)
                 var isExtracted by remember(pageUri, targetPath) {
-                    mutableStateOf(targetPath == null || ArchiveMediaQueueManager.isExtracted(targetPath))
+                    mutableStateOf(targetPath == null || ArchiveMediaQueueManager.isExtractedMemoryOnly(targetPath))
                 }
 
-                LaunchedEffect(pageUri, isExtracted) {
-                    if (!isExtracted && targetPath != null && archiveSession != null) {
-                        try {
-                            ArchiveMediaQueueManager.ensureExtracted(archiveSession, page)
-                        } catch (t: Throwable) {
-                            if (t is CancellationException) throw t
-                            logger.logError(t)
+                LaunchedEffect(pageUri, targetPath, archiveSession) {
+                    if (targetPath != null && !isExtracted) {
+                        val alreadyOnDisk = withContext(Dispatchers.IO) {
+                            ArchiveMediaQueueManager.isExtracted(targetPath)
                         }
-                        isExtracted = ArchiveMediaQueueManager.isExtracted(targetPath)
+                        if (alreadyOnDisk) {
+                            isExtracted = true
+                        } else if (archiveSession != null) {
+                            try {
+                                ArchiveMediaQueueManager.ensureExtracted(archiveSession, page)
+                            } catch (t: Throwable) {
+                                if (t is CancellationException) throw t
+                                logger.logError(t)
+                            }
+                            isExtracted = withContext(Dispatchers.IO) {
+                                ArchiveMediaQueueManager.isExtracted(targetPath)
+                            }
+                        }
                     }
                 }
 
@@ -1009,7 +1052,9 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                     val shouldUseMagick = ((forceMagickSwGlobal || forceMagickIntent) && bypassMagickByUri[uriKey] != true) ||
                         (forceMagickByUri[uriKey] == true)
                     val frameIndex = frameIndexByUri[uriKey] ?: 0
-                    val magickInstalled = MagickEngine.isEngineAvailable(context)
+                    val magickInstalled = remember(context, magickRetryNonce) {
+                        MagickEngine.isEngineAvailableFast(context)
+                    }
 
                     LaunchedEffect(pageUri, shouldUseMagick, frameIndex, magickRetryNonce, magickInstalled, preflightChecked) {
                         if (!preflightChecked || (isError && !magickMissingError)) return@LaunchedEffect
@@ -1145,16 +1190,41 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                         } else if (shouldUseMagick && magickBitmap != null) {
                             magickBitmap!!
                         } else if (!shouldUseMagick) {
-                            targetPath?.let(::File)?.takeIf { it.isFile } ?: pageUri
+                            targetPath?.let(::File) ?: pageUri
                         } else {
                             Unit
                         }
 
                         if (activeModelData !== Unit) {
+                            val isPageActive = virtualPage == pagerState.currentPage && isLifecycleStarted
+                            val activeAnimatable = remember(image) {
+                                ((image as? DrawableImage)?.drawable as? android.graphics.drawable.Animatable)
+                            }
+                            LaunchedEffect(activeAnimatable, isPageActive) {
+                                if (activeAnimatable != null) {
+                                    if (isPageActive) activeAnimatable.start() else activeAnimatable.stop()
+                                }
+                            }
+                            androidx.compose.runtime.SideEffect {
+                                if (!isPageActive) {
+                                    activeAnimatable?.stop()
+                                }
+                            }
+                            DisposableEffect(activeAnimatable) {
+                                onDispose {
+                                    activeAnimatable?.stop()
+                                }
+                            }
                             ZoomableAsyncImage(
                                 model = ImageRequest.Builder(LocalContext.current)
                                     .data(activeModelData)
+                                    .crossfade(false)
                                     .apply {
+                                        if (magickRetryNonce > 0 && activeModelData !is Bitmap) {
+                                            val key = "${targetPath ?: pageUri}#r$magickRetryNonce"
+                                            memoryCacheKey(key)
+                                            diskCacheKey(key)
+                                        }
                                         if (bypassMagickByUri[uriKey] == true) {
                                             extras[MagickImageDecoder.BYPASS_MAGICK_KEY] = true
                                         } else {
@@ -1163,6 +1233,9 @@ fun ImageViewerScreen(instance: ImageViewerInstance) {
                                     }
                                     .listener(
                                         onSuccess = { _, state ->
+                                            if (virtualPage != pagerState.currentPage || !isLifecycleStarted) {
+                                                ((state.image as? DrawableImage)?.drawable as? android.graphics.drawable.Animatable)?.stop()
+                                            }
                                             image = state.image
                                             isLoading = false
                                             magickFailedError = null

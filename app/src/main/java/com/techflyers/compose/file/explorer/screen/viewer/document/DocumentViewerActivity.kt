@@ -16,12 +16,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -37,12 +41,17 @@ import com.techflyers.compose.file.explorer.screen.viewer.ViewerInstance
 import com.techflyers.compose.file.explorer.screen.viewer.document.ui.DocumentPasswordDialog
 import com.techflyers.compose.file.explorer.screen.viewer.document.ui.LibreOfficeDownloadDialog
 import com.techflyers.compose.file.explorer.screen.viewer.document.ui.OfficeConversionProgressScreen
+import com.techflyers.compose.file.explorer.screen.viewer.pdf.PdfDocumentSessionManager
 import com.techflyers.compose.file.explorer.screen.viewer.pdf.ui.EnhancedPdfViewerContent
 import com.techflyers.compose.file.explorer.theme.FileExplorerTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 
 class DocumentViewerActivity : ViewerActivity() {
 
     private val viewModel: DocumentViewerViewModel by viewModels()
+    private var activeSessionSourceKey: String? = null
 
     override fun onCreateNewInstance(uri: Uri, uid: String): ViewerInstance {
         return DocumentViewerInstance(uri, uid)
@@ -55,12 +64,53 @@ class DocumentViewerActivity : ViewerActivity() {
             return
         }
 
-        viewModel.initDocument(instance.uri)
+        val extraPath = intent?.getStringExtra("extra_file_path")
+        val immediateLocal = extraPath?.takeIf { it.isNotBlank() }?.let(::File)
+            ?.takeIf { it.isFile && it.canRead() }
+        val immediateUri: Uri? = when {
+            immediateLocal != null -> Uri.fromFile(immediateLocal)
+            instance.uri.scheme.equals("file", ignoreCase = true) -> instance.uri
+            !PdfDocumentSessionManager.isExternalContentUri(this, instance.uri) -> instance.uri
+            else -> null
+        }
+
+        if (immediateUri != null) {
+            activeSessionSourceKey = immediateUri.toString()
+            viewModel.initDocument(immediateUri)
+        }
 
         setContent {
             FileExplorerTheme {
                 ProvideAdaptiveLayout {
                     SafeSurface(false) {
+                    var resolvedUri by remember(instance.uri) { mutableStateOf(immediateUri) }
+                    LaunchedEffect(instance.uri) {
+                        if (resolvedUri == null) {
+                            val (cachedUri, _) = withContext(Dispatchers.IO) {
+                                PdfDocumentSessionManager.ensureExternalDocumentCached(
+                                    context = this@DocumentViewerActivity,
+                                    uri = instance.uri,
+                                    extraFilePath = extraPath,
+                                    fallbackName = "Document"
+                                )
+                            }
+                            activeSessionSourceKey = cachedUri.toString()
+                            resolvedUri = cachedUri
+                            viewModel.initDocument(cachedUri)
+                        }
+                    }
+
+                    if (resolvedUri == null) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                        return@SafeSurface
+                    }
+
+                    val activeUri = resolvedUri!!
                     val state by viewModel.uiState.collectAsState()
                     val context = LocalContext.current
                     val installer = remember(context) { OfficeEngine.installer(context) }
@@ -126,6 +176,7 @@ class DocumentViewerActivity : ViewerActivity() {
                                     isOfficeConverted = state.isOfficeDocument,
                                     renderedByLibreOffice = state.renderedByLibreOffice,
                                     originalSourceUri = state.originalUri,
+                                    onActiveSourceChanged = { activeSessionSourceKey = it },
                                     onBackPress = { finish() }
                                 )
                             }
@@ -158,7 +209,7 @@ class DocumentViewerActivity : ViewerActivity() {
                         },
                         onReloadWithEngine = {
                             viewModel.setShowOfficeDownloadPrompt(false)
-                            viewModel.loadDocument(instance.uri, preferLibreOffice = true)
+                            viewModel.loadDocument(activeUri, preferLibreOffice = true)
                         },
                         onDismiss = {
                             viewModel.onDismissDownloadPromptAndUseFallback()
@@ -168,6 +219,15 @@ class DocumentViewerActivity : ViewerActivity() {
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        if (isFinishing && !isChangingConfigurations) {
+            activeSessionSourceKey?.let { key ->
+                PdfDocumentSessionManager.closeTab(applicationContext, key)
+            }
+        }
+        super.onDestroy()
     }
 
     override fun onWindowStartingActionMode(callback: android.view.ActionMode.Callback?, type: Int): android.view.ActionMode? {

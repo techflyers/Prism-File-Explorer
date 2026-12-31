@@ -46,6 +46,22 @@ object ApkBundleHelper {
     private val memoryIconCache = object : LruCache<String, Bitmap>(200) {}
     private val memoryMetaCache = object : LruCache<String, CachedBundleMeta>(300) {}
 
+    init {
+        if (com.techflyers.compose.file.explorer.App.isInitialized) {
+            com.techflyers.compose.file.explorer.App.globalClass.registerTrimCallback(::trimMemory)
+        }
+    }
+
+    fun trimMemory(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            memoryIconCache.evictAll()
+            memoryMetaCache.evictAll()
+        } else {
+            memoryIconCache.trimToSize((memoryIconCache.size() / 2).coerceAtLeast(0))
+            memoryMetaCache.trimToSize((memoryMetaCache.size() / 2).coerceAtLeast(0))
+        }
+    }
+
     private fun cacheKey(file: File): String =
         "${file.absolutePath}:${file.lastModified()}:${file.length()}"
 

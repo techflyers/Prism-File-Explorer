@@ -99,6 +99,7 @@ class CustomPdfViewerFragment : Fragment() {
     var currentSelectionBounds: List<PdfRect> = emptyList()
         private set
     var onSelectionCleared: (() -> Unit)? = null
+    var onDocumentLoadFailed: ((uri: Uri, error: Throwable) -> Unit)? = null
 
     var totalPages: Int = 0
         private set
@@ -726,6 +727,7 @@ class CustomPdfViewerFragment : Fragment() {
                     promptForPassword(uri, isRetry = password != null)
                 } else {
                     Log.e(TAG, "loadDocument failed for $uri", err)
+                    onDocumentLoadFailed?.invoke(uri, err)
                 }
             }
         }

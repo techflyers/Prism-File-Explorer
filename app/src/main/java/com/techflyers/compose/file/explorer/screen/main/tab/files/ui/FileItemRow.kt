@@ -133,12 +133,33 @@ fun ItemRow(
 private val folderCountPattern = Regex("(\\d+)\\s+folders?")
 private val fileCountPattern = Regex("(\\d+)\\s+files?")
 
+private val fileDetailsInlineContent by lazy {
+    mapOf(
+        "folder-count-icon" to InlineTextContent(
+            placeholder = Placeholder(14.sp, 14.sp, PlaceholderVerticalAlign.TextCenter)
+        ) {
+            Icon(Icons.Default.Folder, contentDescription = "Folders", modifier = Modifier.size(14.dp))
+        },
+        "file-count-icon" to InlineTextContent(
+            placeholder = Placeholder(14.sp, 14.sp, PlaceholderVerticalAlign.TextCenter)
+        ) {
+            Icon(Icons.Default.InsertDriveFile, contentDescription = "Files", modifier = Modifier.size(14.dp))
+        }
+    )
+}
+
 @Composable
 private fun FileDetailsText(details: String, fontSize: androidx.compose.ui.unit.TextUnit) {
-    val matches = (folderCountPattern.findAll(details).map { it to "folder" } +
-        fileCountPattern.findAll(details).map { it to "file" })
-        .sortedBy { it.first.range.first }
-        .toList()
+    val matches = remember(details) {
+        if (!details.contains("folder") && !details.contains("file")) {
+            emptyList()
+        } else {
+            (folderCountPattern.findAll(details).map { it to "folder" } +
+                fileCountPattern.findAll(details).map { it to "file" })
+                .sortedBy { it.first.range.first }
+                .toList()
+        }
+    }
 
     if (matches.isEmpty()) {
         Text(
@@ -152,33 +173,23 @@ private fun FileDetailsText(details: String, fontSize: androidx.compose.ui.unit.
         return
     }
 
-    val inlineContent = mapOf(
-        "folder-count-icon" to InlineTextContent(
-            placeholder = Placeholder(14.sp, 14.sp, PlaceholderVerticalAlign.TextCenter)
-        ) {
-            Icon(Icons.Default.Folder, contentDescription = "Folders", modifier = Modifier.size(14.dp))
-        },
-        "file-count-icon" to InlineTextContent(
-            placeholder = Placeholder(14.sp, 14.sp, PlaceholderVerticalAlign.TextCenter)
-        ) {
-            Icon(Icons.Default.InsertDriveFile, contentDescription = "Files", modifier = Modifier.size(14.dp))
+    val annotated = remember(details, matches) {
+        buildAnnotatedString {
+            var cursor = 0
+            matches.forEach { (match, type) ->
+                append(details.substring(cursor, match.range.first))
+                appendInlineContent("$type-count-icon", "[$type icon]")
+                append(" ${match.groupValues[1]}")
+                cursor = match.range.last + 1
+            }
+            append(details.substring(cursor))
         }
-    )
-    val annotated = buildAnnotatedString {
-        var cursor = 0
-        matches.forEach { (match, type) ->
-            append(details.substring(cursor, match.range.first))
-            appendInlineContent("$type-count-icon", "[$type icon]")
-            append(" ${match.groupValues[1]}")
-            cursor = match.range.last + 1
-        }
-        append(details.substring(cursor))
     }
 
     Text(
         modifier = Modifier.alpha(0.7f),
         text = annotated,
-        inlineContent = inlineContent,
+        inlineContent = fileDetailsInlineContent,
         fontSize = fontSize,
         maxLines = 1,
         lineHeight = (fontSize.value + 6).sp,

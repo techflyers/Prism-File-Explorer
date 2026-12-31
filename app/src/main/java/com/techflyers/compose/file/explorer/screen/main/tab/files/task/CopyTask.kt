@@ -1577,6 +1577,7 @@ class CopyTask(
                 "${globalClass.resources.getString(R.string.copying)} (0%)"
         }
 
+        var lastItemProgressMs = 0L
         pendingFiles.forEachIndexed { index, item ->
             if (aborted) {
                 progressMonitor.status = TaskStatus.PAUSED
@@ -1599,20 +1600,25 @@ class CopyTask(
             val sourceFile = (item.content as LocalFileHolder).file
             var destinationFile = File(destinationHolder.file, item.relativePath)
 
-            val baseProgress = if (totalBytes > 0) {
-                (bytesCopiedSoFar.toFloat() / totalBytes).coerceIn(0f, 0.99f)
-            } else {
-                (index.toFloat() / pendingFiles.size).coerceIn(0f, 0.99f)
-            }
-            val basePct = (baseProgress * 100).toInt()
-            progressMonitor.apply {
-                contentName = sourceFile.name
-                remainingContent = pendingFiles.size - (index + 1)
-                progress = baseProgress
-                processName = if (deleteSourceFiles)
-                    "${globalClass.resources.getString(R.string.moving)} ($basePct%)"
-                else
-                    "${globalClass.resources.getString(R.string.copying)} ($basePct%)"
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            val isEdge = index == 0 || index == pendingFiles.lastIndex
+            if (isEdge || nowMs - lastItemProgressMs >= 150L) {
+                lastItemProgressMs = nowMs
+                val baseProgress = if (totalBytes > 0) {
+                    (bytesCopiedSoFar.toFloat() / totalBytes).coerceIn(0f, 0.99f)
+                } else {
+                    (index.toFloat() / pendingFiles.size).coerceIn(0f, 0.99f)
+                }
+                val basePct = (baseProgress * 100).toInt()
+                progressMonitor.apply {
+                    contentName = sourceFile.name
+                    remainingContent = pendingFiles.size - (index + 1)
+                    progress = baseProgress
+                    processName = if (deleteSourceFiles)
+                        "${globalClass.resources.getString(R.string.moving)} ($basePct%)"
+                    else
+                        "${globalClass.resources.getString(R.string.copying)} ($basePct%)"
+                }
             }
 
             if (item.status == TaskContentStatus.CONFLICT && !handleConflict(item)) {
@@ -1702,30 +1708,69 @@ class CopyTask(
         }
         destination.parentFile?.mkdirs()
 
-        val buffer = ByteArray(65536)
-        var streamBytes = 0L
         val fileSize = source.length()
+        var streamBytes = 0L
         var lastReported = 0L
+        var lastReportTimeMs = android.os.SystemClock.elapsedRealtime()
 
         return try {
-            source.inputStream().buffered(65536).use { input ->
-                destination.outputStream().buffered(65536).use { output ->
-                    while (true) {
-                        if (aborted) {
-                            try { destination.delete() } catch (_: Exception) {}
-                            return false
-                        }
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        streamBytes += read
-
-                        if (streamBytes - lastReported >= 131072L || streamBytes == fileSize) {
-                            onBytesCopied(streamBytes - lastReported)
-                            lastReported = streamBytes
+            var copiedViaChannel = false
+            if (fileSize > 0L) {
+                try {
+                    java.io.FileInputStream(source).channel.use { srcCh ->
+                        java.io.FileOutputStream(destination).channel.use { dstCh ->
+                            val chunkSize = 4L * 1024L * 1024L
+                            while (streamBytes < fileSize) {
+                                if (aborted) {
+                                    try { destination.delete() } catch (_: Exception) {}
+                                    return false
+                                }
+                                val toTransfer = minOf(chunkSize, fileSize - streamBytes)
+                                val transferred = srcCh.transferTo(streamBytes, toTransfer, dstCh)
+                                if (transferred <= 0L) break
+                                streamBytes += transferred
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now - lastReportTimeMs >= 100L || streamBytes >= fileSize) {
+                                    onBytesCopied(streamBytes - lastReported)
+                                    lastReported = streamBytes
+                                    lastReportTimeMs = now
+                                }
+                            }
+                            copiedViaChannel = streamBytes >= fileSize
                         }
                     }
-                    output.flush()
+                } catch (_: Exception) {
+                    copiedViaChannel = false
+                }
+            }
+            if (!copiedViaChannel) {
+                if (lastReported > 0L) {
+                    onBytesCopied(-lastReported)
+                }
+                streamBytes = 0L
+                lastReported = 0L
+                val buffer = ByteArray(512 * 1024)
+                source.inputStream().use { input ->
+                    destination.outputStream().use { output ->
+                        while (true) {
+                            if (aborted) {
+                                try { destination.delete() } catch (_: Exception) {}
+                                return false
+                            }
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            streamBytes += read
+
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (now - lastReportTimeMs >= 100L || (fileSize > 0L && streamBytes >= fileSize)) {
+                                onBytesCopied(streamBytes - lastReported)
+                                lastReported = streamBytes
+                                lastReportTimeMs = now
+                            }
+                        }
+                        output.flush()
+                    }
                 }
             }
             if (streamBytes > lastReported) {
@@ -1833,9 +1878,21 @@ class CopyTask(
                             onBytesCopied(source.length())
                             true
                         } catch (_: Exception) {
-                            // Catch any move exception (AtomicMoveNotSupportedException, Cross-device link, etc.)
-                            canPerformAtomicFileMove = false
-                            streamCopy(source, destination, overwrite, onBytesCopied)
+                            val moved = runCatching {
+                                if (overwrite) {
+                                    Files.move(source.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                                } else {
+                                    Files.move(source.toPath(), destination.toPath())
+                                }
+                                true
+                            }.getOrDefault(false) || (!overwrite && source.renameTo(destination))
+                            if (moved) {
+                                onBytesCopied(source.length())
+                                true
+                            } else {
+                                canPerformAtomicFileMove = false
+                                streamCopy(source, destination, overwrite, onBytesCopied)
+                            }
                         }
                     }
                 } else {

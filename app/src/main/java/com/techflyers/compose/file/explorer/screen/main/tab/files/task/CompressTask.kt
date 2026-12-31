@@ -229,6 +229,7 @@ class CompressTask(
                     processName = "${globalClass.getString(R.string.compressing)} (0%)"
                     progress = 0f
                 }
+                var lastCompressProgressMs = 0L
                 ArchiveManager.compress(
                     sourcePaths = sourcePaths,
                     archivePath = effectiveDestPath,
@@ -239,6 +240,9 @@ class CompressTask(
                     isAborted = { aborted },
                     onProgress = { subPercent, currentFile ->
                         if (aborted) return@compress
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - lastCompressProgressMs < 150L && subPercent < 0.99f) return@compress
+                        lastCompressProgressMs = now
                         if (subPercent >= 0f) {
                             val pct = subPercent.coerceIn(0.01f, 0.99f)
                             val pctInt = (pct * 100).toInt()

@@ -82,10 +82,17 @@ class SearchManager {
     @Volatile private var internalProgress = 0f
     @Volatile private var internalCurrentFile = emptyString
     private val resultCount = AtomicInteger(0)
-    private val uiUpdateInterval = 80L
+    private val uiUpdateInterval = 150L
 
     private val pendingResults = ConcurrentLinkedQueue<SearchResult>()
     private val resultsBatchSize = 25
+
+    fun trimMemory() {
+        dirEntryIndexCache.clear()
+        if (!isSearching) {
+            seenResultKeys.clear()
+        }
+    }
 
     fun invalidateIndexCache(path: String? = null) {
         if (path == null) {
@@ -106,30 +113,36 @@ class SearchManager {
         if (isAiMode) {
             if (!ModelDownloadManager.isModelDownloaded(globalClass)) {
                 ModelDownloadManager.requestModelDownload {
-                    initializeAiEngine()
-                    if (tab.activeFolder is LocalFileHolder) {
-                        indexFolder(tab, (tab.activeFolder as LocalFileHolder).file.absolutePath)
+                    tab.scope.launch {
+                        val ready = withContext(Dispatchers.IO) { initializeAiEngine() }
+                        if (ready && tab.activeFolder is LocalFileHolder) {
+                            indexFolder(tab, (tab.activeFolder as LocalFileHolder).file.absolutePath)
+                        }
                     }
                 }
             } else {
-                initializeAiEngine()
-                if (tab.activeFolder is LocalFileHolder) {
-                    indexFolder(tab, (tab.activeFolder as LocalFileHolder).file.absolutePath)
+                tab.scope.launch {
+                    val ready = withContext(Dispatchers.IO) { initializeAiEngine() }
+                    if (ready && tab.activeFolder is LocalFileHolder) {
+                        indexFolder(tab, (tab.activeFolder as LocalFileHolder).file.absolutePath)
+                    }
                 }
             }
         }
     }
 
-    private fun initializeAiEngine() {
-        if (searchEngine != null) return
-        try {
+    private fun initializeAiEngine(): Boolean {
+        if (searchEngine != null) return true
+        return try {
             val modelPath = ModelDownloadManager.getModelPath(globalClass)
             val tokenizerPath = ModelDownloadManager.getTokenizerPath(globalClass)
             searchEngine = SemanticSearchEngine.fromPath(modelPath, tokenizerPath)
+            true
         } catch (e: Exception) {
             logger.logError(e)
             globalClass.showMsg("Failed to load AI model: ${e.message}")
             isAiMode = false
+            false
         }
     }
 
@@ -339,8 +352,14 @@ class SearchManager {
     }
 
     private fun updateUiState() {
-        searchProgress = internalProgress
-        currentSearchingFile = internalCurrentFile
+        val nextProgress = internalProgress
+        if (kotlin.math.abs(nextProgress - searchProgress) >= 0.01f || nextProgress == 0f || nextProgress >= 1f) {
+            searchProgress = nextProgress
+        }
+        val nextFile = internalCurrentFile
+        if (nextFile != currentSearchingFile) {
+            currentSearchingFile = nextFile
+        }
     }
 
     private fun updateInternalProgress(progress: Float, currentFile: String) {

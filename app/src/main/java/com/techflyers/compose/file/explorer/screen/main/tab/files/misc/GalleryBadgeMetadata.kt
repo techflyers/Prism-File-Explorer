@@ -17,6 +17,24 @@ object GalleryBadgeMetadata {
     private val badgeCache = LruCache<String, String>(512)
     private val badgeDataCache = LruCache<String, ItemBadgeData>(512)
     private val textPreviewCache = LruCache<String, String>(512)
+
+    init {
+        if (com.techflyers.compose.file.explorer.App.isInitialized) {
+            com.techflyers.compose.file.explorer.App.globalClass.registerTrimCallback(::trimMemory)
+        }
+    }
+
+    fun trimMemory(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            badgeCache.evictAll()
+            badgeDataCache.evictAll()
+            textPreviewCache.evictAll()
+        } else {
+            badgeCache.trimToSize((badgeCache.size() / 2).coerceAtLeast(0))
+            badgeDataCache.trimToSize((badgeDataCache.size() / 2).coerceAtLeast(0))
+            textPreviewCache.trimToSize((textPreviewCache.size() / 2).coerceAtLeast(0))
+        }
+    }
     private val metadataSemaphore = Semaphore(2)
 
     private val extraTextCodeExtensions = setOf(

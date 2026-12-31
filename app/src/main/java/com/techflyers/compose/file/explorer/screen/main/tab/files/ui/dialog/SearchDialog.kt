@@ -404,7 +404,7 @@ private fun SearchHeader(
                     IconButton(onClick = onBackClick) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.back),
                             tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
@@ -437,14 +437,14 @@ private fun SearchHeader(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Stop,
-                                    contentDescription = null,
+                                    contentDescription = stringResource(R.string.stop),
                                 )
                             }
                         } else {
                             IconButton(onClick = onSearchClick) {
                                 Icon(
                                     imageVector = Icons.Rounded.Search,
-                                    contentDescription = null,
+                                    contentDescription = stringResource(R.string.search),
                                 )
                             }
                         }
@@ -465,7 +465,7 @@ private fun SearchHeader(
             IconButton(onClick = onAdvancedToggle) {
                 Icon(
                     imageVector = Icons.Rounded.Tune,
-                    contentDescription = null,
+                    contentDescription = stringResource(R.string.advanced_options),
                 )
             }
         }

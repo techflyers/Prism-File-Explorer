@@ -59,6 +59,37 @@ class ModelViewerInstance(
     )
     val activeUri: StateFlow<Uri> = _activeUri.asStateFlow()
 
+    private var siblingLoadJob: Job? = null
+
+    fun resolveSiblingPlaylistAsync(
+        context: Context,
+        extraFilePath: String?,
+        resolver: (File) -> List<Uri>
+    ) {
+        if (archiveSession != null || siblingLoadJob != null) return
+        val appCtx = context.applicationContext
+        val startUri = _activeUri.value
+        siblingLoadJob = scope.launch(Dispatchers.IO) {
+            val resolvedPath = com.techflyers.compose.file.explorer.common.resolveUriToPath(
+                appCtx,
+                startUri,
+                extraFilePath
+            ).takeIf { it.isNotBlank() && File(it).exists() } ?: return@launch
+            val resolvedFile = File(resolvedPath)
+            val resolvedUri = Uri.fromFile(resolvedFile)
+            val siblings = resolver(resolvedFile)
+            if (siblings.isEmpty()) return@launch
+            val matchIdx = siblings.indexOfFirst { it == resolvedUri || it == startUri }.coerceAtLeast(0)
+            _state.update { current ->
+                if (current.playlist.size <= 1) {
+                    current.copy(playlist = siblings, currentIndex = matchIdx)
+                } else {
+                    current
+                }
+            }
+        }
+    }
+
     fun loadModel(context: Context, index: Int = _state.value.currentIndex) {
         val list = _state.value.playlist.ifEmpty { listOf(uri) }
         val safeIdx = index.coerceIn(0, list.lastIndex)
@@ -72,24 +103,6 @@ class ModelViewerInstance(
         val rawName = resolveDisplayName(context, itemUri)
         val ext = rawName.substringAfterLast('.', "").lowercase()
         val textCapable = ext in setOf("obj", "gltf", "stl", "ply", "off")
-
-        if (!FilamentEngine.ensureLoaded(context)) {
-            _loadedPayload.value = null
-            _state.update {
-                it.copy(
-                    currentIndex = safeIdx,
-                    title = rawName,
-                    isLoading = false,
-                    isLoaded = false,
-                    hasGyroSensor = hasGyro,
-                    canOpenAsText = textCapable,
-                    errorMessage = FilamentEngine.lastError()
-                        ?.let { err -> "Filament native libraries could not be initialized: $err" }
-                        ?: "Filament native libraries could not be initialized."
-                )
-            }
-            return
-        }
 
         archiveSession?.let { session ->
             ArchiveMediaQueueManager.prefetchWindow(session, safeIdx, windowSize = 1)
@@ -109,6 +122,23 @@ class ModelViewerInstance(
                     animationNames = emptyList(),
                     materialVariants = emptyList()
                 )
+            }
+
+            val engineReady = withContext(Dispatchers.IO) {
+                FilamentEngine.ensureLoaded(context)
+            }
+            if (!engineReady) {
+                _loadedPayload.value = null
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        isLoaded = false,
+                        errorMessage = FilamentEngine.lastError()
+                            ?.let { err -> "Filament native libraries could not be initialized: $err" }
+                            ?: "Filament native libraries could not be initialized."
+                    )
+                }
+                return@launch
             }
 
             val result = withContext(Dispatchers.IO) {

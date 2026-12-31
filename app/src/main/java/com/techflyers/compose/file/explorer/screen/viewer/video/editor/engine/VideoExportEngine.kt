@@ -284,6 +284,7 @@ class VideoExportEngine(private val context: Context) {
                         arrayOf(config.format.mimeType),
                         null
                     )
+                    com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyFileMutated(outputFile)
                     onStateChanged(
                         ExportState.Success(
                             outputPath = outputFile.absolutePath,
@@ -432,6 +433,7 @@ class VideoExportEngine(private val context: Context) {
                     arrayOf("image/png"),
                     null
                 )
+                com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyFileMutated(outFile)
                 outFile
             } finally {
                 runCatching { retriever.release() }

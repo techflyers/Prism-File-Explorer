@@ -108,6 +108,10 @@ object ArchiveMediaQueueManager {
         return session
     }
 
+    fun isExtractedMemoryOnly(destinationPath: String): Boolean {
+        return extractedPaths.contains(destinationPath)
+    }
+
     fun isExtracted(destinationPath: String): Boolean {
         if (extractedPaths.contains(destinationPath)) return true
         val file = File(destinationPath)

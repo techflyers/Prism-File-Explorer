@@ -295,6 +295,11 @@ class FilesTab(
     private var listingJob: Job? = null
     private val listingGeneration = AtomicLong(0L)
     private var lastKnownDirMtime: Long = -1L
+    private var lastKnownMutationCounter: Long = 0L
+    private var lastKnownCategoryMutationCounter: Long = 0L
+    private var lastKnownOpenedFilePath: String? = null
+    private var lastKnownOpenedFileMtime: Long = -1L
+    private var lastKnownOpenedFileSize: Long = -1L
 
     // Auto-refresh: at most one observer per tab, only for the shown local folder while the tab is visible.
     private var isTabVisible = false
@@ -901,11 +906,13 @@ class FilesTab(
             // Important to clear any information from previous tabs (when switching tabs)
             requestHomeToolbarUpdate()
             // Detect any content changes
-            detectFileChanges()
+            val changed = detectFileChanges()
             // Check for display mode change
             updateDisplayConfig()
             updateSortingConfig()
-            quickReloadFiles()
+            if (!changed) {
+                quickReloadFiles()
+            }
         }
     }
 
@@ -1139,6 +1146,11 @@ class FilesTab(
     }
 
     fun openFile(context: Context, item: ContentHolder) {
+        if (item is LocalFileHolder) {
+            lastKnownOpenedFilePath = item.uniquePath
+            lastKnownOpenedFileMtime = item.file.lastModified()
+            lastKnownOpenedFileSize = item.file.length()
+        }
         if (item is LocalFileHolder && (item.isApk() || item.isApkBundle())) {
             toggleApkDialog(item)
         } else if (item is LocalFileHolder &&
@@ -1348,6 +1360,7 @@ class FilesTab(
                         }
                     }
                     lastKnownDirMtime = currentMtime
+                    lastKnownMutationCounter = StorageProvider.getLastMutationCounter()
                     withContext(Dispatchers.Main) {
                         if (requestGeneration != listingGeneration.get()) return@withContext
                         isLoading = false
@@ -1405,6 +1418,7 @@ class FilesTab(
                     }
                     val dirMtime = localFolder.file.lastModified()
                     lastKnownDirMtime = dirMtime
+                    lastKnownMutationCounter = StorageProvider.getLastMutationCounter()
 
                     val sorted = localFolder.listSortedContent()
                     if (!isActive || requestGeneration != listingGeneration.get()) return@launch
@@ -1501,6 +1515,7 @@ class FilesTab(
                     val check = StorageProvider.getCategoryQuickCheck(vFolder.type)
                     lastKnownCategoryCount = check.first
                     lastKnownCategoryMaxDate = check.second
+                    lastKnownCategoryMutationCounter = StorageProvider.getLastMutationCounter()
 
                     val expectedTotal = when (vFolder.type) {
                         VirtualFileHolder.RECENT -> {
@@ -1747,7 +1762,13 @@ class FilesTab(
                 return false
             }
             val check = StorageProvider.getCategoryQuickCheck(vFolder.type)
-            if (lastKnownCategoryCount != -1 && (check.first != lastKnownCategoryCount || check.second != lastKnownCategoryMaxDate)) {
+            val currentMutCounter = StorageProvider.getLastMutationCounter()
+            if (lastKnownCategoryCount != -1 && (
+                    currentMutCounter != lastKnownCategoryMutationCounter ||
+                    check.first != lastKnownCategoryCount ||
+                    check.second != lastKnownCategoryMaxDate
+                )
+            ) {
                 reloadFiles()
                 return true
             }
@@ -1759,6 +1780,24 @@ class FilesTab(
                 reloadFiles()
                 return true
             }
+            if (StorageProvider.hasDirectoryMutationSince(dir.absolutePath, lastKnownMutationCounter)) {
+                reloadFiles()
+                return true
+            }
+            val openedPath = lastKnownOpenedFilePath
+            if (openedPath != null) {
+                val openedFile = File(openedPath)
+                if (openedFile.parentFile?.absolutePath == dir.absolutePath) {
+                    val nowMtime = openedFile.lastModified()
+                    val nowSize = openedFile.length()
+                    if (nowMtime != lastKnownOpenedFileMtime || nowSize != lastKnownOpenedFileSize) {
+                        lastKnownOpenedFileMtime = nowMtime
+                        lastKnownOpenedFileSize = nowSize
+                        reloadFiles()
+                        return true
+                    }
+                }
+            }
             return false
         } else if (activeFolder is UsbFileHolder) {
             if (!activeFolder.isValid()) {
@@ -1768,14 +1807,20 @@ class FilesTab(
             return false
         } else if (activeFolder is com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuFileHolder) {
             if (!ShizukuManager.isPrivileged) return false
+            if (StorageProvider.getLastMutationCounter() != lastKnownMutationCounter) {
+                lastKnownMutationCounter = StorageProvider.getLastMutationCounter()
+                reloadFiles()
+                return true
+            }
             val shizukuList = com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.listFiles(activeFolder.uniquePath)
                 .filter {
                 val isHidden = it.name.startsWith(".") ||
                     "${activeFolder.uniquePath.trimEnd('/')}/${it.name}" in globalClass.preferencesManager.manuallyHiddenPaths
                 (it.name != "metadata.json" || !activeFolder.uniquePath.hasParent(globalClass.recycleBinDir.uniquePath)) && (globalClass.preferencesManager.showHiddenFiles || !isHidden)
                 }
-            if (shizukuList.size != activeFolderContent.size ||
-                activeFolderContent.map { it.displayName }.toSet() != shizukuList.map { it.name }.toSet()) {
+            val currentSig = activeFolderContent.map { Triple(it.displayName, it.size, it.lastModified) }.toSet()
+            val remoteSig = shizukuList.map { Triple(it.name, it.size, it.lastModified) }.toSet()
+            if (shizukuList.size != activeFolderContent.size || currentSig != remoteSig) {
                 reloadFiles()
                 return true
             }
@@ -2012,6 +2057,7 @@ class FilesTab(
 
     fun reloadFiles(postEvent: () -> Unit = {}) {
         invalidateFolderListingCache(activeFolder.uniquePath)
+        LocalFileHolder.invalidateDirectoryListingCache(activeFolder.uniquePath)
         scope.launch {
             openFolderImpl(activeFolder) { postEvent() }
         }

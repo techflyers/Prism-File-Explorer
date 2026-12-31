@@ -1513,6 +1513,7 @@ class PreferencesManager {
         globalClass.externalCacheDirs?.forEach { dir ->
             dir?.listFiles()?.forEach { deleteRecursively(it) }
         }
+        com.techflyers.compose.file.explorer.screen.viewer.pdf.PdfDocumentSessionManager.onCacheCleared()
         return bytesFreed
     }
 
@@ -1549,8 +1550,38 @@ class PreferencesManager {
         getPreferencesKey = { booleanPreferencesKey(it) }
     )
 
+    var textFilterMigrated by prefMutableState(
+        keyName = "textFilterMigrated",
+        defaultValue = false,
+        getPreferencesKey = { booleanPreferencesKey(it) }
+    )
+
     var customTimeRangesHoursJson by prefMutableState(
         keyName = "customTimeRangesHoursJson",
+        defaultValue = "",
+        getPreferencesKey = { stringPreferencesKey(it) }
+    )
+
+    //---------- PDF Viewer -------------//
+    /**
+     * How long (in hours) closed PDF/document tab history is retained in cache.
+     *  -1 = Keep forever (until cache is cleared)
+     *   0 = Don't keep closed tab history
+     *  >0 = Retain entries closed within the last N hours
+     */
+    var pdfClosedTabHistoryRetentionHours by prefMutableState(
+        keyName = "pdfClosedTabHistoryRetentionHours",
+        defaultValue = 168, // 7 days
+        getPreferencesKey = { intPreferencesKey(it) }
+    )
+
+    //---------- Launcher Viewer Shortcuts -------------//
+    /**
+     * JSON list of viewer shortcut IDs (up to 3) shown alongside the "All Viewers"
+     * hub shortcut when long-pressing the app launcher icon.
+     */
+    var launcherFavoriteViewerIdsJson by prefMutableState(
+        keyName = "launcherFavoriteViewerIdsJson",
         defaultValue = "",
         getPreferencesKey = { stringPreferencesKey(it) }
     )

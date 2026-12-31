@@ -15,6 +15,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.techflyers.compose.file.explorer.R
+import com.techflyers.compose.file.explorer.coil.apk.InstalledAppIcon
 import com.techflyers.compose.file.explorer.common.limitLength
 import com.techflyers.compose.file.explorer.common.toFormattedSize
 import com.techflyers.compose.file.explorer.common.ui.Space
@@ -51,11 +53,14 @@ fun AppListItem(
                 .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val iconModel = remember(app.packageName, app.path) {
+                InstalledAppIcon(app.packageName, app.path)
+            }
             AsyncImage(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(RoundedCornerShape(8.dp)),
-                model = app.path,
+                model = iconModel,
                 filterQuality = FilterQuality.Low,
                 error = painterResource(id = R.drawable.apk_file_placeholder),
                 contentScale = ContentScale.Fit,

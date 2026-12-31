@@ -123,6 +123,30 @@ class MediaNotificationHelper(
         }
     }
 
+    private data class MetadataKey(
+        val title: String,
+        val artist: String?,
+        val album: String?,
+        val artIdentity: Long,
+        val durationMs: Long
+    )
+
+    private data class NotificationKey(
+        val title: String,
+        val artist: String?,
+        val album: String?,
+        val artIdentity: Long,
+        val isPlaying: Boolean,
+        val hasPrevious: Boolean,
+        val hasNext: Boolean
+    )
+
+    private var lastMetadataKey: MetadataKey? = null
+    private var lastNotificationKey: NotificationKey? = null
+    private var lastPlaybackIsPlaying: Boolean? = null
+    private var lastPlaybackPositionMs: Long = -1L
+    private var lastPlaybackUpdateElapsedMs: Long = 0L
+
     fun update(
         title: String,
         artist: String?,
@@ -135,38 +159,68 @@ class MediaNotificationHelper(
         durationMs: Long = 0L
     ) {
         val session = mediaSession ?: return
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        val artIdentity = if (albumArt != null) {
+            (System.identityHashCode(albumArt).toLong() shl 32) xor
+                (albumArt.generationId.toLong() and 0xffffffffL)
+        } else 0L
 
-        // 1. Update PlaybackState
-        val stateBuilder = PlaybackState.Builder()
-            .setActions(
-                PlaybackState.ACTION_PLAY or
-                PlaybackState.ACTION_PAUSE or
-                PlaybackState.ACTION_PLAY_PAUSE or
-                PlaybackState.ACTION_SKIP_TO_NEXT or
-                PlaybackState.ACTION_SKIP_TO_PREVIOUS or
-                PlaybackState.ACTION_SEEK_TO or
-                PlaybackState.ACTION_STOP
-            )
-            .setState(
-                if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
-                positionMs,
-                if (isPlaying) 1.0f else 0.0f
-            )
-        session.isActive = true
-        session.setPlaybackState(stateBuilder.build())
-
-        // 2. Update MediaMetadata
-        val metaBuilder = MediaMetadata.Builder()
-            .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-            .putString(MediaMetadata.METADATA_KEY_ARTIST, artist ?: "")
-            .putString(MediaMetadata.METADATA_KEY_ALBUM, album ?: "")
-            .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
-        if (albumArt != null) {
-            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, albumArt)
+        // 1. Update PlaybackState only on play/pause change or significant seek/drift (>1.5 s)
+        val expectedPos = if (lastPlaybackIsPlaying == true && lastPlaybackUpdateElapsedMs > 0L) {
+            lastPlaybackPositionMs + (nowElapsed - lastPlaybackUpdateElapsedMs)
+        } else {
+            lastPlaybackPositionMs
         }
-        session.setMetadata(metaBuilder.build())
+        val stateChanged = lastPlaybackIsPlaying != isPlaying ||
+            lastPlaybackPositionMs < 0L ||
+            kotlin.math.abs(positionMs - expectedPos) > 1_500L
+        if (stateChanged) {
+            val stateBuilder = PlaybackState.Builder()
+                .setActions(
+                    PlaybackState.ACTION_PLAY or
+                    PlaybackState.ACTION_PAUSE or
+                    PlaybackState.ACTION_PLAY_PAUSE or
+                    PlaybackState.ACTION_SKIP_TO_NEXT or
+                    PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                    PlaybackState.ACTION_SEEK_TO or
+                    PlaybackState.ACTION_STOP
+                )
+                .setState(
+                    if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
+                    positionMs,
+                    if (isPlaying) 1.0f else 0.0f
+                )
+            if (!session.isActive) {
+                session.isActive = true
+            }
+            session.setPlaybackState(stateBuilder.build())
+            lastPlaybackIsPlaying = isPlaying
+            lastPlaybackPositionMs = positionMs
+            lastPlaybackUpdateElapsedMs = nowElapsed
+        }
 
-        // 3. Build Notification
+        // 2. Update MediaMetadata only when metadata fields changed
+        val metaKey = MetadataKey(title, artist, album, artIdentity, durationMs)
+        if (metaKey != lastMetadataKey) {
+            val metaBuilder = MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, artist ?: "")
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, album ?: "")
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
+            if (albumArt != null) {
+                metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, albumArt)
+            }
+            session.setMetadata(metaBuilder.build())
+            lastMetadataKey = metaKey
+        }
+
+        // 3. Build & post Notification only when visible notification content/state changed
+        val notifKey = NotificationKey(title, artist, album, artIdentity, isPlaying, hasPrevious, hasNext)
+        if (notifKey == lastNotificationKey) {
+            return
+        }
+        lastNotificationKey = notifKey
+
         val notificationBuilder = Notification.Builder(context, CHANNEL_ID)
 
         val contentIntent = Intent(context, targetActivityClass).apply {
@@ -264,6 +318,11 @@ class MediaNotificationHelper(
 
     /** Removes the playback notification and leaves foreground while keeping the session reusable for Retry. */
     fun cancelNotification() {
+        lastMetadataKey = null
+        lastNotificationKey = null
+        lastPlaybackIsPlaying = null
+        lastPlaybackPositionMs = -1L
+        lastPlaybackUpdateElapsedMs = 0L
         mediaSession?.let { session ->
             runCatching {
                 session.setPlaybackState(

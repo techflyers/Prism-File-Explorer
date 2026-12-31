@@ -30,6 +30,14 @@ class VideoEditorActivity : ComponentActivity() {
         }
         val extraPath = intent.getStringExtra(EXTRA_FILE_PATH)
         val resolvedPath = VideoPlayerActivity.resolveFilePath(this, videoUri, extraPath)
+        val recordFile = resolvedPath?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
+            ?.takeIf { it.isFile && it.canRead() }
+        com.techflyers.compose.file.explorer.screen.viewer.LauncherViewerShortcuts.recordLastOpened(
+            context = this,
+            viewer = com.techflyers.compose.file.explorer.screen.viewer.ViewerShortcutItem.VIDEO_EDITOR,
+            uri = recordFile?.let { Uri.fromFile(it) } ?: videoUri,
+            fileName = recordFile?.name
+        )
 
         val editorController = VideoEditorController(applicationContext).also {
             controller = it

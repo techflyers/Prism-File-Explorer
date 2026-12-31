@@ -7,6 +7,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
@@ -106,10 +107,17 @@ class MainActivity : BaseActivity() {
         const val EXTRA_OPEN_TOOL = "open_tool"
         const val TOOL_FTP = "ftp"
         const val TOOL_WEB_SHARE = "web_share"
+        /** Extras used by launcher icon shortcuts for viewers. */
+        const val EXTRA_OPEN_VIEWERS_HUB = "open_viewers_hub"
+        const val EXTRA_OPEN_VIEWER_ID = "open_viewer_id"
     }
 
     private val HOME_SCREEN_SHORTCUT_EXTRA_KEY = "filePath"
     private var isRestoringFromSavedState = false
+    private val showViewersHubSheet = mutableStateOf(false)
+    private val showFavoriteViewersDialog = mutableStateOf(false)
+    private val pendingShortcutViewer = mutableStateOf<com.techflyers.compose.file.explorer.screen.viewer.ViewerShortcutItem?>(null)
+    private val pendingPickerViewer = mutableStateOf<com.techflyers.compose.file.explorer.screen.viewer.ViewerShortcutItem?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -202,6 +210,19 @@ class MainActivity : BaseActivity() {
                     val coroutineScope = rememberCoroutineScope()
                     val mainActivityManager = globalClass.mainActivityManager
                     val mainActivityState by mainActivityManager.state.collectAsState()
+                    ReportDrawnWhen {
+                        val tabs = mainActivityState.tabs
+                        if (tabs.isEmpty()) return@ReportDrawnWhen false
+                        when (val activeTab = tabs.getOrNull(mainActivityState.selectedTabIndex)) {
+                            is com.techflyers.compose.file.explorer.screen.main.tab.home.HomeTab ->
+                                mainActivityState.storageDevices.isNotEmpty() && !activeTab.isLoadingRecentFiles
+                            is com.techflyers.compose.file.explorer.screen.main.tab.files.FilesTab ->
+                                activeTab.isCreated && !activeTab.isLoading
+                            is com.techflyers.compose.file.explorer.screen.main.tab.apps.AppsTab ->
+                                activeTab.isCreated && !activeTab.isLoading
+                            else -> true
+                        }
+                    }
                     var backPressedOnce by remember { mutableStateOf(false) }
 
                     BackHandler {
@@ -234,10 +255,83 @@ class MainActivity : BaseActivity() {
                         mainActivityManager.saveSession()
                     }
 
+                    val shortcutFilePickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+                    ) { uri ->
+                        val targetViewer = pendingPickerViewer.value
+                        pendingPickerViewer.value = null
+                        if (uri != null && targetViewer != null) {
+                            runCatching {
+                                contentResolver.takePersistableUriPermission(
+                                    uri,
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                )
+                            }
+                            com.techflyers.compose.file.explorer.screen.viewer.LauncherViewerShortcuts
+                                .launchViewerWithUri(this@MainActivity, targetViewer, uri)
+                        }
+                    }
+
+                    val activeShortcutViewer = pendingShortcutViewer.value
+                    LaunchedEffect(activeShortcutViewer) {
+                        if (activeShortcutViewer != null) {
+                            if (activeShortcutViewer.canOpenEmpty) {
+                                pendingShortcutViewer.value = null
+                                com.techflyers.compose.file.explorer.screen.viewer.LauncherViewerShortcuts
+                                    .launchViewerWithUri(this@MainActivity, activeShortcutViewer, null)
+                            } else {
+                                val lastUri = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    com.techflyers.compose.file.explorer.screen.viewer.LauncherViewerShortcuts
+                                        .resolveValidLastOpenedUri(this@MainActivity, activeShortcutViewer)
+                                }
+                                if (pendingShortcutViewer.value == activeShortcutViewer) {
+                                    pendingShortcutViewer.value = null
+                                }
+                                if (lastUri != null) {
+                                    com.techflyers.compose.file.explorer.screen.viewer.LauncherViewerShortcuts
+                                        .launchViewerWithUri(this@MainActivity, activeShortcutViewer, lastUri)
+                                } else {
+                                    pendingPickerViewer.value = activeShortcutViewer
+                                }
+                            }
+                        }
+                    }
+
+                    val activePickerViewer = pendingPickerViewer.value
+                    LaunchedEffect(activePickerViewer) {
+                        if (activePickerViewer != null) {
+                            shortcutFilePickerLauncher.launch(activePickerViewer.pickerMimeTypes)
+                        }
+                    }
+
+                    if (showViewersHubSheet.value) {
+                        com.techflyers.compose.file.explorer.screen.viewer.ui.ViewersHubSheet(
+                            onLaunchViewer = { viewer ->
+                                pendingShortcutViewer.value = viewer
+                            },
+                            onPickFileForViewer = { viewer ->
+                                pendingPickerViewer.value = viewer
+                            },
+                            onCustomizeFavorites = {
+                                showFavoriteViewersDialog.value = true
+                            },
+                            onDismiss = { showViewersHubSheet.value = false }
+                        )
+                    }
+
+                    if (showFavoriteViewersDialog.value) {
+                        com.techflyers.compose.file.explorer.screen.viewer.ui.FavoriteViewerShortcutsDialog(
+                            onDismiss = { showFavoriteViewersDialog.value = false }
+                        )
+                    }
+
                     LaunchedEffect(Unit) {
                         mainActivityManager.checkForUpdate()
                         if (hasIntent()) {
                             handleIntent()
+                            if (!isFinishing && mainActivityManager.state.value.tabs.isEmpty()) {
+                                mainActivityManager.loadStartupTabs(restoreFromBackgroundKill = isRestoringFromSavedState)
+                            }
                         } else {
                             if (mainActivityState.tabs.isEmpty()) {
                                 mainActivityManager.loadStartupTabs(restoreFromBackgroundKill = isRestoringFromSavedState)
@@ -912,6 +1006,8 @@ class MainActivity : BaseActivity() {
         val i = intent ?: return false
         return i.hasExtra(HOME_SCREEN_SHORTCUT_EXTRA_KEY) ||
                 i.hasExtra(EXTRA_OPEN_TOOL) ||
+                i.hasExtra(EXTRA_OPEN_VIEWERS_HUB) ||
+                i.hasExtra(EXTRA_OPEN_VIEWER_ID) ||
                 i.hasExtra(android.content.pm.PackageInstaller.EXTRA_STATUS) ||
                 i.hasExtra(com.techflyers.compose.file.explorer.screen.openwith.OpenWithDispatchActivity.EXTRA_OPEN_ARCHIVE) ||
                 i.hasExtra(com.techflyers.compose.file.explorer.screen.openwith.OpenWithDispatchActivity.EXTRA_OPEN_APK) ||
@@ -921,6 +1017,20 @@ class MainActivity : BaseActivity() {
     private fun handleIntent() {
         val currentIntent = intent ?: return
         when {
+            currentIntent.hasExtra(EXTRA_OPEN_VIEWERS_HUB) -> {
+                showViewersHubSheet.value = true
+                intent = null
+            }
+            currentIntent.hasExtra(EXTRA_OPEN_VIEWER_ID) -> {
+                val viewerId = currentIntent.getStringExtra(EXTRA_OPEN_VIEWER_ID)
+                val viewer = com.techflyers.compose.file.explorer.screen.viewer.ViewerShortcutItem.fromId(viewerId)
+                if (viewer != null) {
+                    pendingShortcutViewer.value = viewer
+                } else {
+                    showViewersHubSheet.value = true
+                }
+                intent = null
+            }
             currentIntent.hasExtra(EXTRA_OPEN_TOOL) -> {
                 when (currentIntent.getStringExtra(EXTRA_OPEN_TOOL)) {
                     TOOL_FTP -> globalClass.mainActivityManager.openToolInNewTab(FtpServerTab())

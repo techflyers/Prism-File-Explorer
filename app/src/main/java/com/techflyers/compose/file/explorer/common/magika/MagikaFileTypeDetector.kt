@@ -7,6 +7,7 @@ import android.util.Log
 import com.techflyers.compose.file.explorer.App.Companion.globalClass
 import com.techflyers.compose.file.explorer.common.DetectedMimeType
 import com.techflyers.compose.file.explorer.common.MimeTypeDetector
+import com.techflyers.compose.file.explorer.common.PerfTrace
 import com.techflyers.compose.file.explorer.common.appJson
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.booleanOrNull
@@ -15,10 +16,12 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import android.content.ComponentCallbacks2
 import android.util.LruCache
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * On-device Magika file-type detector (ArDoCo / Google Magika v0.6 ONNX model).
@@ -32,6 +35,31 @@ object MagikaFileTypeDetector {
 
     private val detectionCache = LruCache<String, CacheEntry>(1000)
     private class CacheEntry(val result: Result?)
+    private val activeInferences = AtomicInteger(0)
+
+    init {
+        if (com.techflyers.compose.file.explorer.App.isInitialized) {
+            com.techflyers.compose.file.explorer.App.globalClass.registerTrimCallback(::trimMemory)
+        }
+    }
+
+    fun trimMemory(level: Int) {
+        synchronized(detectionCache) {
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+                detectionCache.evictAll()
+            } else {
+                detectionCache.trimToSize((detectionCache.size() / 2).coerceAtLeast(0))
+            }
+        }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND && activeInferences.get() == 0) {
+            synchronized(lock) {
+                if (activeInferences.get() == 0) {
+                    runCatching { session?.close() }
+                    session = null
+                }
+            }
+        }
+    }
 
     @Volatile
     private var session: OrtSession? = null
@@ -60,11 +88,17 @@ object MagikaFileTypeDetector {
         fun toDetectedMimeType() = DetectedMimeType(mimeType, isText, probability)
     }
 
-    fun getCachedResult(file: File): Result? {
-        val cacheKey = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
+    fun getCachedResult(path: String, lastModified: Long, sizeBytes: Long): Result? {
+        if (detectionCache.size() == 0) return null
+        val cacheKey = "$path:$lastModified:$sizeBytes"
         synchronized(detectionCache) {
             return detectionCache.get(cacheKey)?.result
         }
+    }
+
+    fun getCachedResult(file: File): Result? {
+        if (detectionCache.size() == 0) return null
+        return getCachedResult(file.absolutePath, file.lastModified(), file.length())
     }
 
     fun detect(file: File): Result? {
@@ -118,47 +152,52 @@ object MagikaFileTypeDetector {
         lengthBytes: Long,
         readInput: () -> Array<IntArray>
     ): Result? {
-        ensureLoaded()
-        val activeSession = session ?: return null
-        val activeEnv = env ?: return null
         if (lengthBytes == 0L) {
             return Result("empty", 1f, "application/x-empty", false, "")
         }
         if (lengthBytes <= minSize.toLong()) {
             return Result("txt", 1f, "text/plain", true, "txt")
         }
+        activeInferences.incrementAndGet()
         return try {
+            ensureLoaded()
+            val activeSession = session ?: return null
+            val activeEnv = env ?: return null
             val input = readInput()
             val inputName = activeSession.inputNames.iterator().next()
-            OnnxTensor.createTensor(activeEnv, input).use { tensor ->
-                activeSession.run(Collections.singletonMap(inputName, tensor)).use { result ->
-                    val probs = result[0].value as Array<FloatArray>
-                    val scores = probs[0]
-                    var best = 0
-                    var bestScore = Float.NEGATIVE_INFINITY
-                    for (i in scores.indices) {
-                        if (scores[i] > bestScore) {
-                            bestScore = scores[i]
-                            best = i
+            PerfTrace.trace("prism.magika.detect") {
+                OnnxTensor.createTensor(activeEnv, input).use { tensor ->
+                    activeSession.run(Collections.singletonMap(inputName, tensor)).use { result ->
+                        val probs = result[0].value as Array<FloatArray>
+                        val scores = probs[0]
+                        var best = 0
+                        var bestScore = Float.NEGATIVE_INFINITY
+                        for (i in scores.indices) {
+                            if (scores[i] > bestScore) {
+                                bestScore = scores[i]
+                                best = i
+                            }
                         }
+                        var label = labels.getOrNull(best) ?: "unknown"
+                        label = overwriteMap[label] ?: label
+                        val mapping = mapLabel(label)
+                        Result(
+                            label = label,
+                            probability = bestScore,
+                            mimeType = mapping.mimeType,
+                            isText = mapping.isText,
+                            suggestedExtension = mapping.extensions.firstOrNull().orEmpty(),
+                            extensions = mapping.extensions,
+                            group = mapping.group
+                        )
                     }
-                    var label = labels.getOrNull(best) ?: "unknown"
-                    label = overwriteMap[label] ?: label
-                    val mapping = mapLabel(label)
-                    Result(
-                        label = label,
-                        probability = bestScore,
-                        mimeType = mapping.mimeType,
-                        isText = mapping.isText,
-                        suggestedExtension = mapping.extensions.firstOrNull().orEmpty(),
-                        extensions = mapping.extensions,
-                        group = mapping.group
-                    )
                 }
             }
         } catch (e: Exception) {
             Log.w(TAG, "Magika inference failed", e)
             null
+        } finally {
+            activeInferences.decrementAndGet()
         }
     }
 
@@ -168,24 +207,32 @@ object MagikaFileTypeDetector {
             if (session != null) return
             try {
                 val assets = globalClass.assets
-                val configText = assets.open("magika/config.json").bufferedReader().use { it.readText() }
-                val root = appJson.parseToJsonElement(configText).jsonObject
-                begSize = root.getValue("beg_size").jsonPrimitive.int
-                midSize = root.getValue("mid_size").jsonPrimitive.int
-                endSize = root.getValue("end_size").jsonPrimitive.int
-                paddingToken = root.getValue("padding_token").jsonPrimitive.int
-                minSize = root.getValue("min_file_size_for_dl").jsonPrimitive.int
-                labels = appJson.decodeFromJsonElement(root.getValue("target_labels_space"))
-                overwriteMap = root["overwrite_map"]?.let {
-                    appJson.decodeFromJsonElement<Map<String, String>>(it)
-                } ?: emptyMap()
-                contentTypes = parseMagikaContentTypes(
-                    assets.open("magika/content_types_kb.min.json").bufferedReader().use { it.readText() }
-                )
+                if (labels.isEmpty()) {
+                    val configText = assets.open("magika/config.json").bufferedReader().use { it.readText() }
+                    val root = appJson.parseToJsonElement(configText).jsonObject
+                    begSize = root.getValue("beg_size").jsonPrimitive.int
+                    midSize = root.getValue("mid_size").jsonPrimitive.int
+                    endSize = root.getValue("end_size").jsonPrimitive.int
+                    paddingToken = root.getValue("padding_token").jsonPrimitive.int
+                    minSize = root.getValue("min_file_size_for_dl").jsonPrimitive.int
+                    labels = appJson.decodeFromJsonElement(root.getValue("target_labels_space"))
+                    overwriteMap = root["overwrite_map"]?.let {
+                        appJson.decodeFromJsonElement<Map<String, String>>(it)
+                    } ?: emptyMap()
+                    contentTypes = parseMagikaContentTypes(
+                        assets.open("magika/content_types_kb.min.json").bufferedReader().use { it.readText() }
+                    )
+                }
 
                 val modelBytes = assets.open("magika/model.onnx").use { it.readBytes() }
                 env = OrtEnvironment.getEnvironment()
-                session = env!!.createSession(modelBytes, OrtSession.SessionOptions())
+                session = PerfTrace.trace("prism.magika.loadModel") {
+                    OrtSession.SessionOptions().use { opts ->
+                        opts.setIntraOpNumThreads(1)
+                        opts.setInterOpNumThreads(1)
+                        env!!.createSession(modelBytes, opts)
+                    }
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to load Magika model", e)
                 session = null
@@ -193,23 +240,35 @@ object MagikaFileTypeDetector {
         }
     }
 
+    internal fun computeSampleOffsets(fileLength: Long, begSize: Int, midSize: Int, endSize: Int): Triple<Int, Long, Long> {
+        val safeLen = fileLength.coerceAtLeast(0L)
+        val begCount = minOf(safeLen, begSize.toLong()).toInt()
+        val midOffset = if (midSize > 0) {
+            maxOf(0L, (safeLen / 2L) - (midSize.toLong() / 2L))
+        } else 0L
+        val endOffset = maxOf(0L, safeLen - endSize.toLong())
+        return Triple(begCount, midOffset, endOffset)
+    }
+
     private fun readFileToInputBuffer(file: File): Array<IntArray> {
-        val fileLength = file.length().toInt().coerceAtLeast(0)
-        val beginningBuffer = ByteArray(minOf(fileLength, begSize))
-        val midBuffer = ByteArray(minOf(fileLength, midSize))
-        val endBuffer = ByteArray(minOf(fileLength, endSize))
+        val fileLength = file.length().coerceAtLeast(0L)
+        val (begCount, midOffset, endOffset) = computeSampleOffsets(fileLength, begSize, midSize, endSize)
+        val midCount = minOf(fileLength, midSize.toLong()).toInt()
+        val endCount = minOf(fileLength, endSize.toLong()).toInt()
+        val beginningBuffer = ByteArray(begCount)
+        val midBuffer = ByteArray(midCount)
+        val endBuffer = ByteArray(endCount)
 
         RandomAccessFile(file, "r").use { raf ->
             raf.read(beginningBuffer)
-            if (midSize > 0) {
-                val halfInputSize = Math.round(fileLength.toFloat() / 2)
-                val offset = maxOf(0, halfInputSize - (midSize / 2))
-                raf.seek(offset.toLong())
+            if (midCount > 0) {
+                raf.seek(midOffset)
                 raf.read(midBuffer)
             }
-            val endOffset = maxOf(0, fileLength - endSize)
-            raf.seek(endOffset.toLong())
-            raf.read(endBuffer)
+            if (endCount > 0) {
+                raf.seek(endOffset)
+                raf.read(endBuffer)
+            }
         }
         return buildInputArray(beginningBuffer, midBuffer, endBuffer)
     }

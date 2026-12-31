@@ -138,7 +138,11 @@ object HostPluginRegistry {
         return state
     }
 
+    @Volatile
+    private var approvedCertsCache: Map<String, Set<String>>? = null
+
     fun loadApprovedCerts(context: Context): Map<String, Set<String>> {
+        approvedCertsCache?.let { return it }
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val out = HashMap<String, Set<String>>()
         for ((key, value) in prefs.all) {
@@ -152,7 +156,7 @@ object HostPluginRegistry {
                 out[pkg] = certs
             }
         }
-        return out
+        return out.also { approvedCertsCache = it }
     }
 
     fun approveCertForPackage(context: Context, packageName: String, certSha256: String) {
@@ -161,12 +165,14 @@ object HostPluginRegistry {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val existing = prefs.getStringSet(PREFS_PREFIX + packageName, emptySet()).orEmpty()
         prefs.edit().putStringSet(PREFS_PREFIX + packageName, existing + normalized).apply()
+        approvedCertsCache = null
         invalidateCache()
     }
 
     fun revokeApproval(context: Context, packageName: String) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().remove(PREFS_PREFIX + packageName).apply()
+        approvedCertsCache = null
         invalidateCache()
     }
 

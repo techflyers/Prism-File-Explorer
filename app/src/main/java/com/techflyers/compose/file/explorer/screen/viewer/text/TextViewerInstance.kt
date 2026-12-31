@@ -51,6 +51,8 @@ import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 import io.github.rosemoe.sora.widget.subscribeAlways
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
@@ -63,13 +65,30 @@ class TextViewerInstance(
     override val uri: Uri,
     override val id: String
 ) : ViewerInstance {
-    val uriContent = uri.getUriInfo(globalClass)
-    val scope = CoroutineScope(Dispatchers.IO)
+    companion object {
+        private const val LARGE_TEXT_HIGHLIGHT_THRESHOLD = 512 * 1024
+        private const val LANGUAGE_DETECT_SAMPLE_CHARS = 32_768
+    }
+
+    private val initialFallbackName: String? = uri.lastPathSegment?.substringAfterLast('/')
+    @Volatile
+    var uriContent: com.techflyers.compose.file.explorer.common.UriInfo =
+        com.techflyers.compose.file.explorer.common.UriInfo(
+            uri = uri,
+            name = initialFallbackName,
+            size = null,
+            mimeType = null,
+            lastModified = null,
+            extension = initialFallbackName?.substringAfterLast('.', ""),
+            path = if (uri.scheme.equals("file", ignoreCase = true)) uri.path else null
+        )
+        private set
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val warningDialogProperties = WarningDialogProperties()
     val searcher = Searcher()
 
-    var activityTitle by mutableStateOf(uriContent.name ?: globalClass.getString(R.string.unknown))
+    var activityTitle by mutableStateOf(initialFallbackName ?: globalClass.getString(R.string.unknown))
     var activitySubtitle by mutableStateOf(emptyString)
     var canUndo by mutableStateOf(false)
     var canRedo by mutableStateOf(false)
@@ -81,54 +100,71 @@ class TextViewerInstance(
     var showLanguageSelectorDialog by mutableStateOf(false)
     var showPrettyPrintUnlockDialog by mutableStateOf(false)
     var activeLanguageType by mutableStateOf<FileType>(
-        FileTypeManager.fromFileName(uriContent.name ?: "")
+        FileTypeManager.fromFileName(initialFallbackName ?: "")
     )
     var isAutoDetectedLanguage by mutableStateOf(false)
     var languageBadgeText by mutableStateOf(
-        FileTypeManager.fromFileName(uriContent.name ?: "").title
+        FileTypeManager.fromFileName(initialFallbackName ?: "").title
     )
     var content by mutableStateOf(emptyString)
-    var lastModified by mutableLongStateOf(uriContent.lastModified ?: 0L)
+    var lastModified by mutableLongStateOf(0L)
 
-    private val textEditorDir = LocalFileHolder(
-        File(globalClass.appFiles.uniquePath, "textEditor").apply { if (!exists()) mkdirs() }
-    )
+    private val textEditorDir by lazy {
+        LocalFileHolder(File(globalClass.appFiles.uniquePath, "textEditor"))
+    }
 
-    private val customSymbolsFile = LocalFileHolder(
-        File(textEditorDir.file, "symbols.txt")
-    )
+    private val customSymbolsFile by lazy {
+        LocalFileHolder(File(textEditorDir.file, "symbols.txt"))
+    }
 
     private val defaultSymbolHolders = listOf(
         "_", "=", "{", "}", File.separator, "\\", "<", ">", "|", "?", "+", "-", "*"
     ).map { SymbolHolder(it) }
     private var customSymbolHolders = arrayListOf<SymbolHolder>()
 
+    private var highlightDisabledForLargeFile = false
+
     fun readContent(scope: CoroutineScope, onLoaded: () -> Unit) {
         analyseFile()
-        scope.launch {
-            val loaded = readSourceFile(this)
-            content = loaded
-            if (globalClass.preferencesManager.autoDetectCodeLanguage) {
-                val detected = withContext(Dispatchers.IO) {
-                    val mimeType = runCatching { globalClass.contentResolver.getType(uri) }.getOrNull()
-                    CodeLanguageDetector.detect(
-                        fileName = uriContent.name,
-                        content = loaded,
-                        mimeType = mimeType,
-                        useMagika = true
-                    )
-                }
-                updateLanguageMetadata(detected.fileType, autoDetected = detected.isAutoDetected)
+        scope.launch(Dispatchers.IO) {
+            val resolvedInfo = runCatching { uri.getUriInfo(globalClass) }.getOrNull()
+            if (resolvedInfo != null) {
+                uriContent = resolvedInfo
             }
-            onLoaded()
+            val resolvedName = resolvedInfo?.name ?: uriContent.name
+            val resolvedLastMod = resolvedInfo?.lastModified ?: 0L
+            val loaded = readSourceFile()
+            val detected = if (globalClass.preferencesManager.autoDetectCodeLanguage) {
+                val mimeType = resolvedInfo?.mimeType ?: runCatching { globalClass.contentResolver.getType(uri) }.getOrNull()
+                CodeLanguageDetector.detect(
+                    fileName = resolvedName,
+                    content = loaded.take(LANGUAGE_DETECT_SAMPLE_CHARS),
+                    mimeType = mimeType,
+                    useMagika = true
+                )
+            } else null
+            withContext(Dispatchers.Main) {
+                if (!resolvedName.isNullOrEmpty()) {
+                    activityTitle = resolvedName
+                }
+                lastModified = resolvedLastMod
+                content = loaded
+                highlightDisabledForLargeFile = loaded.length > LARGE_TEXT_HIGHLIGHT_THRESHOLD
+                if (detected != null) {
+                    updateLanguageMetadata(detected.fileType, autoDetected = detected.isAutoDetected)
+                } else {
+                    updateLanguageMetadata(FileTypeManager.fromFileName(resolvedName ?: ""), autoDetected = false)
+                }
+                onLoaded()
+            }
         }
     }
 
-    private suspend fun readSourceFile(scope: CoroutineScope): String {
-        return withContext(scope.coroutineContext) {
+    private suspend fun readSourceFile(): String {
+        return withContext(Dispatchers.IO) {
             try {
                 globalClass.contentResolver.openInputStream(uri)?.use { inputStream ->
-                    BufferedReader(InputStreamReader(inputStream)).use { reader ->
+                    BufferedReader(InputStreamReader(inputStream), 32 * 1024).use { reader ->
                         reader.readText()
                     }
                 } ?: emptyString
@@ -151,10 +187,17 @@ class TextViewerInstance(
         PrismColorScheme.applyTheme(codeEditor, globalClass, isTextmate)
     }
 
-    fun setCodeEditorLanguage(codeEditor: CodeEditor, scope: String?) {
-        if (scope != null) {
+    fun setCodeEditorLanguage(
+        codeEditor: CodeEditor,
+        scope: String?,
+        allowLargeFileHighlight: Boolean = false
+    ) {
+        val skipForLargeFile = !allowLargeFileHighlight &&
+            (highlightDisabledForLargeFile || content.length > LARGE_TEXT_HIGHLIGHT_THRESHOLD)
+        if (scope != null && !skipForLargeFile) {
             val language = PrismTextMateLanguage.create(scope)
             if (language != null) {
+                highlightDisabledForLargeFile = false
                 codeEditor.setEditorLanguage(language)
                 resetColorScheme(codeEditor, true)
                 return
@@ -170,18 +213,28 @@ class TextViewerInstance(
         applyFileType(codeEditor, fileType, autoDetected = isAutoDetectedLanguage)
     }
 
-    fun applyFileType(codeEditor: CodeEditor, fileType: FileType, autoDetected: Boolean = false) {
+    fun applyFileType(
+        codeEditor: CodeEditor,
+        fileType: FileType,
+        autoDetected: Boolean = false,
+        allowLargeFileHighlight: Boolean = false
+    ) {
+        if (allowLargeFileHighlight) {
+            highlightDisabledForLargeFile = false
+        }
         updateLanguageMetadata(fileType, autoDetected)
-        setCodeEditorLanguage(codeEditor, fileType.textmateScope)
+        setCodeEditorLanguage(codeEditor, fileType.textmateScope, allowLargeFileHighlight)
     }
 
     fun autoDetectLanguageForEditor(codeEditor: CodeEditor, notifyUser: Boolean = true) {
-        val text = codeEditor.text.toString()
+        val editorText = codeEditor.text
+        val sampleLen = minOf(editorText.length, LANGUAGE_DETECT_SAMPLE_CHARS)
+        val sample = editorText.subSequence(0, sampleLen).toString()
         scope.launch {
             val mimeType = runCatching { globalClass.contentResolver.getType(uri) }.getOrNull()
             val detected = CodeLanguageDetector.detect(
                 fileName = uriContent.name,
-                content = text,
+                content = sample,
                 mimeType = mimeType,
                 forceContentAnalysis = true,
                 useMagika = true
@@ -198,7 +251,12 @@ class TextViewerInstance(
     private fun updateLanguageMetadata(fileType: FileType, autoDetected: Boolean) {
         activeLanguageType = fileType
         isAutoDetectedLanguage = autoDetected
-        languageBadgeText = if (autoDetected) "Auto: ${fileType.title}" else fileType.title
+        val baseBadge = if (autoDetected) "Auto: ${fileType.title}" else fileType.title
+        languageBadgeText = if (highlightDisabledForLargeFile && fileType.textmateScope != null) {
+            "$baseBadge • Plain"
+        } else {
+            baseBadge
+        }
         val scope = fileType.textmateScope
         canFormatFile = FileTypeManager.isFormattableScope(scope)
         activitySubtitle = if (fileType != BuiltinFileType.UNKNOWN && scope != null) {
@@ -227,15 +285,18 @@ class TextViewerInstance(
         onSourceReload: (newText: String) -> Unit,
         onFileNotFound: () -> Unit
     ) {
-        if (!uri.exists(globalClass)) {
-            onFileNotFound()
-            return
-        }
-
-        if (uri.lastModified(globalClass) isNot lastModified) {
-            scope.launch {
-                val newText = readSourceFile(this)
-                showSourceFileWarningDialog { onSourceReload(newText) }
+        val knownLastModified = lastModified
+        scope.launch(Dispatchers.IO) {
+            if (!uri.exists(globalClass)) {
+                withContext(Dispatchers.Main) { onFileNotFound() }
+                return@launch
+            }
+            val currentLastModified = uri.lastModified(globalClass)
+            if (knownLastModified != 0L && currentLastModified isNot knownLastModified) {
+                val newText = readSourceFile()
+                withContext(Dispatchers.Main) {
+                    showSourceFileWarningDialog { onSourceReload(newText) }
+                }
             }
         }
     }
@@ -248,7 +309,12 @@ class TextViewerInstance(
             dismissText = globalClass.getString(R.string.cancel)
             onDismiss = { showWarningDialog = false }
             warningDialogProperties.onConfirm = {
-                lastModified = uri.lastModified(globalClass)
+                scope.launch(Dispatchers.IO) {
+                    val updatedLastMod = uri.lastModified(globalClass)
+                    withContext(Dispatchers.Main) {
+                        lastModified = updatedLastMod
+                    }
+                }
                 onConfirm()
                 requireSave = false
                 showWarningDialog = false
@@ -284,6 +350,7 @@ class TextViewerInstance(
     }
 
     fun updateSymbols(): List<SymbolHolder> {
+        runCatching { textEditorDir.file.mkdirs() }
         if (!customSymbolsFile.exists()) {
             customSymbolsFile.writeText(
                 appJsonPretty.encodeToString<List<SymbolHolder>>(defaultSymbolHolders)
@@ -308,6 +375,7 @@ class TextViewerInstance(
                     BufferedWriter(OutputStreamWriter(outputStream)).use { writer ->
                         writer.write(content)
                     }
+                    com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyUriMutated(globalClass, uri)
                     withContext(Dispatchers.Main) { onSaved().also { isSaving = false } }
                 }
             } catch (e: Exception) {
@@ -405,6 +473,7 @@ class TextViewerInstance(
     }
 
     override fun onClose() {
-
+        scope.cancel()
+        content = emptyString
     }
 }

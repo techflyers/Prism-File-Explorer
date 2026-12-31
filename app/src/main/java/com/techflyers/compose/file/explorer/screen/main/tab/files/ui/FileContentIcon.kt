@@ -87,6 +87,23 @@ import java.util.concurrent.ConcurrentHashMap
 private val iconCache = LruCache<String, FileContentIcon>(1000)
 private val appFolderIconCache = LruCache<String, ImageBitmap>(300)
 private val missingAppPackages = ConcurrentHashMap.newKeySet<String>()
+private val iconTrimRegistered: Boolean by lazy {
+    if (com.techflyers.compose.file.explorer.App.isInitialized) {
+        com.techflyers.compose.file.explorer.App.globalClass.registerTrimCallback(::trimFileContentIconCaches)
+    }
+    true
+}
+
+fun trimFileContentIconCaches(level: Int) {
+    if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+        iconCache.evictAll()
+        appFolderIconCache.evictAll()
+        missingAppPackages.clear()
+    } else {
+        iconCache.trimToSize((iconCache.size() / 2).coerceAtLeast(0))
+        appFolderIconCache.trimToSize((appFolderIconCache.size() / 2).coerceAtLeast(0))
+    }
+}
 
 /**
  * Detects if [holder] is an app-specific directory inside `Android/data/<pkg>`,
@@ -310,6 +327,7 @@ fun FileContentIcon(
     }
 
     // Start with extension-based icon
+    iconTrimRegistered
     val extensionIcon = getContentIcon(item)
 
     // If extension-based icon is unknown and item is a local file, try Magika detection with caching
@@ -324,26 +342,21 @@ fun FileContentIcon(
         if (cachedIcon != null) {
             cachedIcon
         } else {
-            val fromDetector = MagikaFileTypeDetector.getCachedResult(item.file)?.let { magikaIcon(it) }
-            if (fromDetector != null) {
-                iconCache.put(cacheKey, fromDetector)
-                fromDetector
-            } else {
-                val magikaIcon by produceState(initialValue = extensionIcon, cacheKey) {
-                    value = withContext(Dispatchers.IO) {
-                        try {
-                            val result = MagikaFileTypeDetector.detect(item.file)
-                            val resolved = result?.let { magikaIcon(it) } ?: extensionIcon
-                            iconCache.put(cacheKey, resolved)
-                            resolved
-                        } catch (_: Exception) {
-                            iconCache.put(cacheKey, extensionIcon)
-                            extensionIcon
-                        }
+            val magikaIcon by produceState(initialValue = extensionIcon, cacheKey) {
+                value = withContext(Dispatchers.IO) {
+                    try {
+                        val result = MagikaFileTypeDetector.getCachedResult(item.file)
+                            ?: MagikaFileTypeDetector.detect(item.file)
+                        val resolved = result?.let { magikaIcon(it) } ?: extensionIcon
+                        iconCache.put(cacheKey, resolved)
+                        resolved
+                    } catch (_: Exception) {
+                        iconCache.put(cacheKey, extensionIcon)
+                        extensionIcon
                     }
                 }
-                magikaIcon
             }
+            magikaIcon
         }
     } else {
         extensionIcon

@@ -212,6 +212,18 @@ class LocalFileHolder(
         private class FolderListing(val changeTime: Long, val items: List<LocalFileHolder>)
         private val bigFolderListingCache = android.util.LruCache<String, FolderListing>(8)
 
+        fun invalidateDirectoryListingCache(dirPath: String) {
+            val normalized = dirPath.trimEnd('/')
+            bigFolderListingCache.remove(dirPath)
+            bigFolderListingCache.remove(normalized)
+            val snapshot = contentCountCache.snapshot()
+            snapshot.keys.forEach { key ->
+                if (key.startsWith("$normalized:") || key.startsWith("$dirPath:")) {
+                    contentCountCache.remove(key)
+                }
+            }
+        }
+
         private fun folderChangeTime(path: String): Long? = try {
             val st = Os.stat(path)
             if (android.os.Build.VERSION.SDK_INT >= 27) st.st_mtim.tv_sec * 1_000_000_000L + st.st_mtim.tv_nsec
@@ -224,6 +236,32 @@ class LocalFileHolder(
         // Throttle heavy native/IO metadata inspectors (PdfRenderer, ZipFile, MediaMetadataRetriever, PackageManager)
         // so opening a Category with hundreds of documents/videos never saturates Dispatchers.IO or locks libpdfium.
         private val heavyMetadataSemaphore = kotlinx.coroutines.sync.Semaphore(2)
+
+        init {
+            if (com.techflyers.compose.file.explorer.App.isInitialized) {
+                com.techflyers.compose.file.explorer.App.globalClass.registerTrimCallback(::trimMemory)
+            }
+        }
+
+        fun trimMemory(level: Int) {
+            if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+                detailsCache.evictAll()
+                pdfPageCache.evictAll()
+                archiveRatioCache.evictAll()
+                contentCountCache.evictAll()
+                bigFolderListingCache.evictAll()
+                videoDurationCache.evictAll()
+                apkLabelCache.evictAll()
+            } else {
+                detailsCache.trimToSize((detailsCache.size() / 2).coerceAtLeast(0))
+                pdfPageCache.trimToSize((pdfPageCache.size() / 2).coerceAtLeast(0))
+                archiveRatioCache.trimToSize((archiveRatioCache.size() / 2).coerceAtLeast(0))
+                contentCountCache.trimToSize((contentCountCache.size() / 2).coerceAtLeast(0))
+                bigFolderListingCache.trimToSize((bigFolderListingCache.size() / 2).coerceAtLeast(0))
+                videoDurationCache.trimToSize((videoDurationCache.size() / 2).coerceAtLeast(0))
+                apkLabelCache.trimToSize((apkLabelCache.size() / 2).coerceAtLeast(0))
+            }
+        }
 
         fun getCachedDetails(file: File, lastModified: Long, sizeBytes: Long = -1L): String? {
             val resolvedSize = if (sizeBytes >= 0L) sizeBytes else file.length()
@@ -746,14 +784,14 @@ class LocalFileHolder(
         var caughtError: Throwable? = null
         if (!com.techflyers.compose.file.explorer.saf.SafStorageManager.requiresSafForWrite(newFolder)) {
             try {
-                java.nio.file.Files.createDirectory(newFolder.toPath())
+                java.nio.file.Files.createDirectories(newFolder.toPath())
                 onCreated(LocalFileHolder(newFolder))
                 return
             } catch (e: Throwable) {
                 caughtError = e
             }
             try {
-                if (newFolder.mkdir()) {
+                if (newFolder.mkdirs()) {
                     onCreated(LocalFileHolder(newFolder))
                     return
                 }

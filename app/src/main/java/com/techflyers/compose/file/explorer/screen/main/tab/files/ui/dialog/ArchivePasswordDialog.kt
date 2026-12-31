@@ -43,6 +43,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -78,8 +79,13 @@ fun ArchivePasswordDialog(
         val active = tab.activeFolder
         if (active is ZipFileHolder && active.zipTree.source.uniquePath == archive.uniquePath && !active.zipTree.isReady) {
             globalClass.zipManager.evictArchive(archive.uniquePath)
-            kotlinx.coroutines.runBlocking { archive.getParent() }?.let { parent ->
-                tab.openFolder(parent, rememberListState = true)
+            tab.scope.launch {
+                val parent = archive.getParent()
+                if (parent != null) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        tab.openFolder(parent, rememberListState = true)
+                    }
+                }
             }
         }
     }

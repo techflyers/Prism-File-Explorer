@@ -565,9 +565,14 @@ fun FileOptionsMenuDialog(
                 }
             }
 
-            val parentFolder = remember(targetContentHolder) {
-                kotlinx.coroutines.runBlocking { targetContentHolder.getParent() }
-            }
+            val parentFolder = androidx.compose.runtime.produceState<com.techflyers.compose.file.explorer.screen.main.tab.files.holder.ContentHolder?>(
+                initialValue = null,
+                targetContentHolder
+            ) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    targetContentHolder.getParent()
+                }
+            }.value
             if (parentFolder != null && (tab.activeFolder is VirtualFileHolder || parentFolder.uniquePath != tab.activeFolder.uniquePath)) {
                 FileOption(
                     Icons.Rounded.FolderOpen,

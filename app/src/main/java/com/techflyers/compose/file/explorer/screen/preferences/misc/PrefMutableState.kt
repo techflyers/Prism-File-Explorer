@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import com.techflyers.compose.file.explorer.App
+import com.techflyers.compose.file.explorer.common.PerfTrace
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,33 +31,35 @@ private val snapshotInitLock = Any()
 
 fun getInitialPreferencesSnapshot(): Preferences {
     cachedPreferencesSnapshot?.let { return it }
-    synchronized(snapshotInitLock) {
-        cachedPreferencesSnapshot?.let { return it }
-        val initial = try {
-            runBlocking(Dispatchers.IO) {
-                App.globalClass.prefDataStore.data
-                    .catch { e ->
-                        if (e is IOException) emit(emptyPreferences()) else throw e
-                    }
-                    .first()
-            }
-        } catch (_: Exception) {
-            emptyPreferences()
-        }
-        cachedPreferencesSnapshot = initial
-        prefWriteScope.launch {
-            try {
-                App.globalClass.prefDataStore.data
-                    .catch { e ->
-                        if (e is IOException) emit(emptyPreferences()) else throw e
-                    }
-                    .collect { prefs ->
-                        cachedPreferencesSnapshot = prefs
-                    }
+    return PerfTrace.trace("prism.prefs.snapshot.wait") {
+        synchronized(snapshotInitLock) {
+            cachedPreferencesSnapshot?.let { return@trace it }
+            val initial = try {
+                runBlocking(Dispatchers.IO) {
+                    App.globalClass.prefDataStore.data
+                        .catch { e ->
+                            if (e is IOException) emit(emptyPreferences()) else throw e
+                        }
+                        .first()
+                }
             } catch (_: Exception) {
+                emptyPreferences()
             }
+            cachedPreferencesSnapshot = initial
+            prefWriteScope.launch {
+                try {
+                    App.globalClass.prefDataStore.data
+                        .catch { e ->
+                            if (e is IOException) emit(emptyPreferences()) else throw e
+                        }
+                        .collect { prefs ->
+                            cachedPreferencesSnapshot = prefs
+                        }
+                } catch (_: Exception) {
+                }
+            }
+            initial
         }
-        return initial
     }
 }
 

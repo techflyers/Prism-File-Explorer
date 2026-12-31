@@ -187,6 +187,7 @@ class TextEditorManager {
             if (!com.techflyers.compose.file.explorer.screen.main.tab.files.shizuku.ShizukuManager.writeText(holder.uniquePath, text)) {
                 throw java.io.IOException("Failed to write privileged file: ${holder.uniquePath}")
             }
+            com.techflyers.compose.file.explorer.screen.main.tab.files.provider.StorageProvider.notifyFileMutated(java.io.File(holder.uniquePath))
             return
         }
         holder.writeText(text)

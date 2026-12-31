@@ -1,7 +1,9 @@
 package com.techflyers.compose.file.explorer.utils.xlsx
 
 import org.xmlpull.v1.XmlPullParser
+import java.io.File
 import java.io.InputStream
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 /**
@@ -23,6 +25,62 @@ object XlsxReader {
 
     fun read(bytes: ByteArray): XlsxWorkbook = bytes.inputStream().use { read(it) }
 
+    /**
+     * Streams XML parts directly from a [ZipFile] without buffering full uncompressed worksheet
+     * XMLs into heap `ByteArray`s.
+     */
+    fun read(file: File): XlsxWorkbook {
+        ZipFile(file).use { zip ->
+            val byName = HashMap<String, java.util.zip.ZipEntry>()
+            val iter = zip.entries()
+            while (iter.hasMoreElements()) {
+                val e = iter.nextElement()
+                val n = e.name.removePrefix("/")
+                if (isNeeded(n)) byName[n] = e
+            }
+            val themeEntry = byName.entries.firstOrNull { it.key.startsWith("xl/theme/") && it.key.endsWith(".xml") }?.value
+            val theme = themeEntry?.let { entry ->
+                zip.getInputStream(entry).buffered().use { parseTheme(it) }
+            } ?: XlsxColors.DefaultTheme
+            val styles = byName["xl/styles.xml"]?.let { entry ->
+                runCatching { zip.getInputStream(entry).buffered().use { parseStyles(it, theme) } }.getOrNull()
+            } ?: StyleTable.empty(theme)
+            val shared = byName["xl/sharedStrings.xml"]?.let { entry ->
+                zip.getInputStream(entry).buffered().use { parseSharedStrings(it) }
+            } ?: emptyList()
+            val wbEntry = byName["xl/workbook.xml"]
+            val hasWorkbook = wbEntry != null
+            val wbSheets = wbEntry?.let { entry ->
+                zip.getInputStream(entry).buffered().use { parseWorkbookSheets(it) }
+            } ?: emptyList()
+            val rels = byName["xl/_rels/workbook.xml.rels"]?.let { entry ->
+                zip.getInputStream(entry).buffered().use { parseRels(it) }
+            } ?: emptyMap()
+
+            val ordered: List<Triple<String, String, Boolean>> = if (wbSheets.isNotEmpty()) {
+                wbSheets.mapNotNull { (name, rId, hidden) ->
+                    val target = rels[rId] ?: return@mapNotNull null
+                    val path = if (target.startsWith("/")) target.drop(1) else "xl/" + target.removePrefix("./")
+                    if (byName.containsKey(path)) Triple(name, path, hidden) else null
+                }
+            } else {
+                byName.keys.filter { it.startsWith("xl/worksheets/sheet") && it.endsWith(".xml") }
+                    .sortedBy { Regex("sheet(\\d+)\\.xml").find(it)?.groupValues?.get(1)?.toIntOrNull() ?: Int.MAX_VALUE }
+                    .map { p -> Triple("Sheet " + (Regex("sheet(\\d+)").find(p)?.groupValues?.get(1) ?: ""), p, false) }
+            }
+            val sheets = ordered.mapNotNull { (name, path, hidden) ->
+                val entry = byName[path] ?: return@mapNotNull null
+                XlsxSheet(name, path).also { s ->
+                    s.hidden = hidden
+                    runCatching {
+                        zip.getInputStream(entry).buffered(32 * 1024).use { parseWorksheet(it, s) }
+                    }
+                }
+            }
+            return XlsxWorkbook(sheets, styles, shared, editable = hasWorkbook)
+        }
+    }
+
     fun read(source: InputStream): XlsxWorkbook {
         val entries = HashMap<String, ByteArray>()
         ZipInputStream(source).use { zip ->
@@ -32,13 +90,15 @@ object XlsxReader {
                 if (isNeeded(n)) entries[n] = zip.readBytes()
             }
         }
-        val theme = entries.entries.firstOrNull { it.key.startsWith("xl/theme/") && it.key.endsWith(".xml") }
-            ?.let { parseTheme(it.value) } ?: XlsxColors.DefaultTheme
-        val styles = entries["xl/styles.xml"]?.let { runCatching { parseStyles(it, theme) }.getOrNull() }
+        val themeEntry = entries.keys.firstOrNull { it.startsWith("xl/theme/") && it.endsWith(".xml") }
+        val theme = themeEntry?.let { parseTheme(entries.remove(it)!!) } ?: XlsxColors.DefaultTheme
+        val styles = entries.remove("xl/styles.xml")?.let { runCatching { parseStyles(it, theme) }.getOrNull() }
             ?: StyleTable.empty(theme)
-        val shared = entries["xl/sharedStrings.xml"]?.let { parseSharedStrings(it) } ?: emptyList()
-        val wbSheets = entries["xl/workbook.xml"]?.let { parseWorkbookSheets(it) } ?: emptyList()
-        val rels = entries["xl/_rels/workbook.xml.rels"]?.let { parseRels(it) } ?: emptyMap()
+        val shared = entries.remove("xl/sharedStrings.xml")?.let { parseSharedStrings(it) } ?: emptyList()
+        val wbBytes = entries.remove("xl/workbook.xml")
+        val hasWorkbook = wbBytes != null
+        val wbSheets = wbBytes?.let { parseWorkbookSheets(it) } ?: emptyList()
+        val rels = entries.remove("xl/_rels/workbook.xml.rels")?.let { parseRels(it) } ?: emptyMap()
 
         val ordered: List<Triple<String, String, Boolean>> = if (wbSheets.isNotEmpty()) {
             wbSheets.mapNotNull { (name, rId, hidden) ->
@@ -51,13 +111,14 @@ object XlsxReader {
                 .sortedBy { Regex("sheet(\\d+)\\.xml").find(it)?.groupValues?.get(1)?.toIntOrNull() ?: Int.MAX_VALUE }
                 .map { p -> Triple("Sheet " + (Regex("sheet(\\d+)").find(p)?.groupValues?.get(1) ?: ""), p, false) }
         }
-        val sheets = ordered.map { (name, path, hidden) ->
+        val sheets = ordered.mapNotNull { (name, path, hidden) ->
+            val xml = entries.remove(path) ?: return@mapNotNull null
             XlsxSheet(name, path).also { s ->
                 s.hidden = hidden
-                runCatching { parseWorksheet(entries[path]!!, s) }
+                runCatching { parseWorksheet(xml, s) }
             }
         }
-        return XlsxWorkbook(sheets, styles, shared, editable = entries.containsKey("xl/workbook.xml"))
+        return XlsxWorkbook(sheets, styles, shared, editable = hasWorkbook)
     }
 
     private fun isNeeded(n: String): Boolean =
@@ -65,10 +126,12 @@ object XlsxReader {
             n == "xl/styles.xml" || (n.startsWith("xl/theme/") && n.endsWith(".xml")) ||
             (n.startsWith("xl/worksheets/") && n.endsWith(".xml") && !n.contains("_rels"))
 
-    private fun parser(bytes: ByteArray): XmlPullParser = parserFactory().apply {
+    private fun parser(stream: InputStream): XmlPullParser = parserFactory().apply {
         setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-        setInput(bytes.inputStream(), "UTF-8")
+        setInput(stream, "UTF-8")
     }
+
+    private fun parser(bytes: ByteArray): XmlPullParser = parser(bytes.inputStream())
 
     private val XmlPullParser.local: String get() = name.substringAfter(':')
 
@@ -106,8 +169,10 @@ object XlsxReader {
 
     // ── theme ──────────────────────────────────────────────────────────────────
 
-    fun parseTheme(bytes: ByteArray): IntArray = runCatching {
-        val p = parser(bytes)
+    fun parseTheme(bytes: ByteArray): IntArray = bytes.inputStream().use { parseTheme(it) }
+
+    fun parseTheme(stream: InputStream): IntArray = runCatching {
+        val p = parser(stream)
         val byName = HashMap<String, Int>()
         var inScheme = false
         var current: String? = null
@@ -135,8 +200,11 @@ object XlsxReader {
 
     // ── styles ─────────────────────────────────────────────────────────────────
 
-    fun parseStyles(bytes: ByteArray, theme: IntArray): StyleTable {
-        val p = parser(bytes)
+    fun parseStyles(bytes: ByteArray, theme: IntArray): StyleTable =
+        bytes.inputStream().use { parseStyles(it, theme) }
+
+    fun parseStyles(stream: InputStream, theme: IntArray): StyleTable {
+        val p = parser(stream)
         val fonts = mutableListOf<XmlEl>()
         val fills = mutableListOf<XmlEl>()
         val borders = mutableListOf<XmlEl>()
@@ -180,9 +248,12 @@ object XlsxReader {
      * of the displayed string — the old parser appended them, so Japanese sheets showed the kana
      * reading glued onto every value.
      */
-    fun parseSharedStrings(bytes: ByteArray): List<RichText> {
+    fun parseSharedStrings(bytes: ByteArray): List<RichText> =
+        bytes.inputStream().use { parseSharedStrings(it) }
+
+    fun parseSharedStrings(stream: InputStream): List<RichText> {
         val out = ArrayList<RichText>()
-        val p = parser(bytes)
+        val p = parser(stream)
         var ev = p.eventType
         while (ev != XmlPullParser.END_DOCUMENT) {
             if (ev == XmlPullParser.START_TAG && p.local == "si") out.add(readStringItem(p))
@@ -214,9 +285,12 @@ object XlsxReader {
 
     // ── workbook ───────────────────────────────────────────────────────────────
 
-    private fun parseWorkbookSheets(bytes: ByteArray): List<Triple<String, String, Boolean>> {
+    private fun parseWorkbookSheets(bytes: ByteArray): List<Triple<String, String, Boolean>> =
+        bytes.inputStream().use { parseWorkbookSheets(it) }
+
+    private fun parseWorkbookSheets(stream: InputStream): List<Triple<String, String, Boolean>> {
         val out = mutableListOf<Triple<String, String, Boolean>>()
-        val p = parser(bytes)
+        val p = parser(stream)
         var ev = p.eventType
         while (ev != XmlPullParser.END_DOCUMENT) {
             if (ev == XmlPullParser.START_TAG && p.local == "sheet") {
@@ -231,9 +305,12 @@ object XlsxReader {
         return out
     }
 
-    private fun parseRels(bytes: ByteArray): Map<String, String> {
+    private fun parseRels(bytes: ByteArray): Map<String, String> =
+        bytes.inputStream().use { parseRels(it) }
+
+    private fun parseRels(stream: InputStream): Map<String, String> {
         val out = HashMap<String, String>()
-        val p = parser(bytes)
+        val p = parser(stream)
         var ev = p.eventType
         while (ev != XmlPullParser.END_DOCUMENT) {
             if (ev == XmlPullParser.START_TAG && p.local == "Relationship") {
@@ -248,7 +325,11 @@ object XlsxReader {
     // ── worksheet ──────────────────────────────────────────────────────────────
 
     fun parseWorksheet(bytes: ByteArray, sheet: XlsxSheet) {
-        val p = parser(bytes)
+        bytes.inputStream().use { parseWorksheet(it, sheet) }
+    }
+
+    fun parseWorksheet(stream: InputStream, sheet: XlsxSheet) {
+        val p = parser(stream)
         var rowIdx = -1
         var row: RowData? = null
         var nextCol = 0
@@ -309,32 +390,114 @@ object XlsxReader {
         }
     }
 
-    /** Parser on `<c>`; returns the cell (or null when it carries nothing but position). */
+    /**
+     * Streaming pull-parser reader for `<c>` elements — avoids allocating an [XmlEl] DOM tree
+     * and [LinkedHashMap] for every cell in large workbooks (50k+ cells).
+     */
     private fun readCell(p: XmlPullParser): CellData? {
         val type = p.attr("t") ?: ""
         val style = p.attr("s")?.toIntOrNull() ?: 0
-        val el = readEl(p)
-        val v = el.child("v")?.text ?: ""
-        val f = el.child("f")?.let { FormulaSpec(it.text ?: "", it.attrs["t"], it.attrs["si"], it.attrs["ref"]) }
-        var rich: RichText? = null
-        var raw = v
-        if (type == "inlineStr") {
-            el.child("is")?.let { isEl ->
-                val sb = StringBuilder()
-                val runs = ArrayList<TextRun>()
-                var sawRun = false
-                for (c in isEl.children) when (c.name) {
-                    "t" -> sb.append(c.text ?: "")
-                    "r" -> {
-                        sawRun = true
-                        val s = sb.length
-                        for (t in c.children) if (t.name == "t") sb.append(t.text ?: "")
-                        runs.add(TextRun(s, sb.length, c.child("rPr")))
+        val cellDepth = p.depth
+
+        var vText: StringBuilder? = null
+        var inV = false
+
+        var fText: StringBuilder? = null
+        var inF = false
+        var fType: String? = null
+        var fSi: String? = null
+        var fRef: String? = null
+        var sawF = false
+
+        var isInline = false
+        var inInlineText = false
+        var inlineDepth = -1
+        var inInlineRun = false
+        var inlineBuf: StringBuilder? = null
+        var inlineRuns: ArrayList<TextRun>? = null
+        var runStart = 0
+        var runProps: XmlEl? = null
+        var sawRun = false
+
+        while (true) {
+            when (p.next()) {
+                XmlPullParser.START_TAG -> {
+                    val tag = p.local
+                    val d = p.depth
+                    when {
+                        d == cellDepth + 1 && tag == "v" -> {
+                            inV = true
+                        }
+                        d == cellDepth + 1 && tag == "f" -> {
+                            sawF = true
+                            inF = true
+                            fType = p.attr("t")
+                            fSi = p.attr("si")
+                            fRef = p.attr("ref")
+                        }
+                        d == cellDepth + 1 && tag == "is" -> {
+                            isInline = true
+                            inlineDepth = d
+                            if (inlineBuf == null) inlineBuf = StringBuilder()
+                        }
+                        isInline && d == inlineDepth + 1 && tag == "t" -> {
+                            inInlineText = true
+                        }
+                        isInline && d == inlineDepth + 1 && tag == "r" -> {
+                            inInlineRun = true
+                            sawRun = true
+                            runStart = inlineBuf?.length ?: 0
+                            runProps = null
+                        }
+                        inInlineRun && tag == "t" -> {
+                            inInlineText = true
+                        }
+                        inInlineRun && tag == "rPr" -> {
+                            runProps = readEl(p)
+                        }
                     }
                 }
-                raw = sb.toString()
-                rich = RichText(raw, if (sawRun) runs else null)
+                XmlPullParser.TEXT -> {
+                    val txt = p.text
+                    if (txt != null) {
+                        when {
+                            inV -> (vText ?: StringBuilder().also { vText = it }).append(txt)
+                            inF -> (fText ?: StringBuilder().also { fText = it }).append(txt)
+                            inInlineText -> (inlineBuf ?: StringBuilder().also { inlineBuf = it }).append(txt)
+                        }
+                    }
+                }
+                XmlPullParser.END_TAG -> {
+                    val d = p.depth
+                    val tag = p.local
+                    when {
+                        d == cellDepth -> break
+                        d == cellDepth + 1 && tag == "v" -> inV = false
+                        d == cellDepth + 1 && tag == "f" -> inF = false
+                        d == cellDepth + 1 && tag == "is" -> {
+                            isInline = false
+                            inInlineText = false
+                        }
+                        isInline && d == inlineDepth + 1 && tag == "t" -> inInlineText = false
+                        inInlineRun && tag == "t" -> inInlineText = false
+                        inInlineRun && tag == "r" -> {
+                            val runs = inlineRuns ?: ArrayList<TextRun>().also { inlineRuns = it }
+                            runs.add(TextRun(runStart, inlineBuf?.length ?: runStart, runProps))
+                            inInlineRun = false
+                            runProps = null
+                        }
+                    }
+                }
+                XmlPullParser.END_DOCUMENT -> break
             }
+        }
+
+        val f = if (sawF) FormulaSpec(fText?.toString() ?: "", fType, fSi, fRef) else null
+        var raw = vText?.toString() ?: ""
+        var rich: RichText? = null
+        if (type == "inlineStr" && inlineBuf != null) {
+            raw = inlineBuf.toString()
+            rich = RichText(raw, if (sawRun) inlineRuns else null)
         }
         if (raw.isEmpty() && f == null && style == 0) return null
         return CellData(type, raw, style, f, rich)

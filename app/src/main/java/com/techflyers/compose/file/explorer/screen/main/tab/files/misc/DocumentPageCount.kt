@@ -8,6 +8,20 @@ import java.util.zip.ZipFile
 object DocumentPageCount {
     private val cache = android.util.LruCache<String, Pair<Int, String>>(500)
 
+    init {
+        if (com.techflyers.compose.file.explorer.App.isInitialized) {
+            com.techflyers.compose.file.explorer.App.globalClass.registerTrimCallback(::trimMemory)
+        }
+    }
+
+    fun trimMemory(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            cache.evictAll()
+        } else {
+            cache.trimToSize((cache.size() / 2).coerceAtLeast(0))
+        }
+    }
+
     private val supportedExtensions = setOf(
         "pdf", "pptx", "pptm", "ppsx", "xlsx", "xlsm", "docx", "docm"
     )

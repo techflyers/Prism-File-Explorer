@@ -8,6 +8,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.net.Uri
 import android.opengl.Matrix
+import android.os.SystemClock
 import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.Surface
@@ -20,6 +21,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.android.filament.Camera
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
@@ -113,8 +117,20 @@ fun ModelViewportView(
         }
     }
 
-    DisposableEffect(controller) {
-        onDispose { controller.destroy() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(controller, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> controller.resumeLoop()
+                Lifecycle.Event.ON_PAUSE -> controller.pauseLoop()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            controller.destroy()
+        }
     }
 
     AndroidView(
@@ -203,6 +219,7 @@ private class FilamentViewportController(
                         (viewportHeight / 2f + dPitch * scalePx).toInt()
                     )
                     m.grabEnd()
+                    requestRender()
                 }
             }
             lastGyroYaw = yaw
@@ -214,7 +231,35 @@ private class FilamentViewportController(
 
     private val choreographer = Choreographer.getInstance()
     private var isRunning = false
+    private var isPaused = false
     private var isDestroyed = false
+    private var needsRender = true
+    private var lastInteractionUptimeMs = 0L
+    private val lastEye = DoubleArray(3) { Double.NaN }
+    private val lastTarget = DoubleArray(3) { Double.NaN }
+
+    private fun requestRender(markInteraction: Boolean = false) {
+        needsRender = true
+        if (markInteraction) {
+            lastInteractionUptimeMs = SystemClock.uptimeMillis()
+        }
+        if (!isDestroyed && !isPaused) {
+            startLoop()
+        }
+    }
+
+    fun pauseLoop() {
+        isPaused = true
+        isRunning = false
+        choreographer.removeFrameCallback(frameCallback)
+        lastFrameNanos = 0L
+    }
+
+    fun resumeLoop() {
+        if (isDestroyed) return
+        isPaused = false
+        requestRender()
+    }
 
     private val frameCallback = object : Choreographer.FrameCallback {
         private val eye = DoubleArray(3)
@@ -223,13 +268,18 @@ private class FilamentViewportController(
         private var uiAnimCounter = 0
 
         override fun doFrame(frameTimeNanos: Long) {
-            if (isDestroyed || !isRunning) return
-            choreographer.postFrameCallback(this)
+            if (isDestroyed || !isRunning || isPaused) return
 
             val dt = if (lastFrameNanos == 0L) 0.016f else {
                 ((frameTimeNanos - lastFrameNanos) / 1_000_000_000.0f).coerceIn(0f, 0.1f)
             }
             lastFrameNanos = frameTimeNanos
+
+            val isAnimating = modelAsset?.let {
+                it.instance.animator.animationCount > 0 && currentState.isAnimationPlaying
+            } == true
+            val isContinuous = currentState.autoRotate || currentState.gyroEnabled || isAnimating
+            val isSettling = (SystemClock.uptimeMillis() - lastInteractionUptimeMs) < 900L
 
             if (currentState.autoRotate && viewportWidth > 0) {
                 manipulator?.let { m ->
@@ -260,19 +310,43 @@ private class FilamentViewportController(
                 }
             }
 
-            if (!uiHelper.isReadyToRender) return
-            val sc = swapChain ?: return
+            val sc = if (uiHelper.isReadyToRender) swapChain else null
+            var rendered = false
+            var cameraMoved = false
+            if (sc != null) {
+                manipulator?.getLookAt(eye, target, up)
+                cameraMoved = !lastEye[0].isFinite() ||
+                    kotlin.math.abs(eye[0] - lastEye[0]) > 1e-4 ||
+                    kotlin.math.abs(eye[1] - lastEye[1]) > 1e-4 ||
+                    kotlin.math.abs(eye[2] - lastEye[2]) > 1e-4 ||
+                    kotlin.math.abs(target[0] - lastTarget[0]) > 1e-4 ||
+                    kotlin.math.abs(target[1] - lastTarget[1]) > 1e-4 ||
+                    kotlin.math.abs(target[2] - lastTarget[2]) > 1e-4
+                if (needsRender || isContinuous || cameraMoved) {
+                    camera.lookAt(
+                        eye[0], eye[1], eye[2],
+                        target[0], target[1], target[2],
+                        up[0], up[1], up[2]
+                    )
+                    if (renderer.beginFrame(sc, frameTimeNanos)) {
+                        renderer.render(view)
+                        renderer.endFrame()
+                        rendered = true
+                        needsRender = false
+                        lastEye[0] = eye[0]; lastEye[1] = eye[1]; lastEye[2] = eye[2]
+                        lastTarget[0] = target[0]; lastTarget[1] = target[1]; lastTarget[2] = target[2]
+                    }
+                }
+            }
 
-            manipulator?.getLookAt(eye, target, up)
-            camera.lookAt(
-                eye[0], eye[1], eye[2],
-                target[0], target[1], target[2],
-                up[0], up[1], up[2]
-            )
-
-            if (renderer.beginFrame(sc, frameTimeNanos)) {
-                renderer.render(view)
-                renderer.endFrame()
+            if (isContinuous || isSettling || needsRender || cameraMoved || (sc == null && !isPaused)) {
+                choreographer.postFrameCallback(this)
+            } else {
+                isRunning = false
+                lastFrameNanos = 0L
+            }
+            if (!rendered && sc != null && isSettling) {
+                // Keep polling briefly only until touch inertia settles.
             }
         }
     }
@@ -291,6 +365,7 @@ private class FilamentViewportController(
             override fun onNativeWindowChanged(surface: Surface) {
                 swapChain?.let { engine.destroySwapChain(it) }
                 swapChain = engine.createSwapChain(surface)
+                requestRender()
             }
 
             override fun onDetachedFromSurface() {
@@ -309,6 +384,7 @@ private class FilamentViewportController(
                 manipulator?.setViewport(width, height)
                 val aspect = width.toDouble() / height.toDouble()
                 camera.setProjection(45.0, aspect, 0.05, 100.0, Camera.Fov.VERTICAL)
+                requestRender()
             }
         })
     }
@@ -327,6 +403,7 @@ private class FilamentViewportController(
         val touchSlop = ViewConfiguration.get(ctx).scaledTouchSlop
 
         sv.setOnTouchListener { _, event ->
+            requestRender(markInteraction = true)
             gestureDetector?.onTouchEvent(event)
             if (event.pointerCount == 1) {
                 when (event.actionMasked) {
@@ -372,15 +449,23 @@ private class FilamentViewportController(
         val asset = assetLoader.createAsset(payload.buffer) ?: return
         modelAsset = asset
 
-        val baseDir = payload.baseDirectory
-        if (payload.isDirectGltfAsset && baseDir != null) {
-            for (uri in asset.resourceUris) {
-                val decoded = Uri.decode(uri)
-                val resFile = resolveSafeChildFile(baseDir, decoded)
-                if (resFile != null && resFile.isFile) {
-                    val bytes = resFile.readBytes()
-                    val bb = ByteBuffer.allocateDirect(bytes.size).put(bytes).apply { flip() }
-                    resourceLoader.addResourceData(uri, bb)
+        if (payload.isDirectGltfAsset) {
+            if (payload.externalResources.isNotEmpty()) {
+                for ((uri, buf) in payload.externalResources) {
+                    buf.position(0)
+                    resourceLoader.addResourceData(uri, buf)
+                }
+            } else if (payload.baseDirectory != null) {
+                // Only used if caller passed a payload without preloaded resources.
+                val baseDir = payload.baseDirectory
+                for (uri in asset.resourceUris) {
+                    val decoded = Uri.decode(uri)
+                    val resFile = resolveSafeChildFile(baseDir, decoded)
+                    if (resFile != null && resFile.isFile) {
+                        val bb = com.techflyers.compose.file.explorer.screen.viewer.model3d.loader.ModelParsers
+                            .readFileToDirectBuffer(resFile)
+                        resourceLoader.addResourceData(uri, bb)
+                    }
                 }
             }
         }
@@ -412,6 +497,7 @@ private class FilamentViewportController(
             firstAnimDur,
             variants
         )
+        requestRender()
     }
 
     fun applyVisualState(state: ModelViewerState) {
@@ -448,6 +534,7 @@ private class FilamentViewportController(
         }
 
         updateGyroRegistration(state.gyroEnabled)
+        requestRender()
     }
 
     fun seekAnimation(sec: Float) {
@@ -458,11 +545,13 @@ private class FilamentViewportController(
             val idx = currentState.selectedAnimationIndex.coerceIn(0, animator.animationCount - 1)
             animator.applyAnimation(idx, sec)
             animator.updateBoneMatrices()
+            requestRender()
         }
     }
 
     fun resetCamera(preset: CameraPreset) {
         rebuildManipulator(preset)
+        requestRender()
     }
 
     private fun rebuildManipulator(preset: CameraPreset) {

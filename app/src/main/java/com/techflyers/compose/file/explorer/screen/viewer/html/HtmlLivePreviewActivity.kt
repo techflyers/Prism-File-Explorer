@@ -6,6 +6,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.techflyers.compose.file.explorer.common.destroySafely
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
@@ -101,6 +102,10 @@ class HtmlLivePreviewActivity : BaseActivity() {
                                     loadUrl(url)
                                     webView = this
                                 }
+                            },
+                            onRelease = { wv ->
+                                if (webView === wv) webView = null
+                                wv.destroySafely()
                             }
                         )
                     }

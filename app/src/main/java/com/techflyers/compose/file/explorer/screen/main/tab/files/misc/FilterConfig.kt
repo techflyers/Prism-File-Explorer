@@ -46,8 +46,10 @@ data class CustomFilterItem(
 ) {
     fun isTimeFilter(): Boolean = "__time__" in extensions || id == "time"
 
+    fun isTextFilter(): Boolean = "__text_filter__" in extensions || id == "text_filter"
+
     fun matches(item: ContentHolder): Boolean {
-        if (isTimeFilter()) return false
+        if (isTimeFilter() || isTextFilter()) return false
         val normalizedExts = extensions.map { it.lowercase().trim().removePrefix(".") }.filter { it.isNotEmpty() }
         if ("__folder__" in normalizedExts || "folder" in normalizedExts || "folders" in normalizedExts) {
             if (item.isFolder) return true
@@ -63,6 +65,7 @@ data class CustomFilterItem(
 
 object FilterConfigManager {
     fun defaultGeneralFilters(): List<CustomFilterItem> = listOf(
+        CustomFilterItem("text_filter", "Filter", listOf("__text_filter__"), true),
         CustomFilterItem("time", "Time", listOf("__time__"), true),
         CustomFilterItem("image", "Images", FileMimeType.imageFileType.toList(), true),
         CustomFilterItem("video", "Videos", FileMimeType.videoFileType.toList(), true),
@@ -134,13 +137,21 @@ object FilterConfigManager {
     fun getGeneralFilters(): List<CustomFilterItem> {
         val raw = globalClass.preferencesManager.generalFiltersConfigJson
         if (raw.isBlank()) return defaultGeneralFilters()
-        val parsed = fromJson<List<CustomFilterItem>>(raw)?.takeIf { it.isNotEmpty() }
+        var parsed = fromJson<List<CustomFilterItem>>(raw)?.takeIf { it.isNotEmpty() }
             ?: return defaultGeneralFilters()
+        var changed = false
         if (!globalClass.preferencesManager.timeFilterMigrated && parsed.none { it.isTimeFilter() }) {
             globalClass.preferencesManager.timeFilterMigrated = true
-            val updated = listOf(CustomFilterItem("time", "Time", listOf("__time__"), true)) + parsed
-            saveGeneralFilters(updated)
-            return updated
+            parsed = listOf(CustomFilterItem("time", "Time", listOf("__time__"), true)) + parsed
+            changed = true
+        }
+        if (!globalClass.preferencesManager.textFilterMigrated && parsed.none { it.isTextFilter() }) {
+            globalClass.preferencesManager.textFilterMigrated = true
+            parsed = listOf(CustomFilterItem("text_filter", "Filter", listOf("__text_filter__"), true)) + parsed
+            changed = true
+        }
+        if (changed) {
+            saveGeneralFilters(parsed)
         }
         return parsed
     }

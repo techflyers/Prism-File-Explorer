@@ -72,5 +72,7 @@ object LauncherAliasManager {
                 }
             }
         }
+
+        com.techflyers.compose.file.explorer.screen.viewer.LauncherViewerShortcuts.syncDynamicShortcuts(context)
     }
 }

@@ -1,6 +1,7 @@
 package com.techflyers.compose.file.explorer
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
@@ -26,6 +27,8 @@ import com.awxkee.jxlcoder.coil.JxlDecoder
 import com.github.awxkee.avifcoil.decoder.HeifDecoder
 import com.github.awxkee.avifcoil.decoder.animation.AnimatedAvifDecoder
 import com.techflyers.compose.file.explorer.coil.apk.ApkFileDecoder
+import com.techflyers.compose.file.explorer.coil.apk.InstalledAppIconFetcher
+import com.techflyers.compose.file.explorer.coil.apk.InstalledAppIconKeyer
 import com.techflyers.compose.file.explorer.coil.audio.AudioFileDecoder
 import com.techflyers.compose.file.explorer.coil.comic.ComicCoverDecoder
 import com.techflyers.compose.file.explorer.coil.document.OfficeFileDecoder
@@ -37,6 +40,7 @@ import com.techflyers.compose.file.explorer.coil.usb.UsbFileFetcher
 import com.techflyers.compose.file.explorer.coil.zip.ZipFileFetcher
 import com.techflyers.compose.file.explorer.coil.zip.ZipFileKeyer
 import com.techflyers.compose.file.explorer.common.FileExplorerLogger
+import com.techflyers.compose.file.explorer.common.PerfTrace
 import com.techflyers.compose.file.explorer.screen.main.MainActivityManager
 import com.techflyers.compose.file.explorer.screen.main.tab.files.coil.DocumentFileMapper
 import com.techflyers.compose.file.explorer.screen.main.tab.files.holder.LocalFileHolder
@@ -96,31 +100,40 @@ class App : Application(), coil3.SingletonImageLoader.Factory {
     lateinit var logger: FileExplorerLogger
         private set
 
+    private val appFilesFile: File by lazy {
+        File(Environment.getExternalStorageDirectory(), ".prism")
+    }
+
     val appFiles: LocalFileHolder
-        get() = LocalFileHolder(
-            File(Environment.getExternalStorageDirectory(), ".prism")
-                .apply { if (!exists()) mkdirs() }
-        )
+        get() = LocalFileHolder(appFilesFile)
+
+    private val recycleBinFile: File by lazy {
+        File(appFilesFile, "bin")
+    }
 
     val recycleBinDir: LocalFileHolder
-        get() = LocalFileHolder(
-            File(
-                appFiles.file,
-                "bin"
-            ).apply { mkdirs() })
+        get() = LocalFileHolder(recycleBinFile)
 
     private var uid = AtomicInteger(0)
 
-    val cleanOnExitDir
-        get() = LocalFileHolder(
-            File(
-                // getExternalCacheDir() gives external storage capacity (safe for large archives)
-                // with cache semantics (OS/user can clear it). Falls back to internal cacheDir
-                // on devices without external storage.
-                getExternalCacheDir() ?: cacheDir,
-                "cleanOnExit"
-            ).apply { mkdirs() }
-        )
+    private val cleanOnExitFile: File by lazy {
+        // getExternalCacheDir() gives external storage capacity (safe for large archives)
+        // with cache semantics (OS/user can clear it). Falls back to internal cacheDir
+        // on devices without external storage.
+        File(getExternalCacheDir() ?: cacheDir, "cleanOnExit")
+    }
+
+    val cleanOnExitDir: LocalFileHolder
+        get() = LocalFileHolder(cleanOnExitFile)
+
+    @Volatile
+    private var imageLoaderCreated = false
+
+    private val trimCallbacks = java.util.concurrent.CopyOnWriteArrayList<(Int) -> Unit>()
+
+    fun registerTrimCallback(callback: (Int) -> Unit) {
+        trimCallbacks.add(callback)
+    }
 
     val textEditorManager: TextEditorManager by lazy { TextEditorManager().also { setupTextMate() } }
     val mainActivityManager: MainActivityManager by lazy { MainActivityManager().also { it.setup() } }
@@ -141,33 +154,59 @@ class App : Application(), coil3.SingletonImageLoader.Factory {
         // so we skip all main-process initialization here to avoid a NullPointerException.
         if (isRemoteServiceProcess()) return
 
-        logger = FileExplorerLogger(this, applicationScope)
-        setupGlobalExceptionHandler()
-        logger.recordBreadcrumb(
-            "App",
-            "onCreate start version=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) flavor=${BuildConfig.DISTRIBUTION_FLAVOR} sdk=${android.os.Build.VERSION.SDK_INT}"
-        )
-
-        appContext = this
-        // Read settings from disk in the background so MainActivity's first setting read doesn't block the UI thread.
-        com.techflyers.compose.file.explorer.screen.preferences.misc.prefWriteScope.launch {
-            com.techflyers.compose.file.explorer.screen.preferences.misc.getInitialPreferencesSnapshot()
-            logger.recordBreadcrumb("App", "preferences snapshot loaded")
-        }
-
-        cleanOnExitDir()
-        initRecycleBinCleanup()
-        applicationScope.launch(Dispatchers.IO) {
-            if (VlcEngine.isInstalled(this@App)) {
-                VlcEngine.warmUpFontCacheAsync(this@App)
+        PerfTrace.trace("prism.app.onCreate") {
+            if (BuildConfig.DEBUG) {
+                runCatching {
+                    Class.forName("com.techflyers.compose.file.explorer.debug.DebugPerfMonitors")
+                        .getMethod("install", Application::class.java)
+                        .invoke(null, this)
+                }.onFailure {
+                    android.util.Log.w("PrismPerfDebug", "Failed to install DebugPerfMonitors", it)
+                }
             }
-            MagickEngine.refreshState(this@App)
-            logger.recordBreadcrumb("App", "engine warmup done")
+
+            logger = FileExplorerLogger(this, applicationScope)
+            setupGlobalExceptionHandler()
+            logger.recordBreadcrumb(
+                "App",
+                "onCreate start version=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) flavor=${BuildConfig.DISTRIBUTION_FLAVOR} sdk=${android.os.Build.VERSION.SDK_INT}"
+            )
+
+            appContext = this
+            // Read settings from disk in the background so MainActivity's first setting read doesn't block the UI thread.
+            com.techflyers.compose.file.explorer.screen.preferences.misc.prefWriteScope.launch {
+                PerfTrace.trace("prism.prefs.snapshot.bg") {
+                    com.techflyers.compose.file.explorer.screen.preferences.misc.getInitialPreferencesSnapshot()
+                }
+                logger.recordBreadcrumb("App", "preferences snapshot loaded")
+            }
+
+            cleanOnExitDir()
+            applicationScope.launch(Dispatchers.IO) {
+                runCatching {
+                    com.techflyers.compose.file.explorer.screen.viewer.LauncherViewerShortcuts.syncDynamicShortcuts(this@App)
+                }
+            }
+            applicationScope.launch(Dispatchers.IO) {
+                PerfTrace.trace("prism.app.initRecycleBin") {
+                    initRecycleBinCleanup()
+                }
+            }
+            applicationScope.launch(Dispatchers.IO) {
+                PerfTrace.trace("prism.app.engineWarmup") {
+                    if (VlcEngine.isInstalled(this@App)) {
+                        VlcEngine.warmUpFontCacheAsync(this@App)
+                    }
+                    MagickEngine.refreshState(this@App)
+                }
+                logger.recordBreadcrumb("App", "engine warmup done")
+            }
+            logger.recordBreadcrumb("App", "onCreate end")
         }
-        logger.recordBreadcrumb("App", "onCreate end")
     }
 
     private fun initRecycleBinCleanup() {
+        runCatching { recycleBinFile.mkdirs() }
         if (preferencesManager.autoEmptyRecycleBin) {
             RecycleBinManager.schedulePeriodicCleanup(this)
             applicationScope.launch(Dispatchers.IO) {
@@ -202,8 +241,8 @@ class App : Application(), coil3.SingletonImageLoader.Factory {
 
     fun cleanOnExitDir() {
         applicationScope.launch {
-            if (cleanOnExitDir.file.exists()) {
-                cleanOnExitDir.file.deleteRecursively()
+            if (cleanOnExitFile.exists()) {
+                cleanOnExitFile.deleteRecursively()
             }
         }
     }
@@ -281,7 +320,45 @@ class App : Application(), coil3.SingletonImageLoader.Factory {
 
     fun generateUid() = uid.andIncrement
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (!isInitialized) return
+        val aggressive = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        if (imageLoaderCreated) {
+            runCatching {
+                val memCache = coil3.SingletonImageLoader.get(this).memoryCache
+                if (memCache != null) {
+                    if (aggressive) {
+                        memCache.clear()
+                    } else if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                        level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE
+                    ) {
+                        memCache.trimToSize((memCache.maxSize / 2L).coerceAtLeast(0L))
+                    }
+                }
+            }
+        }
+        trimCallbacks.forEach { cb -> runCatching { cb(level) } }
+        runCatching {
+            if (aggressive) {
+                searchManager.trimMemory()
+                mainActivityManager.state.value.tabs.forEach { tab ->
+                    if (tab is com.techflyers.compose.file.explorer.screen.main.tab.files.FilesTab) {
+                        tab.invalidateFolderListingCache()
+                    }
+                }
+            }
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+    }
+
     override fun newImageLoader(context: PlatformContext): ImageLoader {
+        imageLoaderCreated = true
         return ImageLoader(context)
             .newBuilder()
             .addLastModifiedToFileCacheKey(true)
@@ -292,12 +369,14 @@ class App : Application(), coil3.SingletonImageLoader.Factory {
             .bitmapFactoryMaxParallelism(4)
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.35)
+                    .maxSizePercent(context, 0.20)
                     .build()
             }
             .diskCachePolicy(CachePolicy.ENABLED)
             .components {
                 add(DocumentFileMapper())
+                add(InstalledAppIconKeyer())
+                add(InstalledAppIconFetcher.Factory())
                 add(GifDecoder.Factory())
                 add(SvgDecoder.Factory())
                 add(AnimatedJxlDecoder.Factory())

@@ -128,22 +128,20 @@ fun LogsScreen(
     suspend fun clearSelectedLogs() {
         isClearing = true
         try {
-            runBlocking {
-                when (selectedLogType) {
-                    LogType.ALL -> {
-                        logger.clearAllLogs()
-                        savedCrashLogs = emptyList()
-                        savedBreadcrumbs = null
-                    }
-                    LogType.ERROR -> {
-                        logger.clearErrors()
-                        logger.clearSavedCrashLogs()
-                        savedCrashLogs = emptyList()
-                        savedBreadcrumbs = null
-                    }
-                    LogType.WARNING -> logger.clearWarnings()
-                    LogType.INFO -> logger.clearInfos()
+            when (selectedLogType) {
+                LogType.ALL -> {
+                    logger.clearAllLogs()
+                    savedCrashLogs = emptyList()
+                    savedBreadcrumbs = null
                 }
+                LogType.ERROR -> {
+                    logger.clearErrors()
+                    logger.clearSavedCrashLogs()
+                    savedCrashLogs = emptyList()
+                    savedBreadcrumbs = null
+                }
+                LogType.WARNING -> logger.clearWarnings()
+                LogType.INFO -> logger.clearInfos()
             }
         } finally {
             isClearing = false

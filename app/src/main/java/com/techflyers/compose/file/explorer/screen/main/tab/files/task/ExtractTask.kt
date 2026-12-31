@@ -147,6 +147,7 @@ class ExtractTask(
                             "password=${if (pwd != null) "***" else "none"}"
                     )
 
+                    var lastExtractProgressMs = 0L
                     ArchiveManager.extractAll(
                         archivePath = archivePath,
                         destinationDir = destDirPath,
@@ -154,6 +155,9 @@ class ExtractTask(
                         isAborted = { aborted },
                         onProgress = { subPercent, currentFile ->
                             if (aborted) return@extractAll
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (now - lastExtractProgressMs < 150L && subPercent < 0.99f) return@extractAll
+                            lastExtractProgressMs = now
                             val currentOverall = if (subPercent >= 0f) {
                                 (archiveBaseProgress + (subPercent * archiveWeight)).coerceIn(0.01f, 0.99f)
                             } else {
@@ -211,6 +215,7 @@ class ExtractTask(
                             val cleanName = ArchiveManager.getCleanArchiveBaseName(archive.displayName)
                             if (destParentUsb == "/") "/$cleanName" else "$destParentUsb/$cleanName"
                         }
+                        var lastShizukuExtractProgressMs = 0L
                         ArchiveManager.extractAll(
                             archivePath = tempArchive.absolutePath,
                             destinationDir = tempExtractDir.absolutePath,
@@ -218,6 +223,9 @@ class ExtractTask(
                             isAborted = { aborted },
                             onProgress = { subPercent, currentFile ->
                                 if (aborted) return@extractAll
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now - lastShizukuExtractProgressMs < 150L && subPercent < 0.99f) return@extractAll
+                                lastShizukuExtractProgressMs = now
                                 val currentOverall = if (subPercent >= 0f) {
                                     (archiveBaseProgress + (subPercent * archiveWeight * 0.6f)).coerceIn(0.01f, 0.99f)
                                 } else progressMonitor.progress
@@ -291,6 +299,7 @@ class ExtractTask(
                             tempArchive.parentFile?.mkdirs()
                             tempArchive.outputStream().use { outs -> input.copyTo(outs, 64 * 1024) }
                         }
+                        var lastShizukuExtractProgressMs = 0L
                         ArchiveManager.extractAll(
                             archivePath = tempArchive.absolutePath,
                             destinationDir = tempExtractDir.absolutePath,
@@ -298,6 +307,9 @@ class ExtractTask(
                             isAborted = { aborted },
                             onProgress = { subPercent, currentFile ->
                                 if (aborted) return@extractAll
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now - lastShizukuExtractProgressMs < 150L && subPercent < 0.99f) return@extractAll
+                                lastShizukuExtractProgressMs = now
                                 val currentOverall = if (subPercent >= 0f) {
                                     (archiveBaseProgress + (subPercent * archiveWeight * 0.6f)).coerceIn(0.01f, 0.99f)
                                 } else progressMonitor.progress
@@ -391,6 +403,7 @@ class ExtractTask(
                             val cleanName = ArchiveManager.getCleanArchiveBaseName(archive.displayName)
                             if (parentPath == "/") "/$cleanName" else "$parentPath/$cleanName"
                         }
+                        var lastShizukuExtractProgressMs = 0L
                         ArchiveManager.extractAll(
                             archivePath = tempArchive.absolutePath,
                             destinationDir = tempExtractDir.absolutePath,
@@ -398,6 +411,9 @@ class ExtractTask(
                             isAborted = { aborted },
                             onProgress = { subPercent, currentFile ->
                                 if (aborted) return@extractAll
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now - lastShizukuExtractProgressMs < 150L && subPercent < 0.99f) return@extractAll
+                                lastShizukuExtractProgressMs = now
                                 val currentOverall = if (subPercent >= 0f) {
                                     (archiveBaseProgress + (subPercent * archiveWeight * 0.6f)).coerceIn(0.01f, 0.99f)
                                 } else progressMonitor.progress

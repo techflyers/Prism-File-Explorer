@@ -774,6 +774,7 @@ fun PdfHistoryAndTabsSheet(
     activeSourceUri: String,
     history: List<DocumentHistoryEntry>,
     showTabsSection: Boolean,
+    isHistoryDisabled: Boolean = false,
     onSelectTab: (DocumentTabEntry) -> Unit,
     onCloseTab: (DocumentTabEntry) -> Unit,
     onOpenNewDocument: () -> Unit,
@@ -936,7 +937,11 @@ fun PdfHistoryAndTabsSheet(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "No recently closed PDF or Office documents yet.",
+                        text = if (isHistoryDisabled) {
+                            "Closed PDF tab history is disabled in Settings."
+                        } else {
+                            "No recently closed PDF or Office documents yet."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

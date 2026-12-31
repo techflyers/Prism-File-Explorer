@@ -246,6 +246,16 @@ class MagickImageDecoder(
 
         private val decodedBackendCache = LruCache<String, String>(128)
 
+        init {
+            if (App.isInitialized) {
+                App.globalClass.registerTrimCallback { trimMemory() }
+            }
+        }
+
+        fun trimMemory() {
+            decodedBackendCache.evictAll()
+        }
+
         fun canUseMagickInCoil(context: Context): Boolean {
             val prefs = runCatching { App.globalClass.preferencesManager }.getOrNull() ?: return false
             val mode = ImageDecoderMode.fromOrdinal(prefs.imageDecoderMode)
