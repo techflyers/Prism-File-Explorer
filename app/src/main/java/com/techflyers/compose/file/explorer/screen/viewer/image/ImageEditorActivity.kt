@@ -81,6 +81,10 @@ class ImageEditorActivity : ViewerActivity() {
 
         setContent {
             FileExplorerTheme {
+                androidx.compose.runtime.SideEffect {
+                    androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+                        .isAppearanceLightStatusBars = false
+                }
                 SafeSurface(enableStatusBarsPadding = false) {
                     ImageEditorHost(
                         uri = uri,
